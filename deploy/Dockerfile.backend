@@ -41,7 +41,13 @@ RUN if [ "$USE_OFFLINE_WHEELS" = "1" ] && [ -d /app/vendor/wheels ]; then \
     else \
       pip install --no-cache-dir ".[mysql,s3,oracle,batch,pdf]"; \
     fi \
-    && chmod +x /entrypoint.sh
+    && chmod +x /entrypoint.sh \
+    && groupadd -r civs \
+    && useradd -r -g civs -d /app -s /sbin/nologin civs \
+    && mkdir -p /app/.data \
+    && chown -R civs:civs /app
+
+USER civs
 
 EXPOSE 8011
 

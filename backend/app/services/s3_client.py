@@ -514,6 +514,7 @@ class BotoS3Storage:
         with self._client_lock:
             if self._client is not None:
                 return self._client
+            import os
             import boto3
             from botocore.config import Config
 
@@ -525,13 +526,29 @@ class BotoS3Storage:
             }
             if self.settings.s3_force_path_style:
                 cfg_kwargs["s3"] = {"addressing_style": "path"}
+            if bool(getattr(self.settings, "s3_bypass_proxy", False)):
+                # Explicitly bypass HTTP(S)_PROXY for intranet S3 endpoints (Track O1).
+                cfg_kwargs["proxies"] = {}
+                host = (urlparse(endpoint).hostname or "").strip() if endpoint else ""
+                if host:
+                    existing_no_proxy = [
+                        item.strip()
+                        for item in (os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or "").split(",")
+                        if item.strip()
+                    ]
+                    if host not in existing_no_proxy:
+                        existing_no_proxy.append(host)
+                        os.environ["NO_PROXY"] = ",".join(existing_no_proxy)
+
+            ca_bundle = (getattr(self.settings, "s3_ca_bundle", "") or "").strip()
+            verify_ssl: str | bool = ca_bundle if ca_bundle else bool(getattr(self.settings, "s3_verify_ssl", True))
             kwargs: dict = {
                 "service_name": "s3",
                 "region_name": self.settings.s3_region or None,
                 "aws_access_key_id": self.settings.s3_access_key_id,
                 "aws_secret_access_key": self.settings.s3_secret_access_key,
                 "config": Config(**cfg_kwargs),
-                "verify": self.settings.s3_ca_bundle.strip() or None,
+                "verify": verify_ssl,
             }
             if endpoint:
                 kwargs["endpoint_url"] = endpoint

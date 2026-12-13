@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     s3_read_timeout_seconds: float = 30.0
     s3_max_attempts: int = 3
     s3_ca_bundle: str = ""
+    s3_bypass_proxy: bool = False
+    s3_verify_ssl: bool = True
     # 新合同在青云对象存储根前缀（支持 pdf/ 扁平、按日或按小时子目录，只读不移动）。
     s3_new_pdf_root: str = "pdf/"
     # 青云电子保单按日扫描根前缀（每次任务按当前日期扫描 {root}{mm}/{dd}/ 下所有子文件夹，只读不移动）。
