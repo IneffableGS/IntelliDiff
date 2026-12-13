@@ -7,6 +7,7 @@ live Git metadata — never a hardcoded stale string like 'engine-v3.0-perf'.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -51,9 +52,30 @@ def _read_git_identity() -> tuple[str | None, bool | None]:
         return None, None
 
 
+def compute_runtime_config_hash(extra: dict[str, Any] | None = None) -> str:
+    """Compute a deterministic non-secret SHA-256 digest (16 hex chars) of active comparison runtime config."""
+    keys = (
+        "PDF_COMPARE_MODE",
+        "OCR_ENGINE_PREFERENCE",
+        "OCR_DET_MAX_SIDE_LEN",
+        "COMPARE_MAX_PAGES",
+        "BATCH_PIPELINE_MODE",
+        "CIVS_ENGINE_VERSION",
+    )
+    payload: dict[str, Any] = {k: os.getenv(k, "") for k in keys}
+    payload["coverageContractVersion"] = COVERAGE_CONTRACT_VERSION
+    payload["irSchemaVersion"] = IR_SCHEMA_VERSION
+    if extra:
+        for k, v in sorted(extra.items()):
+            payload[str(k)] = v
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 @lru_cache(maxsize=4)
 def resolve_build_identity(manifest_path_override: str | None = None) -> dict[str, Any]:
     """Resolve Layer-3 engine build identity from BUILD_MANIFEST.json or Git fallback."""
+    cfg_hash = compute_runtime_config_hash()
     candidates = [Path(manifest_path_override)] if manifest_path_override else _manifest_candidates()
     for p in candidates:
         if p.is_file():
@@ -69,6 +91,7 @@ def resolve_build_identity(manifest_path_override: str | None = None) -> dict[st
                         "gitCommitSha": str(sha) if sha else None,
                         "buildTimestamp": str(ts),
                         "dirty": dirty,
+                        "configHash": str(data.get("configHash") or cfg_hash),
                         "source": "build_manifest",
                         "manifestPath": p.name,
                         "buildManifest": data,
@@ -84,6 +107,7 @@ def resolve_build_identity(manifest_path_override: str | None = None) -> dict[st
         "gitCommitSha": sha,
         "buildTimestamp": now_iso,
         "dirty": bool(dirty) if dirty is not None else True,
+        "configHash": cfg_hash,
         "source": "git_runtime" if sha else "unverified_dev",
         "manifestPath": None,
         "buildManifest": None,

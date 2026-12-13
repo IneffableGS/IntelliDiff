@@ -289,3 +289,16 @@ def test_e0_alembic_offline_sql_export_expand_migration():
     assert "20261213_0004" in sql
     assert "v31_contract_json" in sql
     assert "DROP " not in sql.upper()
+
+
+def test_e0_build_identity_includes_deterministic_config_hash():
+    from app.services.engine_version import compute_runtime_config_hash, resolve_build_identity
+
+    resolve_build_identity.cache_clear()
+    identity = resolve_build_identity()
+    assert identity["engineVersion"]
+    assert "gitCommitSha" in identity
+    assert "buildTimestamp" in identity
+    assert "dirty" in identity
+    assert len(str(identity.get("configHash") or "")) == 16
+    assert identity["configHash"] == compute_runtime_config_hash()
