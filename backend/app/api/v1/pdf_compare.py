@@ -51,10 +51,40 @@ def create_compare_task(
     if resolved_doc_type is not None and resolved_doc_type not in {"auto", "policy_contract", "product_manual", "generic_doc"}:
         raise ApiError(400, "validation_error", "documentType 必须为 auto / policy_contract / product_manual / generic_doc 之一")
     resolved_llm = _parse_optional_bool(llm_enabled_form or llm_enabled_snake or llm_enabled_query)
-    if async_mode:
-        task = enqueue_task(
+
+    from app.api.deps import get_operator
+    from app.services.audit_logs import record_audit_log
+    from app.services.queue_backpressure import BoundedTaskQueueGuard
+
+    guard = getattr(request.app.state, "compare_queue_guard", None)
+    if guard is None:
+        guard = BoundedTaskQueueGuard(max_in_flight=16)
+        request.app.state.compare_queue_guard = guard
+
+    with guard.admit_or_429(label="文档比对任务"):
+        if async_mode:
+            task = enqueue_task(
+                session,
+                request.app.state.engine,
+                request.app.state.settings,
+                old_name=old_pdf.filename or "old.pdf",
+                new_name=new_pdf.filename or "new.pdf",
+                old_bytes=old_bytes,
+                new_bytes=new_bytes,
+                document_type=resolved_doc_type,
+                llm_enabled=resolved_llm,
+            )
+            record_audit_log(
+                session,
+                operator=get_operator(request),
+                action="COMPARE_TASK_CREATED",
+                target_type="pdf_compare_task",
+                target_id=str(task.get("id") or ""),
+                detail={"async": True, "documentType": resolved_doc_type or "auto"},
+            )
+            return JSONResponse(status_code=202, content={"data": {"task": task}})
+        task = run_task(
             session,
-            request.app.state.engine,
             request.app.state.settings,
             old_name=old_pdf.filename or "old.pdf",
             new_name=new_pdf.filename or "new.pdf",
@@ -63,18 +93,15 @@ def create_compare_task(
             document_type=resolved_doc_type,
             llm_enabled=resolved_llm,
         )
-        return JSONResponse(status_code=202, content={"data": {"task": task}})
-    task = run_task(
-        session,
-        request.app.state.settings,
-        old_name=old_pdf.filename or "old.pdf",
-        new_name=new_pdf.filename or "new.pdf",
-        old_bytes=old_bytes,
-        new_bytes=new_bytes,
-        document_type=resolved_doc_type,
-        llm_enabled=resolved_llm,
-    )
-    return JSONResponse(status_code=201, content={"data": {"task": task}})
+        record_audit_log(
+            session,
+            operator=get_operator(request),
+            action="COMPARE_TASK_CREATED",
+            target_type="pdf_compare_task",
+            target_id=str(task.get("id") or ""),
+            detail={"async": False, "documentType": resolved_doc_type or "auto"},
+        )
+        return JSONResponse(status_code=201, content={"data": {"task": task}})
 
 
 @router.get("/tasks")
@@ -323,5 +350,23 @@ def review_diff(
 
 @router.post("/tasks/{task_id}/cancellations")
 @router.post("/tasks/{task_id}/cancel")
-def cancel_compare_task(task_id: str, session: Session = Depends(get_session)) -> dict:
-    return {"data": {"task": cancel_task(session, task_id)}}
+def cancel_compare_task(task_id: str, request: Request, session: Session = Depends(get_session)) -> dict:
+    from app.api.deps import get_operator
+    from app.models.pdf_compare import PdfCompareTaskRow
+    from app.services.audit_logs import record_audit_log
+    from app.services.task_lease import request_cross_replica_cancel
+
+    lease_cancel = request_cross_replica_cancel(session, PdfCompareTaskRow, task_id)
+    if lease_cancel.get("outcome") in {"cancelled_immediately", "cancelled_expired_running"}:
+        task = get_task(session, task_id)
+    else:
+        task = cancel_task(session, task_id)
+    record_audit_log(
+        session,
+        operator=get_operator(request),
+        action="COMPARE_TASK_CANCELLED",
+        target_type="pdf_compare_task",
+        target_id=task_id,
+        detail={"leaseOutcome": lease_cancel.get("outcome")},
+    )
+    return {"data": {"task": task, "leaseCancel": lease_cancel}}

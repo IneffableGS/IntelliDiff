@@ -249,3 +249,155 @@ def read_record_evidence_image(
         raise ApiError(404, "not_found", "未找到缺陷局部截图证据")
     media_type = "image/png" if path.suffix.lower() == ".png" else "image/webp"
     return FileResponse(path, media_type=media_type)
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 / Track L1 live governance routes: Outbox, AI Logs & Legal Holds
+# ---------------------------------------------------------------------------
+
+
+@router.get("/governance/outbox", dependencies=[Depends(require_admin_access)])
+def read_notification_outbox(
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_session),
+) -> dict:
+    from sqlalchemy import select
+
+    from app.models.reliability import NotificationOutboxRow
+
+    stmt = select(NotificationOutboxRow).order_by(NotificationOutboxRow.created_at.desc()).limit(limit)
+    if status and status.strip():
+        stmt = stmt.where(NotificationOutboxRow.status == status.strip().upper())
+    rows = list(session.scalars(stmt).all())
+    return {
+        "data": {
+            "items": [
+                {
+                    "id": r.id,
+                    "idempotencyKey": r.idempotency_key,
+                    "eventType": r.event_type,
+                    "targetType": r.target_type,
+                    "targetId": r.target_id,
+                    "messageId": r.message_id,
+                    "status": r.status,
+                    "attemptCount": r.attempt_count,
+                    "maxAttempts": r.max_attempts,
+                    "deliveryUncertainRisk": bool(r.delivery_uncertain_risk),
+                    "lastError": r.last_error,
+                    "createdAt": r.created_at.isoformat().replace("+00:00", "Z"),
+                }
+                for r in rows
+            ]
+        }
+    }
+
+
+@router.post("/governance/outbox/{item_id}/replay", dependencies=[Depends(require_admin_access)])
+def replay_outbox_dead_letter_route(
+    item_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    from app.services.notification_outbox import replay_dead_letter
+
+    res = replay_dead_letter(session, item_id, operator=get_operator(request))
+    if res is None:
+        raise ApiError(404, "not_found", "未找到指定 Outbox 通知记录")
+    return {"data": res}
+
+
+@router.post("/governance/outbox/recover", dependencies=[Depends(require_admin_access)])
+def recover_outbox_leases_route(session: Session = Depends(get_session)) -> dict:
+    from app.services.notification_outbox import recover_interrupted_outbox_deliveries
+
+    recovered = recover_interrupted_outbox_deliveries(session)
+    return {"data": {"recoveredCount": recovered}}
+
+
+@router.get("/governance/ai-logs", dependencies=[Depends(require_admin_access)])
+def read_persistent_ai_logs(
+    task_id: str | None = Query(default=None, alias="taskId"),
+    stage: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> dict:
+    from app.services.ai_observability_store import query_ai_invocation_logs
+
+    return {
+        "data": query_ai_invocation_logs(
+            session, task_id=task_id, stage=stage, status=status, limit=limit, offset=offset
+        )
+    }
+
+
+@router.get("/governance/legal-holds", dependencies=[Depends(require_admin_access)])
+def read_legal_holds(
+    active_only: bool = Query(default=True, alias="activeOnly"),
+    session: Session = Depends(get_session),
+) -> dict:
+    from sqlalchemy import select
+
+    from app.models.reliability import LegalHoldRow
+
+    stmt = select(LegalHoldRow).order_by(LegalHoldRow.created_at.desc())
+    if active_only:
+        stmt = stmt.where(LegalHoldRow.active.is_(True))
+    rows = list(session.scalars(stmt).all())
+    return {
+        "data": {
+            "items": [
+                {
+                    "id": r.id,
+                    "targetType": r.target_type,
+                    "targetId": r.target_id,
+                    "active": bool(r.active),
+                    "reason": r.reason,
+                    "createdBy": r.created_by,
+                    "releasedBy": r.released_by,
+                    "createdAt": r.created_at.isoformat().replace("+00:00", "Z"),
+                }
+                for r in rows
+            ]
+        }
+    }
+
+
+@router.post("/governance/legal-holds", status_code=201, dependencies=[Depends(require_admin_access)])
+def create_legal_hold_route(
+    request: Request,
+    body: dict = Body(...),
+    session: Session = Depends(get_session),
+) -> dict:
+    from app.services.lifecycle_governance import set_legal_hold
+
+    target_type = str(body.get("targetType") or "").strip()
+    target_id = str(body.get("targetId") or "").strip()
+    reason = str(body.get("reason") or "").strip()
+    if not target_type or not target_id:
+        raise ApiError(400, "validation_error", "targetType 和 targetId 不能为空")
+    return {
+        "data": set_legal_hold(
+            session,
+            target_type=target_type,
+            target_id=target_id,
+            reason=reason,
+            operator=get_operator(request),
+        )
+    }
+
+
+@router.post("/governance/legal-holds/{hold_id}/release", dependencies=[Depends(require_admin_access)])
+def release_legal_hold_route(
+    hold_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    from app.services.lifecycle_governance import release_legal_hold
+
+    res = release_legal_hold(session, hold_id, operator=get_operator(request))
+    if res is None:
+        raise ApiError(404, "not_found", "未找到指定 Legal Hold 记录")
+    return {"data": res}

@@ -128,6 +128,14 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", "/api/v1/roadmap-entries", roles=ADMIN_ONLY),
     _p("PATCH", "/api/v1/roadmap-entries/{entry_id}", roles=ADMIN_ONLY),
     _p("DELETE", "/api/v1/roadmap-entries/{entry_id}", roles=ADMIN_ONLY),
+    # 2.3b Phase 1 / L1 Governance Routes (7)
+    _p("GET", "/api/v1/governance/outbox", roles=ADMIN_ONLY, scopes=frozenset({"audit:read"})),
+    _p("POST", "/api/v1/governance/outbox/recover", roles=ADMIN_ONLY),
+    _p("POST", "/api/v1/governance/outbox/{item_id}/replay", roles=ADMIN_ONLY),
+    _p("GET", "/api/v1/governance/ai-logs", roles=ADMIN_ONLY, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/governance/legal-holds", roles=ADMIN_ONLY, scopes=frozenset({"audit:read"})),
+    _p("POST", "/api/v1/governance/legal-holds", roles=ADMIN_ONLY),
+    _p("POST", "/api/v1/governance/legal-holds/{hold_id}/release", roles=ADMIN_ONLY),
     # 2.4 PDF Legacy & Multi-Channel Compare Tasks (20 + 2 E0 evidence pagination endpoints)
     _p("GET", "/api/v1/pdf/vision-health", roles=ALL_ROLES, scopes=frozenset({"health:read"})),
     _p("POST", "/api/v1/pdf/recognize-page", roles=REVIEWER_PLUS),
