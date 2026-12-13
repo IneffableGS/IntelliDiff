@@ -1,0 +1,103 @@
+"""Phase 1 (R1 + L1) ORM models: distributed locks, transactional notification outbox, AI observability logs, legal holds & cleanup audits."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.records import Base
+
+
+class DistributedLockRow(Base):
+    """R1 distributed scheduler/governance lock with fencing token."""
+
+    __tablename__ = "distributed_locks"
+
+    lock_name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    owner_instance_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    fencing_token: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class NotificationOutboxRow(Base):
+    """L1 transactional notification outbox (at-least-once SMTP delivery with idempotency key & stable Message-ID)."""
+
+    __tablename__ = "notification_outbox"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    target_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
+    message_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    payload_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING", index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_uncertain_risk: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str] = mapped_column(String(200), nullable=False, default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AiInvocationLogRow(Base):
+    """L1 persistent AI observability summary, status, token usage, and stage timing."""
+
+    __tablename__ = "ai_invocation_logs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    stage: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    summary_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    operator: Mapped[str] = mapped_column(String(200), nullable=False, default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class LegalHoldRow(Base):
+    """L1 Legal Hold protection records (default off; authorized enable/release with audit)."""
+
+    __tablename__ = "legal_holds"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    target_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str] = mapped_column(String(200), nullable=False)
+    released_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class FileCleanupAuditRow(Base):
+    """L1 append-only file lifecycle cleanup & dry-run audit trail."""
+
+    __tablename__ = "file_cleanup_audits"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    dry_run: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    operator: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="all")
+    retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    candidate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deleted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    blocked_by_hold_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    blocked_by_ref_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    blocked_by_active_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    detail_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)

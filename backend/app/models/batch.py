@@ -40,6 +40,12 @@ class BatchJobRow(Base):
     exec_version: Mapped[str] = mapped_column(String(64), nullable=False, default=EXEC_VERSION)
     config_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
+    # Track R1 / ADR-05 distributed lease & fencing columns
+    worker_instance_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fencing_token: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class BatchJobItemRow(Base):

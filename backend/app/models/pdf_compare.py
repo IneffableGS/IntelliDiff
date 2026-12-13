@@ -28,3 +28,10 @@ class PdfCompareTaskRow(Base):
     error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
     result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     reviews_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    # Track R1 / ADR-05 distributed lease & fencing columns
+    worker_instance_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fencing_token: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    active_artifact_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
