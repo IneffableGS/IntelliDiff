@@ -196,14 +196,34 @@ export interface BatchReportCoreFieldSummary {
   diff: number;
 }
 
+export type CanonicalFinalVerdict = 'PASS' | 'FAIL' | 'REVIEW_REQUIRED' | 'INCOMPLETE';
+export type CanonicalAlertLevel = 'P1' | 'P2' | 'NONE';
+
 export interface BatchReportPolicyItem {
   policyNo: string;
   itemId: string;
   verificationRecordId: string | null;
+  compareTaskId?: string | null;
   contractName: string;
   executionStatus: string;
+  coreFieldVerdict?: CanonicalFinalVerdict | null;
+  documentVerdict?: CanonicalFinalVerdict | null;
+  finalVerdict?: CanonicalFinalVerdict | null;
+  finalVerdictLabel?: string;
+  alertLevel?: CanonicalAlertLevel;
+  verdictReasons?: string[];
   consistent: boolean | null;
-  verdict: 'CONSISTENT' | 'INCONSISTENT' | 'FAILED' | 'INTERRUPTED' | 'SKIPPED' | 'PENDING' | 'RUNNING' | string;
+  verdict:
+    | 'CONSISTENT'
+    | 'INCONSISTENT'
+    | 'REVIEW_REQUIRED'
+    | 'INCOMPLETE'
+    | 'FAILED'
+    | 'INTERRUPTED'
+    | 'SKIPPED'
+    | 'PENDING'
+    | 'RUNNING'
+    | string;
   verdictLabel: string;
   coreFieldSummary: BatchReportCoreFieldSummary;
   coreFields: BatchReportCoreField[];
@@ -239,6 +259,13 @@ export interface BatchReportSummary {
   comparedPolicies: number;
   consistentPolicies: number;
   inconsistentPolicies: number;
+  nonPassPolicies?: number;
+  passPolicies?: number;
+  failPolicies?: number;
+  incompletePolicies?: number;
+  reviewRequiredPolicies?: number;
+  p1AlertPolicies?: number;
+  p2AlertPolicies?: number;
   failedPolicies: number;
   interruptedPolicies: number;
   skippedPolicies: number;
@@ -252,7 +279,7 @@ export interface BatchReportSummary {
 
 export interface BatchJobReport {
   reportVersion: string;
-  reportScope: 'core_fields_only' | string;
+  reportScope: 'unified_final_verdict' | 'core_fields_only' | string;
   scopeRule: string;
   generatedAt: string;
   job: BatchReportJobMeta;

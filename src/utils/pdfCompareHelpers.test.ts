@@ -344,6 +344,28 @@ test('resolveCompareVerdictDisplay reports PDF consistency states without releas
   assert.ok(!inconsistent.label.includes('严禁上线'));
   assert.ok(!inconsistent.label.includes('致命'));
 
+  // Strict ADR-03 precedence: FAIL > INCOMPLETE, and missing taskVerdict fails closed to 无法判定
+  const failBeatsIncomplete = resolveCompareVerdictDisplay({
+    hasUploadedPdf: true,
+    isDualReady: true,
+    enginePhase: 'succeeded',
+    taskVerdict: '无法判定',
+    finalVerdict: 'FAIL',
+    blockerTotal: 1,
+    headlineDiffCount: 1,
+  });
+  assert.equal(failBeatsIncomplete.label, '不一致');
+
+  const unknownFailsClosed = resolveCompareVerdictDisplay({
+    hasUploadedPdf: true,
+    isDualReady: true,
+    enginePhase: 'succeeded',
+    taskVerdict: null,
+    blockerTotal: 0,
+    headlineDiffCount: 0,
+  });
+  assert.equal(unknownFailsClosed.label, '无法判定');
+
   assert.equal(
     resolveCompareVerdictDisplay({
       hasUploadedPdf: true,

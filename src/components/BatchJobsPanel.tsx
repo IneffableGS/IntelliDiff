@@ -18,11 +18,15 @@ import {
 } from 'lucide-react';
 import { apiJson, apiUrl } from '../utils/api';
 import {
+  alertLevelForFinalVerdict,
   BatchReportFilterMode,
   buildFallbackBatchReport,
+  combineFinalVerdicts,
   evaluateCoreFieldsConsistency,
   filterBatchReportPolicies,
   formatBatchReportJson,
+  getFinalVerdictLabel,
+  normalizeFinalVerdict,
 } from '../utils/batchReport';
 import {
   extractJobTimeWindowLabel,
@@ -777,14 +781,31 @@ export function BatchJobsPanel({
     [filteredBatchReport]
   );
 
-  const itemCoreEvaluation = useMemo(
-    () =>
-      itemDetail?.verificationRecord?.checksSnapshot &&
-      itemDetail.verificationRecord.checksSnapshot.length > 0
-        ? evaluateCoreFieldsConsistency(itemDetail.verificationRecord.checksSnapshot)
-        : null,
-    [itemDetail]
-  );
+  const itemUnifiedVerdict = useMemo(() => {
+    if (!itemDetail) return null;
+    const rec = itemDetail.verificationRecord as
+      | (typeof itemDetail.verificationRecord & { finalVerdict?: string; alertLevel?: string })
+      | null
+      | undefined;
+    const checks = rec?.checksSnapshot;
+    const coreEval =
+      Array.isArray(checks) && checks.length > 0
+        ? evaluateCoreFieldsConsistency(checks)
+        : null;
+    const candidates: Array<string | null | undefined> = [];
+    if (rec?.finalVerdict) candidates.push(rec.finalVerdict);
+    else if (rec?.verdict) candidates.push(rec.verdict);
+    if (itemDetail.item.outcome) candidates.push(itemDetail.item.outcome);
+    if (coreEval) candidates.push(coreEval.coreFieldVerdict);
+    if (candidates.length === 0) return null;
+    const finalVerdict = combineFinalVerdicts(...candidates);
+    return {
+      finalVerdict,
+      label: getFinalVerdictLabel(finalVerdict),
+      alertLevel: alertLevelForFinalVerdict(finalVerdict),
+      coreDiffCount: coreEval?.coreFieldSummary.diff ?? 0,
+    };
+  }, [itemDetail]);
 
   const batchReady = health ? (health.batchReady ?? health.s3Configured) : true;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -1497,7 +1518,7 @@ export function BatchJobsPanel({
                   className={`wb-btn-secondary ${reportOpen ? 'is-active' : ''}`}
                   disabled={reportLoading}
                   onClick={() => void toggleBatchReportPanel(detail.id)}
-                  title="查看仅关注核心字段的批量处理 JSON 报告（核心字段全部一致即判定保单一致）"
+                  title="查看统一最终裁决口径的批量处理 JSON 报告（FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS）"
                 >
                   {reportLoading && !reportOpen ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1614,7 +1635,7 @@ export function BatchJobsPanel({
             )}
           </section>
 
-          {/* 1.5 批量处理报告（JSON，仅关注核心字段口径） */}
+          {/* 1.5 批量处理报告（JSON，全局统一最终裁决口径） */}
           {reportOpen && (
             <section
               className="wb-glass-panel p-4 sm:p-5 space-y-4"
@@ -1624,7 +1645,7 @@ export function BatchJobsPanel({
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <h3 className="wb-subtitle">批量处理报告（JSON）</h3>
                   <span className="wb-badge wb-badge-brand">
-                    仅关注核心字段 · 核心一致即保单一致
+                    统一最终裁决 · FAIL &gt; INCOMPLETE &gt; REVIEW_REQUIRED &gt; PASS
                   </span>
                   {jobReport && (
                     <span className="wb-badge wb-num">v{jobReport.reportVersion}</span>
@@ -1703,25 +1724,25 @@ export function BatchJobsPanel({
                         </dd>
                       </div>
                       <div className="wb-hairline-cell px-4 py-3">
-                        <dt className="wb-meta">核心一致保单</dt>
+                        <dt className="wb-meta">最终裁决一致</dt>
                         <dd className="wb-data text-[16px] font-semibold text-success mt-1">
                           {jobReport.summary.consistentPolicies}
                         </dd>
                       </div>
                       <div className="wb-hairline-cell px-4 py-3">
-                        <dt className="wb-meta">核心差异保单</dt>
+                        <dt className="wb-meta">异常 / 待复核 / 无法判定</dt>
                         <dd
                           className={`wb-data text-[16px] font-semibold mt-1 ${
-                            jobReport.summary.inconsistentPolicies > 0
+                            (jobReport.summary.nonPassPolicies ?? jobReport.summary.inconsistentPolicies) > 0
                               ? 'text-danger'
                               : 'text-ink-900'
                           }`}
                         >
-                          {jobReport.summary.inconsistentPolicies}
+                          {jobReport.summary.nonPassPolicies ?? jobReport.summary.inconsistentPolicies}
                         </dd>
                       </div>
                       <div className="wb-hairline-cell px-4 py-3">
-                        <dt className="wb-meta">核心一致率</dt>
+                        <dt className="wb-meta">最终一致率</dt>
                         <dd className="wb-data text-[16px] font-semibold text-brand-700 mt-1">
                           {jobReport.summary.consistencyRate}%
                         </dd>
@@ -1740,11 +1761,11 @@ export function BatchJobsPanel({
                           },
                           {
                             value: 'inconsistent',
-                            label: `仅核心不一致 (${jobReport.summary.inconsistentPolicies})`,
+                            label: `非一致 / 需处理 (${jobReport.summary.nonPassPolicies ?? jobReport.summary.inconsistentPolicies})`,
                           },
                           {
                             value: 'consistent',
-                            label: `仅核心一致 (${jobReport.summary.consistentPolicies})`,
+                            label: `仅最终一致 (${jobReport.summary.consistentPolicies})`,
                           },
                         ]}
                       />
@@ -2037,17 +2058,21 @@ export function BatchJobsPanel({
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center gap-2">
                       {statusBadge(itemDetail.item.status)}
-                      {itemCoreEvaluation && (
+                      {itemUnifiedVerdict && (
                         <span
                           className={`wb-badge ${
-                            itemCoreEvaluation.consistent
+                            itemUnifiedVerdict.finalVerdict === 'PASS'
                               ? 'wb-badge-success'
-                              : 'wb-badge-danger'
+                              : itemUnifiedVerdict.finalVerdict === 'REVIEW_REQUIRED'
+                                ? 'wb-badge-warning'
+                                : 'wb-badge-danger'
                           }`}
                         >
-                          {itemCoreEvaluation.consistent
-                            ? '批量报告口径：核心一致'
-                            : `批量报告口径：核心不一致 (${itemCoreEvaluation.coreFieldSummary.diff} 项)`}
+                          最终裁决：{itemUnifiedVerdict.label}（{itemUnifiedVerdict.finalVerdict}
+                          {itemUnifiedVerdict.alertLevel !== 'NONE'
+                            ? ` · ${itemUnifiedVerdict.alertLevel}`
+                            : ''}
+                          ）
                         </span>
                       )}
                       {outcomeBadge(itemDetail.item.outcome)}

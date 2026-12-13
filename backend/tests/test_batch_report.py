@@ -49,15 +49,14 @@ def _seed_job_with_core_checks(app):
         session.add(job)
         session.flush()
 
-        # Policy 1: full-page verdict is FAIL (e.g. non-core visual/layout diff),
-        # but ALL core fields match -> batch report MUST judge CONSISTENT.
+        # Policy 1: core fields match AND document verdict is PASS -> unified finalVerdict is PASS.
         rec1 = VerificationRecordRow(
             id="rec_core_ok",
             created_at=now,
             updated_at=now,
             policy_no="P_CORE_OK",
             mode="PDF_ONLY",
-            verdict="FAIL",
+            verdict="PASS",
             reviewer="batch-system",
             source="BATCH_S3",
             stats={"total": 2, "match": 2, "diff": 0},
@@ -123,10 +122,10 @@ def _seed_job_with_core_checks(app):
             policy_no="P_CORE_OK",
             status="SUCCESS",
             verification_record_id=rec1.id,
-            outcome="FAIL",
-            severity="blocker",
-            diff_count=3,
-            issue_count=3,
+            outcome="PASS",
+            severity="none",
+            diff_count=0,
+            issue_count=0,
             created_at=now,
             updated_at=now,
             finished_at=now,
@@ -187,9 +186,14 @@ def test_evaluate_core_fields_and_single_policy_payload():
     )
     assert payload["verdict"] == "FAIL"  # backward compatible full-page verdict
     assert payload["reportScope"] == REPORT_SCOPE
+    assert payload["coreFieldVerdict"] == "PASS"
+    assert payload["documentVerdict"] == "FAIL"
+    assert payload["finalVerdict"] == "FAIL"
+    assert payload["alertLevel"] == "P1"
     assert payload["coreFieldsConsistent"] is True
     assert payload["coreFieldsVerdict"] == "CONSISTENT"
-    assert payload["batchReport"]["consistent"] is True
+    assert payload["batchReport"]["consistent"] is False
+    assert payload["batchReport"]["finalVerdict"] == "FAIL"
 
 
 def test_batch_report_api_json_and_download(tmp_path):
@@ -220,7 +224,7 @@ def test_batch_report_api_json_and_download(tmp_path):
         assert "batch-report-job_core_report_1.json" in dl.headers.get("content-disposition", "")
 
 
-def test_notify_batch_job_finished_uses_core_fields_only(tmp_path):
+def test_notify_batch_job_finished_uses_unified_final_verdict(tmp_path):
     client, app = _client(tmp_path)
     with client:
         client.put(
@@ -280,7 +284,7 @@ def test_notify_batch_job_finished_uses_core_fields_only(tmp_path):
                 status="SUCCESS",
                 verification_record_id=rec.id,
                 outcome="FAIL",
-                severity="blocker",  # non-core blocker should NOT trigger batch core-field alert
+                severity="blocker",  # ADR-03: non-core FAIL must trigger unified FAIL & P1 alert
                 created_at=now,
                 updated_at=now,
                 finished_at=now,
@@ -291,8 +295,13 @@ def test_notify_batch_job_finished_uses_core_fields_only(tmp_path):
             session.commit()
 
             report = build_batch_report(session, job, items=[item])
-            assert report["summary"]["consistentPolicies"] == 1
-            assert report["summary"]["inconsistentPolicies"] == 0
+            assert report["summary"]["consistentPolicies"] == 0
+            assert report["summary"]["inconsistentPolicies"] == 1
+            assert report["summary"]["failPolicies"] == 1
+            assert report["policies"][0]["coreFieldVerdict"] == "PASS"
+            assert report["policies"][0]["documentVerdict"] == "FAIL"
+            assert report["policies"][0]["finalVerdict"] == "FAIL"
+            assert report["policies"][0]["alertLevel"] == "P1"
 
             with patch("app.services.alert_notify.send_smtp_mail") as mocked_mail:
                 notify_batch_job_finished(
@@ -302,4 +311,6 @@ def test_notify_batch_job_finished_uses_core_fields_only(tmp_path):
                     [item],
                     batch_report=report,
                 )
-                mocked_mail.assert_not_called()
+                mocked_mail.assert_called_once()
+                assert "[P1]" in mocked_mail.call_args.kwargs["subject"]
+                assert "P_NONCORE_ONLY" in mocked_mail.call_args.kwargs["body"]

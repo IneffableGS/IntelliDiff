@@ -212,7 +212,7 @@ describe('buildFallbackBatchReport & filterBatchReportPolicies', () => {
     },
   ];
 
-  it('ignores non-core diffs and judges policy consistent when core fields have no open diff', () => {
+  it('enforces unified final verdict (ADR-03): non-core blocker findings fail policy and map to P1', () => {
     const report = buildFallbackBatchReport(sampleJob, sampleItems, sampleFindings, [
       'policy_no',
       'total_premium',
@@ -222,36 +222,46 @@ describe('buildFallbackBatchReport & filterBatchReportPolicies', () => {
     assert.equal(report.reportScope, BATCH_REPORT_SCOPE);
     assert.equal(report.summary.totalPolicies, 3);
     assert.equal(report.summary.comparedPolicies, 2);
-    assert.equal(report.summary.consistentPolicies, 1);
-    assert.equal(report.summary.inconsistentPolicies, 1);
+    assert.equal(report.summary.consistentPolicies, 0);
+    assert.equal(report.summary.inconsistentPolicies, 2);
+    assert.equal(report.summary.failPolicies, 2);
+    assert.equal(report.summary.p1AlertPolicies, 2);
     assert.equal(report.summary.failedPolicies, 1);
-    assert.equal(report.summary.consistencyRate, 50);
+    assert.equal(report.summary.consistencyRate, 0);
 
     const p1 = report.policies.find((p) => p.policyNo === 'POL-001');
     const p2 = report.policies.find((p) => p.policyNo === 'POL-002');
     const p3 = report.policies.find((p) => p.policyNo === 'POL-003');
-    assert.equal(p1?.verdict, 'CONSISTENT');
-    assert.equal(p1?.consistent, true);
+    assert.equal(p1?.coreFieldVerdict, 'PASS');
+    assert.equal(p1?.documentVerdict, 'FAIL');
+    assert.equal(p1?.finalVerdict, 'FAIL');
+    assert.equal(p1?.alertLevel, 'P1');
+    assert.equal(p1?.verdict, 'INCONSISTENT');
+    assert.equal(p1?.consistent, false);
+    assert.equal(p2?.finalVerdict, 'FAIL');
+    assert.equal(p2?.alertLevel, 'P1');
     assert.equal(p2?.verdict, 'INCONSISTENT');
     assert.equal(p2?.consistent, false);
     assert.equal(p2?.diffCoreFields.length, 1);
     assert.equal(p3?.verdict, 'FAILED');
+    assert.equal(p3?.finalVerdict, 'INCOMPLETE');
+    assert.equal(p3?.alertLevel, 'P1');
     assert.equal(p3?.consistent, false);
 
     const onlyInconsistent = filterBatchReportPolicies(report, 'inconsistent');
     assert.deepEqual(
       onlyInconsistent.policies.map((p) => p.policyNo),
-      ['POL-002']
+      ['POL-001', 'POL-002', 'POL-003']
     );
 
     const onlyConsistent = filterBatchReportPolicies(report, 'consistent');
     assert.deepEqual(
       onlyConsistent.policies.map((p) => p.policyNo),
-      ['POL-001']
+      []
     );
 
     const parsed = JSON.parse(formatBatchReportJson(onlyInconsistent));
-    assert.equal(parsed.reportScope, 'core_fields_only');
-    assert.equal(parsed.policies.length, 1);
+    assert.equal(parsed.reportScope, 'unified_final_verdict');
+    assert.equal(parsed.policies.length, 3);
   });
 });

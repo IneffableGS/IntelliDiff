@@ -9,13 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.models.pdf_compare import PdfCompareTaskRow
 from app.models.records import VerificationRecordRow
-from app.services.pdf_compare.verdict_contract import (
-    SUBSTANTIVE_DIFF_TYPES,
-    is_coverage_complete_for_pass,
-    resolve_standard_verdict,
-    to_standard_verdict,
-    verdict_rank,
+from app.services.final_verdict import (
+    alert_level_for_verdict,
+    evaluate_final_verdict,
+    normalize_verdict,
 )
+from app.services.pdf_compare.verdict_contract import verdict_rank
 
 VERDICTS = ("PASS", "FAIL", "REVIEW_REQUIRED", "INCOMPLETE", "PENDING_RETEST")
 MODES = ("THREE_WAY_REAL", "OLD_PDF_ONLY", "NEW_PDF_ONLY", "DEMO_BASELINE")
@@ -336,6 +335,8 @@ def to_api(row: VerificationRecordRow) -> dict:
         "newPdfFileName": row.new_pdf_file_name,
         "newPdfPageCount": row.new_pdf_page_count,
         "verdict": row.verdict,
+        "finalVerdict": normalize_verdict(row.verdict),
+        "alertLevel": alert_level_for_verdict(row.verdict),
         "reviewer": row.reviewer,
         "notes": row.notes,
         "source": getattr(row, "source", None) or "MANUAL",
@@ -762,7 +763,7 @@ def evaluate_archive_verdict_floor(
     old_name: str,
     new_name: str,
 ) -> dict[str, Any]:
-    """Compute authoritative minimum verdict floor from backend engine task + server-side ignore rules."""
+    """Compute authoritative minimum verdict floor via the single `final_verdict.py` engine."""
     rules = list(active_ignore_rules or [])
     clean_checks = _strip_client_exemptions(checks_snapshot)
     clean_diffs = _strip_client_exemptions(compare_diffs_snapshot)
@@ -779,90 +780,16 @@ def evaluate_archive_verdict_floor(
             compare_diffs=clean_diffs,
         )
 
-    reasons: list[str] = []
-    has_confirmed_fail = False
-    is_incomplete = False
-    needs_review = False
-    blocking_count = 0
-
-    for chk in clean_checks:
-        if bool(chk.get("exempted")):
-            continue
-        st = str(chk.get("status") or "")
-        if st in {"NEW_PLATFORM_ERR", "BOTH_DIFF"}:
-            has_confirmed_fail = True
-            blocking_count += 1
-        elif st == "OLD_PLATFORM_DIFF":
-            needs_review = True
-    if has_confirmed_fail:
-        reasons.append(f"存在 {blocking_count} 项未豁免核心字段不一致")
-    if needs_review:
-        reasons.append("存在未豁免老版本字段/版式差异待复核")
-
-    def _inspect_diffs(
-        diffs: list[dict[str, Any]],
-        *,
-        source_label: str,
-        engine_verdict: str | None = None,
-        trust_informational: bool = False,
-    ) -> None:
-        nonlocal has_confirmed_fail, is_incomplete, needs_review, blocking_count
-        active = [d for d in diffs if not bool(d.get("exempted"))]
-        high_subst = [
-            d
-            for d in active
-            if str(d.get("risk") or "") == "high"
-            and str(d.get("diffType") or "") in SUBSTANTIVE_DIFF_TYPES
-            and (
-                not trust_informational
-                or str((d.get("evidence") or {}).get("kind") or "") != "undecodable_image_pair"
-            )
-        ]
-        substantive_any = [
-            d
-            for d in active
-            if str(d.get("diffType") or "") in SUBSTANTIVE_DIFF_TYPES
-            and (
-                not trust_informational
-                or (
-                    str((d.get("evidence") or {}).get("kind") or "") != "undecodable_image_pair"
-                    and not (str(d.get("risk") or "") == "low" and bool((d.get("evidence") or {}).get("informational")))
-                )
-            )
-        ]
-        if high_subst:
-            has_confirmed_fail = True
-            blocking_count += len(high_subst)
-            reasons.append(f"{source_label}检出 {len(high_subst)} 项未豁免高风险实质差异")
-        elif engine_verdict and to_standard_verdict(engine_verdict) == "FAIL" and substantive_any:
-            has_confirmed_fail = True
-            blocking_count += len(substantive_any)
-            reasons.append(f"{source_label}后端裁定为存在异常且仍有未豁免实质差异")
-        elif not trust_informational and substantive_any:
-            needs_review = True
-            reasons.append(f"{source_label}存在 {len(substantive_any)} 项未豁免实质差异待复核")
-        if any(bool(d.get("needsReview")) for d in active):
-            needs_review = True
-
     task_row = session.get(PdfCompareTaskRow, compare_task_id) if compare_task_id else None
     if task_row is None:
-        _inspect_diffs(clean_diffs, source_label="归档差异快照", trust_informational=False)
+        unified = evaluate_final_verdict(
+            checks_snapshot=clean_checks,
+            compare_diffs=clean_diffs,
+            trust_informational=False,
+            source_label="归档差异快照",
+        )
     else:
         res = task_row.result_json if isinstance(task_row.result_json, dict) else {}
-        summary = res.get("summary") if isinstance(res.get("summary"), dict) else {}
-        cov = summary.get("coverage") if isinstance(summary.get("coverage"), dict) else {}
-        cov_comp = summary.get("coverageCompleteness") if isinstance(summary.get("coverageCompleteness"), dict) else {}
-        uninspected = list(cov_comp.get("uninspectedRegions") or [])
-        engine_v = str(task_row.verdict or res.get("verdict") or "无法判定")
-        engine_std = to_standard_verdict(res.get("standardVerdict") or res.get("verdictCode") or engine_v)
-
-        if str(task_row.status or "") in {"failed", "cancelled"} or engine_std == "INCOMPLETE":
-            is_incomplete = True
-            reasons.append(f"关联比对任务 {compare_task_id} 未能完成完整核验（{engine_v}）")
-        if cov.get("integrity") == "failed":
-            has_confirmed_fail = True
-            reasons.append(f"关联比对任务 {compare_task_id} 数字签章完整性校验失败")
-
         task_diffs = _strip_client_exemptions(list(res.get("diffs") or []))
         if rules and task_diffs:
             from app.services.ignore_rules import apply_ignore_rules
@@ -875,26 +802,25 @@ def evaluate_archive_verdict_floor(
                 new_name=new_name,
                 compare_diffs=task_diffs,
             )
-        _inspect_diffs(
-            task_diffs,
-            source_label=f"比对任务 {compare_task_id}",
+        engine_v = str(task_row.verdict or res.get("verdict") or "无法判定")
+        unified = evaluate_final_verdict(
+            checks_snapshot=clean_checks,
+            compare_result=res,
+            compare_diffs=task_diffs,
             engine_verdict=engine_v,
+            task_status=str(task_row.status or ""),
             trust_informational=True,
+            source_label=f"比对任务 {compare_task_id}",
         )
 
-        if engine_std == "REVIEW_REQUIRED" or (cov and not is_coverage_complete_for_pass(cov, uninspected)):
-            needs_review = True
-            reasons.append(f"关联比对任务 {compare_task_id} 存在未核验区域或待复核项")
-
-    floor = resolve_standard_verdict(
-        has_confirmed_fail=has_confirmed_fail,
-        is_incomplete=is_incomplete,
-        needs_review=needs_review,
-    )
     return {
-        "floorVerdict": floor,
-        "reasons": reasons,
-        "blockingDiffCount": blocking_count,
+        "floorVerdict": unified["finalVerdict"],
+        "coreFieldVerdict": unified["coreFieldVerdict"],
+        "documentVerdict": unified["documentVerdict"],
+        "finalVerdict": unified["finalVerdict"],
+        "alertLevel": unified["alertLevel"],
+        "reasons": unified["reasons"],
+        "blockingDiffCount": unified["blockingDiffCount"],
     }
 
 

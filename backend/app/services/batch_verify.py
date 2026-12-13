@@ -12,6 +12,11 @@ from app.services.doc_policies.policy_contract import (
     extract_policy_core_checks,
     extract_policy_field_from_pages as _extract_field_from_pages,
 )
+from app.services.final_verdict import (
+    alert_level_for_verdict,
+    combine_verdicts,
+    evaluate_final_verdict,
+)
 from app.services.final_verify import final_verify_with_ai, parse_core_fields
 from app.services.ignore_rules import (
     apply_ignore_rules,
@@ -19,12 +24,7 @@ from app.services.ignore_rules import (
 )
 from app.services.pdf_compare.engine import compare_pdf_bytes
 from app.services.pdf_compare.llm_triage import DEFAULT_LLM_ASSIST_CONFIG
-from app.services.pdf_compare.verdict_contract import (
-    SUBSTANTIVE_DIFF_TYPES,
-    is_coverage_complete_for_pass,
-    resolve_standard_verdict,
-    verdict_rank,
-)
+from app.services.pdf_compare.verdict_contract import verdict_rank
 from app.services.pdf_compare_store import new_task_id
 from app.services.s3_layout import ARCHIVE_NEW_PDF, ARCHIVE_OLD_PDF
 
@@ -169,6 +169,8 @@ def build_verification_payload_from_files(
     cov: dict[str, Any] = {}
     uninspected_regions: list[dict[str, Any]] = []
     standard_verdict = "PASS"
+    core_field_verdict = "PASS"
+    document_verdict = "PASS"
     doc_type = str(document_type or "policy_contract")
     doc_key = policy_no
     product_name = ""
@@ -196,6 +198,8 @@ def build_verification_payload_from_files(
         ]
         base_verdict = "PENDING_RETEST" if not has_pages else "PASS"
         standard_verdict = "REVIEW_REQUIRED" if not has_pages else "PASS"
+        core_field_verdict = "PASS"
+        document_verdict = standard_verdict
         notes = (
             "批量：只核对新旧合同 PDF"
             if has_pages
@@ -238,7 +242,6 @@ def build_verification_payload_from_files(
         cov = summary_block.get("coverage") or {}
         cov_comp = summary_block.get("coverageCompleteness") or {}
         uninspected_regions = list(cov_comp.get("uninspectedRegions") or [])
-        coverage_complete = is_coverage_complete_for_pass(cov, uninspected_regions)
 
         doc_type = str(compare_result.get("documentType") or document_type or "policy_contract")
         doc_identity = compare_result.get("documentIdentity") if isinstance(compare_result.get("documentIdentity"), dict) else {}
@@ -265,51 +268,23 @@ def build_verification_payload_from_files(
             )
             compare_result = dict(compare_result)
             compare_result["diffs"] = compare_diffs
-        active_compare_diffs = [d for d in compare_diffs if not bool(d.get("exempted"))]
-        active_substantive = any(
-            (
-                d.get("diffType") in SUBSTANTIVE_DIFF_TYPES
-                or d.get("risk") == "high"
-            )
-            for d in active_compare_diffs
-            if (d.get("evidence") or {}).get("kind") != "undecodable_image_pair"
-            and not (str(d.get("risk") or "") == "low" and bool((d.get("evidence") or {}).get("informational")))
+
+        unified_eval = evaluate_final_verdict(
+            checks_snapshot=checks,
+            focus_fields=focus_fields,
+            compare_result=compare_result,
+            compare_diffs=compare_diffs,
+            engine_verdict=compare_verdict,
+            coverage=cov,
+            coverage_completeness=cov_comp,
+            uninspected_regions=uninspected_regions,
+            trust_informational=True,
+            source_label="批量全链路比对",
         )
-        active_high_risk = any(
-            d.get("risk") == "high" and d.get("diffType") in SUBSTANTIVE_DIFF_TYPES
-            for d in active_compare_diffs
-        )
-        active_needs_review = any(bool(d.get("needsReview")) for d in active_compare_diffs)
-        has_core_fail = any(
-            not bool(c.get("exempted")) and c["status"] in {"NEW_PLATFORM_ERR", "BOTH_DIFF"}
-            for c in checks
-        )
-        has_core_warn = any(
-            not bool(c.get("exempted")) and c["status"] == "OLD_PLATFORM_DIFF"
-            for c in checks
-        )
-        integrity_failed = cov.get("integrity") == "failed"
-        standard_verdict = resolve_standard_verdict(
-            has_confirmed_fail=bool(
-                has_core_fail
-                or integrity_failed
-                or active_high_risk
-                or (compare_verdict == "存在异常" and active_substantive)
-            ),
-            is_incomplete=(compare_verdict == "无法判定"),
-            needs_review=bool(
-                has_core_warn
-                or compare_verdict == "需复核"
-                or active_needs_review
-                or not coverage_complete
-            ),
-        )
-        if standard_verdict == "FAIL":
-            base_verdict = "FAIL"
-        elif standard_verdict in {"INCOMPLETE", "REVIEW_REQUIRED"}:
-            base_verdict = "PENDING_RETEST"
-        else:
-            base_verdict = "PASS"
+        standard_verdict = unified_eval["finalVerdict"]
+        core_field_verdict = unified_eval["coreFieldVerdict"]
+        document_verdict = unified_eval["documentVerdict"]
+        base_verdict = standard_verdict
         notes = f"批量双版本全链路比对（{compare_verdict}）：{compare_result.get('statement') or ''}".strip()
 
     if progress_callback is not None:
@@ -334,6 +309,8 @@ def build_verification_payload_from_files(
         verdict = base_verdict
     else:
         verdict = final_verdict
+    resolved_final_verdict = combine_verdicts(standard_verdict, verdict)
+    resolved_alert_level = alert_level_for_verdict(resolved_final_verdict)
 
     engine = str(final.get("engine") or "")
     verify_engine = str(
@@ -359,7 +336,11 @@ def build_verification_payload_from_files(
         "newPdfFileName": new_pdf_path.name or ARCHIVE_NEW_PDF,
         "newPdfPageCount": new_page_count,
         "verdict": verdict,
-        "standardVerdict": standard_verdict if verdict == base_verdict else ("FAIL" if verdict == "FAIL" else ("REVIEW_REQUIRED" if verdict == "PENDING_RETEST" else verdict)),
+        "standardVerdict": resolved_final_verdict,
+        "coreFieldVerdict": core_field_verdict,
+        "documentVerdict": document_verdict,
+        "finalVerdict": resolved_final_verdict,
+        "alertLevel": resolved_alert_level,
         "coverage": cov,
         "uninspectedRegions": uninspected_regions,
         "reviewer": reviewer,

@@ -598,15 +598,16 @@ def test_a1_6_client_cannot_bypass_backend_verdict_floor_or_forge_exemptions(tmp
         assert blocked_patch.status_code == 409
         assert blocked_patch.json()["error"]["code"] == "verdict_guardrail_violation"
 
-        # 10c) 若按合规流程由服务端新增审计豁免规则后，复核通过方可允许写入 PASS
+        # 10c) ADR-03 硬守卫：禁止通过 2 字符/高风险金额字段（保额）配置忽略规则将 FAIL 降级为 PASS
         rule_resp = client.post(
             "/api/v1/ignore-rules",
             json={"ruleType": "field", "fieldKey": "保额", "reason": "经精算批准已同步更正"},
         )
-        assert rule_resp.status_code == 201
-        ok_patch = client.patch(f"/api/v1/verification-records/{rid}", json={"verdict": "PASS"})
-        assert ok_patch.status_code == 200
-        assert ok_patch.json()["data"]["record"]["verdict"] == "PASS"
+        assert rule_resp.status_code == 400
+        assert rule_resp.json()["error"]["code"] == "hard_guard_violation"
+        still_blocked = client.patch(f"/api/v1/verification-records/{rid}", json={"verdict": "PASS"})
+        assert still_blocked.status_code == 409
+        assert still_blocked.json()["error"]["code"] == "verdict_guardrail_violation"
 
 
 # ---------------------------------------------------------------------------

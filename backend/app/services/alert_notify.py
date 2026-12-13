@@ -190,36 +190,66 @@ def build_job_alert_message(
     waiting_pair: int = 0,
     consistent_policies: int | None = None,
     inconsistent_policies: int | None = None,
+    incomplete_policies: list[str] | None = None,
+    review_policies: list[str] | None = None,
+    alert_level: str = "P1",
     attachment_summary: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
+    inc_list = list(incomplete_policies or [])
+    rev_list = list(review_policies or [])
+    fail_only = [p for p in blocker_policies if p not in set(inc_list)]
+    resolved_level = (alert_level or "P1").upper()
+
     tags: list[str] = []
     if include_errors:
         tags.append("失败/中断")
-    if include_blockers:
-        tags.append("核心字段不一致")
+    if include_blockers and fail_only:
+        tags.append("最终裁决不一致")
+    if include_blockers and inc_list:
+        tags.append("核验不完整(INCOMPLETE)")
+    if not tags and rev_list:
+        tags.append("需人工复核(REVIEW_REQUIRED)")
     category = "、".join(tags) if tags else "批量任务告警"
+
     summary_parts: list[str] = []
     if include_errors:
         summary_parts.append("任务结束存在失败或中断合同")
-    if include_blockers:
-        summary_parts.append(f"检出核心字段不一致（致命差异）电子保单 {len(blocker_policies)} 份")
-    summary = "；".join(summary_parts) + "（批量报告仅关注核心字段，核心字段全部一致即判定保单一致）。"
+    if include_blockers and fail_only:
+        summary_parts.append(f"检出不一致（致命差异）电子保单 {len(fail_only)} 份")
+    if include_blockers and inc_list:
+        summary_parts.append(f"检出核验不完整（INCOMPLETE）电子保单 {len(inc_list)} 份")
+    if rev_list:
+        summary_parts.append(f"检出需人工复核（REVIEW_REQUIRED）电子保单 {len(rev_list)} 份")
+    summary = "；".join(summary_parts) + "（统一最终裁决口径：FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS）。"
+
     facts: dict[str, str] = {
         "任务 ID": job_id,
         "状态": status,
-        "判定口径": "仅关注核心字段（核心字段全一致即判定保单一致）",
+        "判定口径": "全局统一最终裁决（FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS）",
         "成功 / 失败 / 中断 / 跳过": f"{success} / {failed} / {interrupted} / {skipped}",
     }
     if consistent_policies is not None or inconsistent_policies is not None:
-        facts["核心字段一致 / 不一致"] = f"{consistent_policies or 0} / {inconsistent_policies or 0}"
+        facts["最终裁决一致 / 非一致"] = f"{consistent_policies or 0} / {inconsistent_policies or 0}"
     if waiting_pair:
         facts["待配对（WAITING_PAIR）"] = str(waiting_pair)
-    if include_blockers and blocker_policies:
-        preview = blocker_policies[:20]
+    if include_blockers and fail_only:
+        preview = fail_only[:20]
         listed = "、".join(preview)
-        if len(blocker_policies) > 20:
-            listed += f"（另有 {len(blocker_policies) - 20} 份）"
-        facts["核心字段不一致保单号"] = listed
+        if len(fail_only) > 20:
+            listed += f"（另有 {len(fail_only) - 20} 份）"
+        facts["不一致保单号（FAIL）"] = listed
+    if include_blockers and inc_list:
+        preview = inc_list[:20]
+        listed = "、".join(preview)
+        if len(inc_list) > 20:
+            listed += f"（另有 {len(inc_list) - 20} 份）"
+        facts["核验不完整保单号（INCOMPLETE）"] = listed
+    if rev_list:
+        preview = rev_list[:20]
+        listed = "、".join(preview)
+        if len(rev_list) > 20:
+            listed += f"（另有 {len(rev_list) - 20} 份）"
+        facts["需复核保单号（REVIEW_REQUIRED）"] = listed
     if isinstance(attachment_summary, dict) and attachment_summary.get("status") == "ready":
         facts["完整源 JSON 附件"] = (
             f"{attachment_summary.get('filename')}（"
@@ -230,10 +260,10 @@ def build_job_alert_message(
         "打开工作台「批量任务」查看批量处理报告 JSON 与执行明细",
         "必要时对失败/中断项执行「断点续跑 / 重试失败项」",
     ]
-    if include_blockers:
-        actions.append("核对核心字段不一致保单明细，确认是否豁免或退回上游修复")
+    if include_blockers or rev_list:
+        actions.append("核对异常/不完整/待复核保单明细，确认根因或退回上游修复")
     return build_alert_message(
-        level="P1",
+        level=resolved_level,
         category=f"批量告警（{category}）",
         summary=summary,
         facts=facts,
@@ -722,7 +752,7 @@ def _record_attachment_failure(
 ) -> dict[str, Any]:
     err_meta = {
         "jobId": job_id,
-        "jobMatched": status != "job_mismatch" and False,
+        "jobMatched": False,
         "status": status,
         "errorMessage": error_message[:500],
     }
@@ -825,6 +855,7 @@ def notify_batch_job_finished(
         return
 
     from app.services.batch_report import BatchSourceJsonError, build_batch_report
+    from app.services.final_verdict import alert_level_for_verdict, normalize_verdict
 
     attach_source_json = bool(cfg.get("attachSourceJson", False))
     report_build_error: Exception | None = None
@@ -845,14 +876,35 @@ def notify_batch_job_finished(
     failed = int(job.failed_items or 0)
     success = int(job.success_items or 0)
     has_errors = bool(failed or interrupted)
-    # 批量处理报告仅关注核心字段：仅核心字段存在未豁免差异的保单计入不一致告警清单
-    blocker_policies = sorted(
-        {
-            str(p.get("policyNo") or "")
-            for p in report_policies
-            if isinstance(p, dict) and p.get("verdict") == "INCONSISTENT" and p.get("policyNo")
-        }
-    )
+
+    # 统一消费最终裁决口径（ADR-03）：FAIL 与 INCOMPLETE 触发 P1，REVIEW_REQUIRED 触发 P2，PASS 不告警
+    fail_policies: list[str] = []
+    incomplete_policies: list[str] = []
+    review_policies: list[str] = []
+    for p in report_policies:
+        if not isinstance(p, dict):
+            continue
+        pno = str(p.get("policyNo") or "").strip()
+        if not pno:
+            continue
+        exec_st = str(p.get("executionStatus") or "SUCCESS").upper()
+        if exec_st in {"SKIPPED", "PENDING", "RUNNING"}:
+            continue
+        raw_fv = p.get("finalVerdict") if p.get("finalVerdict") is not None else p.get("verdict")
+        fv = normalize_verdict(raw_fv)
+        al = str(p.get("alertLevel") or alert_level_for_verdict(fv)).upper()
+        if fv == "FAIL":
+            fail_policies.append(pno)
+        elif fv == "INCOMPLETE" or al == "P1":
+            incomplete_policies.append(pno)
+        elif fv == "REVIEW_REQUIRED" or al == "P2":
+            review_policies.append(pno)
+
+    fail_policies = sorted(set(fail_policies))
+    incomplete_policies = sorted(set(incomplete_policies))
+    review_policies = sorted(set(review_policies))
+    blocker_policies = sorted(set(fail_policies) | set(incomplete_policies))
+
     consistent_count = int(report_summary.get("consistentPolicies") or 0)
     inconsistent_count = int(report_summary.get("inconsistentPolicies") or 0)
     waiting_pair = sum(
@@ -862,10 +914,12 @@ def notify_batch_job_finished(
     )
     include_errors = cfg["events"]["batchJobErrors"] and has_errors
     include_blockers = cfg["events"]["batchBlocker"] and bool(blocker_policies)
+    include_reviews = cfg["events"]["batchBlocker"] and bool(review_policies)
     state = _alert_state(row)
     job_key = _job_state_key(job.id)
 
-    if include_errors or include_blockers:
+    if include_errors or include_blockers or include_reviews:
+        resolved_alert_level = "P1" if (include_errors or include_blockers) else "P2"
         attachment_meta: dict[str, Any] | None = None
         smtp_attachments: list[dict[str, Any]] | None = None
         if attach_source_json:
@@ -875,7 +929,7 @@ def notify_batch_job_finished(
                     row,
                     job_id=job.id,
                     event="batch_job",
-                    level="P1",
+                    level=resolved_alert_level,
                     category="批量任务告警",
                     status="error",
                     error_message=f"生成批量源 JSON 失败：{report_build_error}",
@@ -895,7 +949,7 @@ def notify_batch_job_finished(
                     row,
                     job_id=job.id,
                     event="batch_job",
-                    level="P1",
+                    level=resolved_alert_level,
                     category="批量任务告警",
                     status=exc.status,
                     error_message=exc.message,
@@ -907,7 +961,7 @@ def notify_batch_job_finished(
                     row,
                     job_id=job.id,
                     event="batch_job",
-                    level="P1",
+                    level=resolved_alert_level,
                     category="批量任务告警",
                     status="error",
                     error_message=str(exc),
@@ -927,6 +981,9 @@ def notify_batch_job_finished(
             waiting_pair=waiting_pair,
             consistent_policies=consistent_count,
             inconsistent_policies=inconsistent_count,
+            incomplete_policies=incomplete_policies,
+            review_policies=review_policies,
+            alert_level=resolved_alert_level,
             attachment_summary=attachment_meta,
         )
         try:
@@ -947,8 +1004,14 @@ def notify_batch_job_finished(
             kinds = []
             if include_errors:
                 kinds.append("errors")
+            if fail_policies:
+                kinds.append("fail")
+            if incomplete_policies:
+                kinds.append("incomplete")
             if include_blockers:
                 kinds.append("blocker")
+            if review_policies:
+                kinds.append("review_required")
             msg_suffix = (
                 f"，已附带完整源 JSON（{attachment_meta['filename']}）"
                 if attachment_meta
@@ -960,7 +1023,7 @@ def notify_batch_job_finished(
                 ok=True,
                 message=f"已发送批量告警（任务 {job.id}{msg_suffix}）",
                 event="batch_job",
-                level="P1",
+                level=resolved_alert_level,
                 category="批量任务告警",
                 job_id=job.id,
                 subject=subject,
@@ -971,7 +1034,7 @@ def notify_batch_job_finished(
 
                 audit_detail: dict[str, Any] = {
                     "ok": True,
-                    "level": "P1",
+                    "level": resolved_alert_level,
                     "event": "batch_job",
                     "subject": subject[:300],
                     "kinds": kinds,
@@ -990,7 +1053,7 @@ def notify_batch_job_finished(
             except Exception:  # noqa: BLE001
                 pass
             state[job_key] = {
-                "level": "P1",
+                "level": resolved_alert_level,
                 "kinds": kinds,
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
@@ -1005,7 +1068,7 @@ def notify_batch_job_finished(
                     ok=False,
                     message=str(exc)[:500],
                     event="batch_job",
-                    level="P1",
+                    level=resolved_alert_level,
                     category="批量任务告警",
                     job_id=job.id,
                     attachment=attachment_meta,
@@ -1013,7 +1076,7 @@ def notify_batch_job_finished(
                 session.flush()
             except Exception:  # noqa: BLE001
                 pass
-    elif job_key in state and not has_errors and not blocker_policies:
+    elif job_key in state and not has_errors and not blocker_policies and not review_policies:
         # P3：先前对该任务开通过告警，本轮收尾已无失败/中断/核心字段不一致
         attachment_meta = None
         smtp_attachments = None
@@ -1196,8 +1259,19 @@ def send_batch_job_email(
             f"{_format_attachment_size(int(attachment_meta['sizeBytes']))}，"
             f"SHA-256 前8位 {str(attachment_meta.get('sha256') or '')[:8]}）"
         )
+    has_p1_push = (
+        int(report_summary.get("p1AlertPolicies") or 0) > 0
+        or int(report_summary.get("failPolicies") or 0) > 0
+        or int(report_summary.get("incompletePolicies") or 0) > 0
+        or int(job.failed_items or 0) > 0
+        or int(getattr(job, "interrupted_items", 0) or 0) > 0
+    )
+    has_p2_push = int(report_summary.get("p2AlertPolicies") or 0) > 0 or int(
+        report_summary.get("reviewRequiredPolicies") or 0
+    ) > 0
+    push_level = "P1" if has_p1_push else ("P2" if has_p2_push else "P3")
     subject, body = build_alert_message(
-        level="P3" if int(report_summary.get("inconsistentPolicies") or 0) == 0 and int(job.failed_items or 0) == 0 else "P1",
+        level=push_level,
         category="批量对比结果推送",
         summary=(
             f"批量对比任务 {job.id} 汇总推送"

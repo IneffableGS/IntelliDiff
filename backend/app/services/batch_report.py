@@ -1,10 +1,9 @@
-"""Core-fields-only batch processing report builder.
+"""Unified final-verdict batch processing report builder (ADR-03 / Track D1).
 
-Business rule:
-Batch processing reports focus strictly on core policy fields.
-As long as all evaluated core fields are consistent (or explicitly exempted),
-the compared electronic policy is judged CONSISTENT regardless of non-core
-layout/text/visual/object diffs.
+All batch reports consume the single authoritative `final_verdict.py` engine
+with strict precedence: FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS.
+Core-field checks and full-document comparison/coverage evidence jointly
+determine `coreFieldVerdict`, `documentVerdict`, `finalVerdict`, and `alertLevel`.
 """
 
 from __future__ import annotations
@@ -22,15 +21,24 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.models.batch import BatchJobFindingRow, BatchJobItemRow, BatchJobRow
+from app.models.pdf_compare import PdfCompareTaskRow
 from app.models.records import VerificationRecordRow
 from app.services.batch_audit import public_status
+from app.services.final_verdict import (
+    alert_level_for_verdict,
+    evaluate_core_field_verdict,
+    evaluate_final_verdict,
+    legacy_report_verdict,
+    verdict_label,
+)
 from app.services.final_verify import DEFAULT_CORE_FIELDS, parse_core_fields
 from app.services.workbench_settings import get_focus_fields
 
-REPORT_VERSION = "1.0"
-REPORT_SCOPE = "core_fields_only"
+REPORT_VERSION = "1.1"
+REPORT_SCOPE = "unified_final_verdict"
 REPORT_SCOPE_RULE = (
-    "仅关注核心字段，只要核心字段全部一致（含白名单豁免），即判定该电子保单一致"
+    "全局统一最终裁决口径（FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS）："
+    "核心字段、全文高风险差异与覆盖度完整性共同决定最终裁决与告警等级"
 )
 
 _CONSISTENT_CHECK_STATUSES = frozenset(
@@ -79,77 +87,20 @@ def evaluate_core_fields(
     *,
     focus_fields: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate policy consistency strictly from core fields.
-
-    Returns:
-      - consistent: bool (True iff all evaluated core fields match or are exempted)
-      - verdict: "CONSISTENT" | "INCONSISTENT"
-      - verdictLabel: "一致" | "不一致"
-      - focusFields: list[str]
-      - coreFieldSummary: { total, matched, exempted, diff }
-      - coreFields: list[dict]
-      - diffCoreFields: list[dict]
-    """
-    focus = parse_core_fields(focus_fields) if focus_fields is not None else list(DEFAULT_CORE_FIELDS)
-    raw_checks = [c for c in (checks_snapshot or []) if isinstance(c, dict)]
-
-    # Prefer configured focusFields; if none of the snapshot keys overlap, fall back to all core checks.
-    focus_set = set(focus)
-    selected = [c for c in raw_checks if str(c.get("fieldKey") or "") in focus_set]
-    if not selected:
-        selected = raw_checks
-
-    core_fields: list[dict[str, Any]] = []
-    diff_core_fields: list[dict[str, Any]] = []
-    matched_count = 0
-    exempted_count = 0
-
-    for check in selected:
-        field_key = str(check.get("fieldKey") or "")
-        field_label = str(check.get("fieldLabel") or field_key)
-        status = str(check.get("status") or "")
-        exempted = bool(check.get("exempted"))
-        is_match = status in _CONSISTENT_CHECK_STATUSES
-        is_consistent = is_match or exempted
-
-        if exempted:
-            exempted_count += 1
-        elif is_match:
-            matched_count += 1
-
-        entry: dict[str, Any] = {
-            "fieldKey": field_key,
-            "fieldLabel": field_label,
-            "oldValue": str(check.get("oldPdfValue") or ""),
-            "newValue": str(check.get("newPdfValue") or ""),
-            "consistent": is_consistent,
-            "status": "EXEMPTED" if exempted else ("MATCH" if is_match else (status or "DIFF")),
-            "rawStatus": status,
-            "exempted": exempted,
-            "oldPage": check.get("oldPage") or check.get("page"),
-            "newPage": check.get("newPage") or check.get("page"),
-            "note": str(check.get("exemptReason") or check.get("note") or ""),
-        }
-        core_fields.append(entry)
-        if not is_consistent:
-            diff_core_fields.append(entry)
-
-    consistent = len(diff_core_fields) == 0
+    """Evaluate core-field consistency via the authoritative final_verdict module."""
+    core_eval = evaluate_core_field_verdict(checks_snapshot, focus_fields=focus_fields)
     return {
         "reportScope": REPORT_SCOPE,
         "scopeRule": REPORT_SCOPE_RULE,
-        "consistent": consistent,
-        "verdict": "CONSISTENT" if consistent else "INCONSISTENT",
-        "verdictLabel": "一致" if consistent else "不一致",
-        "focusFields": focus,
-        "coreFieldSummary": {
-            "total": len(core_fields),
-            "matched": matched_count,
-            "exempted": exempted_count,
-            "diff": len(diff_core_fields),
-        },
-        "coreFields": core_fields,
-        "diffCoreFields": diff_core_fields,
+        "coreFieldVerdict": core_eval["coreFieldVerdict"],
+        "consistent": core_eval["consistent"],
+        "verdict": core_eval["verdict"],
+        "verdictLabel": core_eval["verdictLabel"],
+        "alertLevel": alert_level_for_verdict(core_eval["coreFieldVerdict"]),
+        "focusFields": core_eval["focusFields"],
+        "coreFieldSummary": core_eval["coreFieldSummary"],
+        "coreFields": core_eval["coreFields"],
+        "diffCoreFields": core_eval["diffCoreFields"],
     }
 
 
@@ -157,8 +108,9 @@ def _evaluate_from_core_findings_fallback(
     findings: list[BatchJobFindingRow],
     *,
     focus_fields: list[str],
+    item_outcome: str | None = None,
 ) -> dict[str, Any]:
-    """Fallback when VerificationRecordRow is missing: inspect core-field findings only."""
+    """Fallback when VerificationRecordRow is missing: evaluate ALL findings via final_verdict."""
     focus_set = set(focus_fields)
     core_findings = [
         f
@@ -169,51 +121,52 @@ def _evaluate_from_core_findings_fallback(
     if focus_set and any((f.field_key or "") in focus_set for f in core_findings):
         core_findings = [f for f in core_findings if (f.field_key or "") in focus_set]
 
-    core_fields: list[dict[str, Any]] = []
-    diff_core_fields: list[dict[str, Any]] = []
-    exempted_count = 0
-
+    synthetic_checks: list[dict[str, Any]] = []
     for f in core_findings:
         exempted = (f.status or "open") == "exempted"
-        if exempted:
-            exempted_count += 1
-        entry: dict[str, Any] = {
-            "fieldKey": f.field_key or "",
-            "fieldLabel": f.field_label or f.field_key or "",
-            "oldValue": f.old_value or "",
-            "newValue": f.new_value or "",
-            "consistent": exempted,
-            "status": "EXEMPTED" if exempted else "DIFF",
-            "rawStatus": str(
-                (f.position_json or {}).get("status")
-                if isinstance(f.position_json, dict)
-                else ""
-            ),
-            "exempted": exempted,
-            "oldPage": f.old_page,
-            "newPage": f.new_page,
-            "note": f.basis or "",
-        }
-        core_fields.append(entry)
-        if not exempted:
-            diff_core_fields.append(entry)
+        raw_status = str(
+            (f.position_json or {}).get("status")
+            if isinstance(f.position_json, dict)
+            else ""
+        ) or "BOTH_DIFF"
+        synthetic_checks.append(
+            {
+                "fieldKey": f.field_key or "",
+                "fieldLabel": f.field_label or f.field_key or "",
+                "oldPdfValue": f.old_value or "",
+                "newPdfValue": f.new_value or "",
+                "status": raw_status,
+                "exempted": exempted,
+                "oldPage": f.old_page,
+                "newPage": f.new_page,
+                "note": f.basis or "",
+            }
+        )
 
-    consistent = len(diff_core_fields) == 0
+    unified = evaluate_final_verdict(
+        checks_snapshot=synthetic_checks,
+        focus_fields=focus_fields,
+        findings=findings,
+        record_verdict=item_outcome,
+        source_label="批处理明细回退核验",
+    )
+    core_eval = unified["coreFieldEvaluation"]
     return {
         "reportScope": REPORT_SCOPE,
         "scopeRule": REPORT_SCOPE_RULE,
-        "consistent": consistent,
-        "verdict": "CONSISTENT" if consistent else "INCONSISTENT",
-        "verdictLabel": "一致" if consistent else "不一致",
-        "focusFields": list(focus_fields),
-        "coreFieldSummary": {
-            "total": len(core_fields),
-            "matched": 0,
-            "exempted": exempted_count,
-            "diff": len(diff_core_fields),
-        },
-        "coreFields": core_fields,
-        "diffCoreFields": diff_core_fields,
+        "coreFieldVerdict": unified["coreFieldVerdict"],
+        "documentVerdict": unified["documentVerdict"],
+        "finalVerdict": unified["finalVerdict"],
+        "finalVerdictLabel": unified["finalVerdictLabel"],
+        "alertLevel": unified["alertLevel"],
+        "verdictReasons": unified["reasons"],
+        "consistent": unified["consistent"],
+        "verdict": unified["legacyVerdict"],
+        "verdictLabel": unified["finalVerdictLabel"],
+        "focusFields": core_eval["focusFields"],
+        "coreFieldSummary": core_eval["coreFieldSummary"],
+        "coreFields": core_eval["coreFields"],
+        "diffCoreFields": core_eval["diffCoreFields"],
     }
 
 
@@ -221,34 +174,60 @@ def build_single_policy_result_payload(
     record: dict[str, Any],
     *,
     focus_fields: list[str] | None = None,
+    compare_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Enrich per-policy result.json uploaded to S3 with core-fields-only batch report fields.
+    """Enrich per-policy result.json uploaded to S3 with unified final verdict fields.
 
     Preserves all existing VerificationRecord keys for backward compatibility while
-    adding an explicit `batchReport` block and top-level core-field summary fields.
+    adding unified `coreFieldVerdict`, `documentVerdict`, `finalVerdict`, `alertLevel`,
+    and the `batchReport` block.
     """
-    evaluation = evaluate_core_fields(
-        record.get("checksSnapshot") if isinstance(record.get("checksSnapshot"), list) else [],
-        focus_fields=focus_fields,
+    checks_snapshot = record.get("checksSnapshot") if isinstance(record.get("checksSnapshot"), list) else []
+    compare_diffs = (
+        record.get("compareDiffsSnapshot")
+        if isinstance(record.get("compareDiffsSnapshot"), list)
+        else (record.get("compareDiffs") if isinstance(record.get("compareDiffs"), list) else None)
     )
+    unified = evaluate_final_verdict(
+        checks_snapshot=checks_snapshot,
+        focus_fields=focus_fields,
+        compare_result=compare_result,
+        compare_diffs=compare_diffs,
+        record_verdict=str(record.get("verdict") or "") or None,
+        source_label="单保单归档结果",
+    )
+    core_eval = unified["coreFieldEvaluation"]
     enriched = dict(record)
     enriched["reportScope"] = REPORT_SCOPE
-    enriched["coreFieldsConsistent"] = evaluation["consistent"]
-    enriched["coreFieldsVerdict"] = evaluation["verdict"]
-    enriched["coreFieldsVerdictLabel"] = evaluation["verdictLabel"]
+    enriched["coreFieldVerdict"] = unified["coreFieldVerdict"]
+    enriched["documentVerdict"] = unified["documentVerdict"]
+    enriched["finalVerdict"] = unified["finalVerdict"]
+    enriched["finalVerdictLabel"] = unified["finalVerdictLabel"]
+    enriched["alertLevel"] = unified["alertLevel"]
+    enriched["verdictReasons"] = unified["reasons"]
+    # Legacy compatibility fields
+    enriched["coreFieldsConsistent"] = core_eval["consistent"]
+    enriched["coreFieldsVerdict"] = core_eval["verdict"]
+    enriched["coreFieldsVerdictLabel"] = core_eval["verdictLabel"]
     enriched["batchReport"] = {
         "reportVersion": REPORT_VERSION,
         "reportScope": REPORT_SCOPE,
         "scopeRule": REPORT_SCOPE_RULE,
         "policyNo": str(record.get("policyNo") or ""),
         "verificationRecordId": str(record.get("id") or ""),
-        "consistent": evaluation["consistent"],
-        "verdict": evaluation["verdict"],
-        "verdictLabel": evaluation["verdictLabel"],
-        "focusFields": evaluation["focusFields"],
-        "coreFieldSummary": evaluation["coreFieldSummary"],
-        "coreFields": evaluation["coreFields"],
-        "diffCoreFields": evaluation["diffCoreFields"],
+        "coreFieldVerdict": unified["coreFieldVerdict"],
+        "documentVerdict": unified["documentVerdict"],
+        "finalVerdict": unified["finalVerdict"],
+        "finalVerdictLabel": unified["finalVerdictLabel"],
+        "alertLevel": unified["alertLevel"],
+        "verdictReasons": unified["reasons"],
+        "consistent": unified["consistent"],
+        "verdict": unified["legacyVerdict"],
+        "verdictLabel": unified["finalVerdictLabel"],
+        "focusFields": core_eval["focusFields"],
+        "coreFieldSummary": core_eval["coreFieldSummary"],
+        "coreFields": core_eval["coreFields"],
+        "diffCoreFields": core_eval["diffCoreFields"],
     }
     return enriched
 
@@ -293,18 +272,32 @@ def build_batch_report(
         )
         records_by_id = {row.id: row for row in rec_rows}
 
-    item_ids_without_record = [
-        item.id
-        for item in resolved_items
-        if item.status == "SUCCESS"
-        and (not item.verification_record_id or item.verification_record_id not in records_by_id)
-    ]
+    task_ids = sorted(
+        {
+            tid
+            for tid in (
+                [getattr(item, "compare_task_id", None) for item in resolved_items]
+                + [getattr(rec, "compare_task_id", None) for rec in records_by_id.values()]
+            )
+            if tid
+        }
+    )
+    tasks_by_id: dict[str, PdfCompareTaskRow] = {}
+    if task_ids:
+        task_rows = list(
+            session.scalars(
+                select(PdfCompareTaskRow).where(PdfCompareTaskRow.id.in_(task_ids))
+            ).all()
+        )
+        tasks_by_id = {row.id: row for row in task_rows}
+
+    success_item_ids = [item.id for item in resolved_items if item.status == "SUCCESS"]
     findings_by_item: dict[str, list[BatchJobFindingRow]] = {}
-    if item_ids_without_record:
+    if success_item_ids:
         finding_rows = list(
             session.scalars(
                 select(BatchJobFindingRow).where(
-                    BatchJobFindingRow.item_id.in_(item_ids_without_record)
+                    BatchJobFindingRow.item_id.in_(success_item_ids)
                 )
             ).all()
         )
@@ -314,6 +307,12 @@ def build_batch_report(
     policies: list[dict[str, Any]] = []
     consistent_policies = 0
     inconsistent_policies = 0
+    pass_policies = 0
+    fail_policies = 0
+    incomplete_policies = 0
+    review_required_policies = 0
+    p1_alert_policies = 0
+    p2_alert_policies = 0
     failed_policies = 0
     interrupted_policies = 0
     skipped_policies = 0
@@ -327,17 +326,80 @@ def build_batch_report(
         exec_status = str(item.status or "PENDING")
         if exec_status == "SUCCESS":
             rec = records_by_id.get(item.verification_record_id or "")
+            task_id = getattr(item, "compare_task_id", None) or (
+                getattr(rec, "compare_task_id", None) if rec is not None else None
+            )
+            task_row = tasks_by_id.get(task_id) if task_id else None
+            item_findings = findings_by_item.get(item.id, [])
+
             if rec is not None and isinstance(rec.checks_snapshot, list):
-                ev = evaluate_core_fields(rec.checks_snapshot, focus_fields=resolved_focus)
+                compare_result = (
+                    task_row.result_json
+                    if task_row is not None and isinstance(task_row.result_json, dict)
+                    else None
+                )
+                compare_diffs = (
+                    list(rec.compare_diffs_snapshot)
+                    if isinstance(getattr(rec, "compare_diffs_snapshot", None), list)
+                    and len(getattr(rec, "compare_diffs_snapshot", None) or []) > 0
+                    else (
+                        list(compare_result.get("diffs") or [])
+                        if compare_result is not None
+                        else None
+                    )
+                )
+                unified = evaluate_final_verdict(
+                    checks_snapshot=rec.checks_snapshot,
+                    focus_fields=resolved_focus,
+                    compare_result=compare_result,
+                    compare_diffs=compare_diffs,
+                    engine_verdict=(
+                        str(task_row.verdict or "") if task_row is not None and task_row.verdict else None
+                    ),
+                    task_status=str(task_row.status) if task_row is not None else None,
+                    record_verdict=str(rec.verdict) if rec.verdict else None,
+                    findings=item_findings or None,
+                    source_label=f"保单 {item.policy_no}",
+                )
+                core_eval = unified["coreFieldEvaluation"]
+                ev = {
+                    "coreFieldVerdict": unified["coreFieldVerdict"],
+                    "documentVerdict": unified["documentVerdict"],
+                    "finalVerdict": unified["finalVerdict"],
+                    "finalVerdictLabel": unified["finalVerdictLabel"],
+                    "alertLevel": unified["alertLevel"],
+                    "verdictReasons": unified["reasons"],
+                    "consistent": unified["consistent"],
+                    "verdict": unified["legacyVerdict"],
+                    "verdictLabel": unified["finalVerdictLabel"],
+                    "coreFieldSummary": core_eval["coreFieldSummary"],
+                    "coreFields": core_eval["coreFields"],
+                    "diffCoreFields": core_eval["diffCoreFields"],
+                }
             else:
                 ev = _evaluate_from_core_findings_fallback(
-                    findings_by_item.get(item.id, []),
+                    item_findings,
                     focus_fields=resolved_focus,
+                    item_outcome=getattr(item, "outcome", None),
                 )
-            if ev["consistent"]:
+
+            fv = ev["finalVerdict"]
+            al = ev["alertLevel"]
+            if fv == "PASS":
+                pass_policies += 1
                 consistent_policies += 1
-            else:
+            elif fv == "FAIL":
+                fail_policies += 1
                 inconsistent_policies += 1
+            elif fv == "INCOMPLETE":
+                incomplete_policies += 1
+            elif fv == "REVIEW_REQUIRED":
+                review_required_policies += 1
+            if al == "P1":
+                p1_alert_policies += 1
+            elif al == "P2":
+                p2_alert_policies += 1
+
             summary_cf = ev["coreFieldSummary"]
             total_core_checked += int(summary_cf["total"])
             total_core_matched += int(summary_cf["matched"])
@@ -349,9 +411,15 @@ def build_batch_report(
                     "policyNo": item.policy_no,
                     "itemId": item.id,
                     "verificationRecordId": item.verification_record_id,
-                    "compareTaskId": getattr(item, "compare_task_id", None),
+                    "compareTaskId": task_id,
                     "contractName": getattr(item, "contract_name", "") or "",
                     "executionStatus": exec_status,
+                    "coreFieldVerdict": ev["coreFieldVerdict"],
+                    "documentVerdict": ev["documentVerdict"],
+                    "finalVerdict": fv,
+                    "finalVerdictLabel": ev["finalVerdictLabel"],
+                    "alertLevel": al,
+                    "verdictReasons": ev["verdictReasons"],
                     "consistent": ev["consistent"],
                     "verdict": ev["verdict"],
                     "verdictLabel": ev["verdictLabel"],
@@ -372,15 +440,23 @@ def build_batch_report(
             if exec_status == "FAILED":
                 failed_policies += 1
                 consistent_val: bool | None = False
+                non_success_fv: str | None = "INCOMPLETE"
+                non_success_al = "P1"
             elif exec_status == "INTERRUPTED":
                 interrupted_policies += 1
                 consistent_val = False
+                non_success_fv = "INCOMPLETE"
+                non_success_al = "P1"
             elif exec_status == "SKIPPED":
                 skipped_policies += 1
                 consistent_val = None
+                non_success_fv = None
+                non_success_al = "NONE"
             else:
                 pending_policies += 1
                 consistent_val = None
+                non_success_fv = None
+                non_success_al = "NONE"
 
             policies.append(
                 {
@@ -390,6 +466,16 @@ def build_batch_report(
                     "compareTaskId": getattr(item, "compare_task_id", None),
                     "contractName": getattr(item, "contract_name", "") or "",
                     "executionStatus": exec_status,
+                    "coreFieldVerdict": non_success_fv,
+                    "documentVerdict": non_success_fv,
+                    "finalVerdict": non_success_fv,
+                    "finalVerdictLabel": (
+                        verdict_label(non_success_fv)
+                        if non_success_fv
+                        else _EXECUTION_VERDICT_LABELS.get(exec_status, exec_status)
+                    ),
+                    "alertLevel": non_success_al,
+                    "verdictReasons": [item.error_message] if item.error_message else [],
                     "consistent": consistent_val,
                     "verdict": exec_status,
                     "verdictLabel": _EXECUTION_VERDICT_LABELS.get(exec_status, exec_status),
@@ -412,7 +498,8 @@ def build_batch_report(
                 }
             )
 
-    compared_policies = consistent_policies + inconsistent_policies
+    non_pass_policies = fail_policies + incomplete_policies + review_required_policies
+    compared_policies = pass_policies + non_pass_policies
     consistency_rate = (
         round((consistent_policies / compared_policies) * 100.0, 2)
         if compared_policies > 0
@@ -445,6 +532,13 @@ def build_batch_report(
             "comparedPolicies": compared_policies,
             "consistentPolicies": consistent_policies,
             "inconsistentPolicies": inconsistent_policies,
+            "nonPassPolicies": non_pass_policies,
+            "passPolicies": pass_policies,
+            "failPolicies": fail_policies,
+            "incompletePolicies": incomplete_policies,
+            "reviewRequiredPolicies": review_required_policies,
+            "p1AlertPolicies": p1_alert_policies,
+            "p2AlertPolicies": p2_alert_policies,
             "failedPolicies": failed_policies,
             "interruptedPolicies": interrupted_policies,
             "skippedPolicies": skipped_policies,
@@ -689,7 +783,7 @@ def get_batch_email_attachment_summary(
         meta = {
             "jobId": job.id,
             "jobName": job.name or job.id,
-            "jobMatched": exc.status != "job_mismatch" and False,
+            "jobMatched": False,
             "filename": fallback_name,
             "mimeType": ATTACHMENT_MIME_TYPE,
             "contentType": f"{ATTACHMENT_MIME_TYPE}; charset={ATTACHMENT_CHARSET}",

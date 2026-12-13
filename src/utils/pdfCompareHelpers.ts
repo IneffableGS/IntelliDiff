@@ -488,6 +488,7 @@ export function resolveCompareVerdictDisplay(input: {
   isDualReady: boolean;
   enginePhase: 'idle' | 'running' | 'succeeded' | 'failed';
   taskVerdict?: PdfCompareTask['verdict'] | null;
+  finalVerdict?: 'PASS' | 'FAIL' | 'REVIEW_REQUIRED' | 'INCOMPLETE' | null;
   blockerTotal: number;
   headlineDiffCount: number;
   hasLocalOcrPreview?: boolean;
@@ -497,6 +498,7 @@ export function resolveCompareVerdictDisplay(input: {
     isDualReady,
     enginePhase,
     taskVerdict,
+    finalVerdict,
     blockerTotal,
     headlineDiffCount,
     hasLocalOcrPreview = false,
@@ -517,16 +519,25 @@ export function resolveCompareVerdictDisplay(input: {
   if (enginePhase === 'failed') {
     return { label: '比对失败', cls: 'wb-badge wb-badge-danger', toneText: 'text-danger' };
   }
-  if (taskVerdict === '无法判定') {
-    return { label: '无法判定', cls: 'wb-badge wb-badge-warning', toneText: 'text-warning' };
-  }
-  if (taskVerdict === '存在异常' || blockerTotal > 0 || headlineDiffCount > 0) {
+  // Strict ADR-03 precedence: FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS (unknown/missing -> INCOMPLETE)
+  if (
+    finalVerdict === 'FAIL' ||
+    taskVerdict === '存在异常' ||
+    blockerTotal > 0 ||
+    headlineDiffCount > 0
+  ) {
     return { label: '不一致', cls: 'wb-badge wb-badge-danger', toneText: 'text-danger' };
   }
-  if (taskVerdict === '需复核' || hasLocalOcrPreview) {
+  if (finalVerdict === 'INCOMPLETE' || taskVerdict === '无法判定') {
+    return { label: '无法判定', cls: 'wb-badge wb-badge-danger', toneText: 'text-danger' };
+  }
+  if (finalVerdict === 'REVIEW_REQUIRED' || taskVerdict === '需复核' || hasLocalOcrPreview) {
     return { label: '需复核', cls: 'wb-badge wb-badge-warning', toneText: 'text-warning' };
   }
-  return { label: '一致', cls: 'wb-badge wb-badge-success', toneText: 'text-success' };
+  if (finalVerdict === 'PASS' || taskVerdict === '一致') {
+    return { label: '一致', cls: 'wb-badge wb-badge-success', toneText: 'text-success' };
+  }
+  return { label: '无法判定', cls: 'wb-badge wb-badge-danger', toneText: 'text-danger' };
 }
 
 export function hasReflowOrMultiPageMatches(task: PdfCompareTask | null | undefined): boolean {
