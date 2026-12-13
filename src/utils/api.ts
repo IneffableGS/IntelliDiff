@@ -68,45 +68,58 @@ export function formatOperatorDisplay(identity?: OperatorIdentity): string {
 }
 
 export function getStoredAdminToken(): string {
-  try {
-    return sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
-  } catch {
-    return '';
-  }
+  return '';
 }
 
-export function saveAdminToken(token: string): void {
+export function saveAdminToken(_token: string): void {
   try {
-    const cleaned = token.trim();
-    if (cleaned) {
-      sessionStorage.setItem(ADMIN_TOKEN_KEY, cleaned);
-    } else {
-      sessionStorage.removeItem(ADMIN_TOKEN_KEY);
-    }
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY);
   } catch {
     // ignore storage errors
   }
 }
 
 export function getStoredAuthToken(): string {
+  // Track S1 / ADR-01: Never persist bearer session tokens in localStorage.
+  // Authentication uses HttpOnly civs_session Cookie + civs_csrf double-submit header.
   try {
-    return localStorage.getItem(AUTH_TOKEN_KEY) || '';
+    if (localStorage.getItem(AUTH_TOKEN_KEY)) {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
   } catch {
-    return '';
+    // ignore storage errors
   }
+  return '';
+}
+
+export function getCsrfCookieToken(): string {
+  if (typeof document === 'undefined' || !document.cookie) return '';
+  const pairs = document.cookie.split(';');
+  for (const raw of pairs) {
+    const idx = raw.indexOf('=');
+    if (idx <= 0) continue;
+    const key = raw.slice(0, idx).trim();
+    if (key === 'civs_csrf') {
+      return decodeURIComponent(raw.slice(idx + 1).trim());
+    }
+  }
+  return '';
 }
 
 export function getStoredAuthSession(): AuthSession | null {
   try {
-    const token = localStorage.getItem(AUTH_TOKEN_KEY) || '';
+    // Clean up any legacy persisted bearer token on read
+    if (localStorage.getItem(AUTH_TOKEN_KEY)) {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
     const rawUser = localStorage.getItem(AUTH_USER_KEY);
-    if (!token || !rawUser) return null;
+    if (!rawUser) return null;
     const parsed = JSON.parse(rawUser) as Partial<AuthSession>;
     if (!parsed.username) return null;
     return {
-      token,
+      token: '',
       username: parsed.username,
-      role: parsed.role || 'reviewer',
+      role: parsed.role || 'viewer',
     };
   } catch {
     return null;
@@ -115,7 +128,8 @@ export function getStoredAuthSession(): AuthSession | null {
 
 export function saveAuthSession(session: AuthSession): void {
   try {
-    localStorage.setItem(AUTH_TOKEN_KEY, session.token);
+    // Never write session.token into localStorage (XSS protection); HttpOnly cookie holds session.
+    localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.setItem(
       AUTH_USER_KEY,
       JSON.stringify({ username: session.username, role: session.role })
@@ -129,6 +143,7 @@ export function clearAuthSession(): void {
   try {
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(AUTH_USER_KEY);
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY);
   } catch {
     // ignore storage errors
   }
@@ -139,26 +154,24 @@ export function apiUrl(path: string): string {
   return `${API_BASE}${normalized}`;
 }
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 export async function apiJson<T = unknown>(
   path: string,
   init?: RequestInit
 ): Promise<{ response: Response; data: T }> {
   const headers = new Headers(init?.headers);
-  const token = getStoredAuthToken();
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  if (!headers.has('X-Operator-Name')) {
-    const operatorLabel = formatOperatorDisplay();
-    headers.set('X-Operator-Name', encodeURIComponent(operatorLabel));
-  }
-  const adminToken = getStoredAdminToken();
-  if (adminToken && !headers.has('X-Admin-Token')) {
-    headers.set('X-Admin-Token', adminToken);
+  const method = (init?.method || 'GET').toUpperCase();
+  if (MUTATING_METHODS.has(method) && !headers.has('X-CSRF-Token')) {
+    const csrf = getCsrfCookieToken();
+    if (csrf) {
+      headers.set('X-CSRF-Token', csrf);
+    }
   }
 
   const response = await fetch(apiUrl(path), {
     ...init,
+    credentials: init?.credentials ?? 'include',
     headers,
   });
   const contentType = response.headers.get('content-type') || '';
@@ -230,14 +243,12 @@ export async function downloadRecordsExport(
 ): Promise<void> {
   if (!recordIds.length) return;
   const headers = new Headers({ 'Content-Type': 'application/json' });
-  const token = getStoredAuthToken();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-  headers.set('X-Operator-Name', encodeURIComponent(formatOperatorDisplay()));
-  const adminToken = getStoredAdminToken();
-  if (adminToken) headers.set('X-Admin-Token', adminToken);
+  const csrf = getCsrfCookieToken();
+  if (csrf) headers.set('X-CSRF-Token', csrf);
 
   const response = await fetch(apiUrl('/api/v1/verification-records/exports'), {
     method: 'POST',
+    credentials: 'include',
     headers,
     body: JSON.stringify({ recordIds, format }),
   });

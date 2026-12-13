@@ -644,13 +644,13 @@ def batch_job_email_attachment_summary(
     return {"data": {"summary": summary}}
 
 
-@router.post("/jobs/{job_id}/email-notifications")
+@router.post("/jobs/{job_id}/email-notifications", dependencies=[Depends(require_admin_access)])
 def batch_job_send_email_notification(
     job_id: str,
+    request: Request,
     payload: dict | None = None,
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
-    operator: str = Depends(require_admin_access),
 ) -> dict:
     from app.services.alert_notify import send_batch_job_email
 
@@ -661,6 +661,7 @@ def batch_job_send_email_notification(
     include_json: bool | None = (
         bool(body["attachSourceJson"]) if "attachSourceJson" in body else None
     )
+    operator = get_operator(request)
     result = send_batch_job_email(
         session,
         settings,

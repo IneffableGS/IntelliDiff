@@ -65,7 +65,7 @@ def register_all_models(base: type[DeclarativeBase]) -> None:
         QingcloudPdfDownloadRow,
     )
     from app.models.governance import IgnoreRuleRow  # noqa: F401
-    from app.models.identity import SessionRow, UserRow  # noqa: F401
+    from app.models.identity import ServiceAccountRow, SessionRow, UserRow  # noqa: F401
     from app.models.pdf_compare import PdfCompareTaskRow  # noqa: F401
     from app.models.roadmap import RoadmapEntryRow  # noqa: F401
     from app.models.workbench_settings import WorkbenchSettingsRow  # noqa: F401

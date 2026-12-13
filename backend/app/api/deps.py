@@ -22,6 +22,13 @@ def get_session(request: Request) -> Iterator[Session]:
 
 
 def get_operator(request: Request, fallback: str = "") -> str:
+    """Resolve authoritative audit operator from verified principal; never trust client X-Operator-Name when authenticated."""
+    actor_name = getattr(request.state, "actor_name", None)
+    if isinstance(actor_name, str) and actor_name.strip():
+        return actor_name.strip()[:200]
+    if getattr(request.state, "rbac_enforced", False):
+        cleaned = (fallback or "").strip()
+        return cleaned[:200] if cleaned else "system"
     raw = request.headers.get("X-Operator-Name", "").strip()
     if raw:
         try:
@@ -35,18 +42,26 @@ def get_operator(request: Request, fallback: str = "") -> str:
 
 
 def require_admin_access(request: Request) -> None:
+    """Enforce admin RBAC; static ADMIN_ACCESS_TOKEN universal bypass is abolished (ADR-01 / Track S1)."""
+    principal = getattr(request.state, "principal", None)
+    if isinstance(principal, dict):
+        if principal.get("actorType") == "user" and principal.get("role") == "admin":
+            return
+        if principal.get("actorType") == "service":
+            # Service Account scope authorization is already enforced by RbacCsrfMiddleware.
+            return
+        raise ApiError(403, "forbidden", "该操作仅限管理员执行")
+
+    if getattr(request.state, "rbac_enforced", False):
+        raise ApiError(401, "unauthenticated", "未登录或会话已失效，请先登录")
+
+    # Legacy compatibility path only when RBAC middleware is explicitly disabled in isolated unit tests.
     settings = request.app.state.settings
     expected = (getattr(settings, "admin_access_token", "") or "").strip()
     if not expected:
         return
-    provided = request.headers.get("X-Admin-Token", "").strip()
-    if not provided:
-        auth_header = request.headers.get("Authorization", "").strip()
-        if auth_header.lower().startswith("bearer "):
-            provided = auth_header[7:].strip()
-    if not provided or not secrets.compare_digest(provided, expected):
-        raise ApiError(
-            401,
-            "admin_token_required",
-            "已开启访问口令校验，请在右上角身份设置中输入有效口令",
-        )
+    raise ApiError(
+        401,
+        "unauthenticated",
+        "静态 ADMIN_ACCESS_TOKEN 通用绕过已废除，请使用管理员账号登录后操作",
+    )

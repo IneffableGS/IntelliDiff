@@ -24,10 +24,26 @@ def read_workbench_settings(
     session: Session = Depends(get_session),
 ) -> dict:
     settings = _settings(request)
+    full = public_settings(session, settings)
+    principal = getattr(request.state, "principal", None)
+    is_non_admin_user = (
+        isinstance(principal, dict)
+        and principal.get("actorType") == "user"
+        and principal.get("role") != "admin"
+    )
+    if is_non_admin_user:
+        # Non-admin roles receive only non-sensitive display preferences (SMTP/alerts stripped).
+        data_settings = {
+            "focusFields": full.get("focusFields", []),
+            "scheduleEnabled": full.get("scheduleEnabled", False),
+            "llmAssist": full.get("llmAssist", {}),
+        }
+    else:
+        data_settings = full
     return {
         "data": {
-            "settings": public_settings(session, settings),
-            "adminTokenRequired": _admin_required(settings),
+            "settings": data_settings,
+            "adminTokenRequired": False,
         }
     }
 
