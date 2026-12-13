@@ -160,6 +160,38 @@ export interface PagedEvidenceResponse<T> {
   integrityVerified?: boolean;
 }
 
+export interface EvidenceLoadErrorInfo {
+  kind: 'unauthenticated' | 'forbidden' | 'integrity_corrupted' | 'network';
+  message: string;
+  retryable: boolean;
+}
+
+export function classifyEvidenceLoadError(
+  status: number,
+  code?: string,
+  fallbackMessage?: string
+): EvidenceLoadErrorInfo {
+  const normCode = String(code || '').toLowerCase();
+  if (status === 401 || normCode === 'unauthenticated') {
+    return { kind: 'unauthenticated', message: '会话已失效或未登录，请重新登录后查看原始证据', retryable: false };
+  }
+  if (status === 403 || normCode === 'forbidden') {
+    return { kind: 'forbidden', message: '当前角色权限不足，仅复核员/管理员可拉取分页原始证据', retryable: false };
+  }
+  if (normCode.includes('integrity') || normCode.includes('sha256') || normCode.includes('corrupt')) {
+    return {
+      kind: 'integrity_corrupted',
+      message: '证据完整性校验失败（SHA-256 不匹配或证据已损坏），已触发 Fail-Closed 阻断展示',
+      retryable: false,
+    };
+  }
+  return {
+    kind: 'network',
+    message: fallbackMessage || `拉取分页原始证据失败 (HTTP ${status || 'NETWORK'})，请稍后重试`,
+    retryable: true,
+  };
+}
+
 export async function fetchPagedRawEvidences(
   taskId: string,
   offset = 0,
@@ -174,12 +206,17 @@ export async function fetchPagedRawEvidences(
       hasMore?: boolean;
       integrityVerified?: boolean;
     };
-    error?: { message?: string };
+    error?: { code?: string; message?: string };
   }>(`/api/v1/pdf-compare/tasks/${encodeURIComponent(taskId)}/raw-evidences?offset=${offset}&limit=${limit}`);
   if (!response.ok || !data?.data) {
-    throw new Error(data?.error?.message || `加载原始证据失败 (HTTP ${response.status})`);
+    const info = classifyEvidenceLoadError(response.status, data?.error?.code, data?.error?.message);
+    throw Object.assign(new Error(info.message), { errorInfo: info });
   }
   const d = data.data;
+  if (d.integrityVerified === false) {
+    const info = classifyEvidenceLoadError(500, 'evidence_integrity_corrupted');
+    throw Object.assign(new Error(info.message), { errorInfo: info });
+  }
   return {
     items: Array.isArray(d.items) ? d.items : [],
     total: Number(d.total ?? 0),

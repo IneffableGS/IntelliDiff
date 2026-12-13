@@ -104,6 +104,9 @@ export const EngineV31AuditPanel: React.FC<EngineV31AuditPanelProps> = ({
                   最终裁决：{vm.finalVerdict}
                 </span>
               )}
+              {vm.evidenceIntegrity?.verified === false && (
+                <span className="wb-badge wb-badge-danger">证据完整性异常（Fail-Closed）</span>
+              )}
               {vm.unresolvedConflicts.length > 0 && (
                 <span className="wb-badge wb-badge-danger">
                   未解冲突 {vm.unresolvedConflicts.length}
@@ -218,6 +221,9 @@ export const EngineV31AuditPanel: React.FC<EngineV31AuditPanelProps> = ({
                 {vm.differenceEvents.slice(0, 30).map((evt) => {
                   const rels = vm.relationsByEventId[evt.eventId] || [];
                   const isOpen = selectedEventId === evt.eventId;
+                  const reviewEntry = (evt.diffIds || [])
+                    .map((did) => engineTask.reviews?.[did])
+                    .find((r) => Boolean(r));
                   return (
                     <div key={evt.eventId} className="p-3">
                       <button
@@ -237,6 +243,11 @@ export const EngineV31AuditPanel: React.FC<EngineV31AuditPanelProps> = ({
                               }`}
                             >
                               {evt.risk}
+                            </span>
+                          )}
+                          {reviewEntry && (
+                            <span className="wb-badge wb-badge-brand">
+                              人工复核：{reviewEntry.status}
                             </span>
                           )}
                           <span className="text-sm text-ink-800">
@@ -331,7 +342,19 @@ export const EngineV31AuditPanel: React.FC<EngineV31AuditPanelProps> = ({
               </div>
             )}
 
-            {rawError && <p className="text-xs text-danger">{rawError}</p>}
+            {rawError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-danger">
+                <span>{rawError}</span>
+                <button
+                  type="button"
+                  onClick={handleLoadMoreRaw}
+                  disabled={loadingRaw}
+                  className="wb-btn-secondary text-xs px-2.5 py-1"
+                >
+                  重试加载
+                </button>
+              </div>
+            )}
 
             {effectiveRawItems.length > 0 && (
               <div className="max-h-56 overflow-y-auto border border-border-subtle bg-surface-0/70 divide-y divide-border-subtle text-xs">

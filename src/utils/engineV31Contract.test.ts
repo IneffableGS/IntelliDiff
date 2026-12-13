@@ -134,3 +134,17 @@ test('E1 falls back cleanly to legacy diffs[] when differenceEvents is absent', 
   assert.equal(vm.differenceEvents[0].eventId, 'DIFF-001');
   assert.equal(vm.rawEvidencesMeta.truncated, false);
 });
+
+
+test('E1 classifies 401, 403, SHA-256 corruption, and network retryable errors cleanly', async () => {
+  const { classifyEvidenceLoadError } = await import('./engineV31Contract.ts');
+  assert.equal(classifyEvidenceLoadError(401).kind, 'unauthenticated');
+  assert.equal(classifyEvidenceLoadError(403).kind, 'forbidden');
+  assert.equal(classifyEvidenceLoadError(403).retryable, false);
+  const corrupt = classifyEvidenceLoadError(500, 'evidence_integrity_corrupted');
+  assert.equal(corrupt.kind, 'integrity_corrupted');
+  assert.equal(corrupt.retryable, false);
+  const net = classifyEvidenceLoadError(503, 'service_unavailable');
+  assert.equal(net.kind, 'network');
+  assert.equal(net.retryable, true);
+});
