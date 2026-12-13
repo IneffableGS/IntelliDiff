@@ -31,14 +31,20 @@ def test_o1_nginx_tiered_timeouts_and_forwarded_headers():
     conf = (REPO_ROOT / "deploy" / "nginx.conf").read_text(encoding="utf-8")
     active_lines = "\n".join(l for l in conf.splitlines() if not l.lstrip().startswith("#"))
     assert "client_max_body_size 100m;" in active_lines
-    # Must NOT blindly set everything to 900s
-    assert "900s" not in active_lines
-    # Differentiated long-running vs standard API timeouts
-    assert "proxy_read_timeout 600s;" in active_lines
+    # Long-running compare/batch/export routes aligned to Roadmap v2.1.1 (900s), while standard /api/ stays 60s
+    assert "proxy_read_timeout 900s;" in active_lines
     assert "proxy_read_timeout 60s;" in active_lines
+    assert active_lines.count("proxy_read_timeout 900s;") == 1
+    assert active_lines.count("proxy_read_timeout 60s;") == 1
     # Required reverse-proxy headers for S1 HTTPS cookie Secure & real client IP
     for hdr in ("X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"):
         assert hdr in active_lines, f"Missing proxy header {hdr} in deploy/nginx.conf"
+
+
+def test_o1_compose_ocr_det_max_side_len_restored_to_2000():
+    compose = (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "OCR_DET_MAX_SIDE_LEN: ${OCR_DET_MAX_SIDE_LEN:-2000}" in compose
+    assert "OCR_DET_MAX_SIDE_LEN:-1600" not in compose
 
 
 def test_o1_entrypoint_forbids_implicit_stamp_and_auto_upgrade():
