@@ -33,6 +33,7 @@
 | 8 | `b2d9107` | E0 | 构建身份补齐确定性 16 位 `configHash` |
 | 9 | `915f25b` | S1 | 精确文档与测试断言 `86` 个去重 `/api/v1/*` 端点（79 基线 + 2 E0 + 5 S1） |
 | 10 | `2f5fb1d` | O1 | Nginx 长耗时比对/批量/导出路由对齐 `900s`（普通 `/api/` 保持 `60s`），`docker-compose.yml` WIP 恢复 `OCR_DET_MAX_SIDE_LEN=2000` |
+| 11 | `ea3d39b` | Phase 0 A1/A3 | 13 表基线预检（防止 `0003` 空锚点冒充空库初始化）、`users.role` 遗留角色审计、`RC1_BASELINE_RECOVERY_PROPOSAL.md` |
 
 ### WIP 与冻结资产保护核查
 - 全部既有用户 WIP（`main.py:165`、`config.py:82`、`docker-compose.yml` 其余行、`pdf_compare/*` WIP、`execution_governance.py` 等）**100% 保留在工作区，零覆盖、零误提交**。
