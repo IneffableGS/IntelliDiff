@@ -384,9 +384,20 @@ def _new_id(existing: set[str], now: datetime) -> str:
             return record_id
 
 
+def _generate_unique_record_id(session: Session, now: datetime) -> str:
+    """O(1) collision-safe record ID generator (eliminates full-table ID scan in create_record, Track R1)."""
+    prefix = f"VR-{now:%Y%m%d}-"
+    for _ in range(8):
+        candidate = f"{prefix}{secrets.token_hex(4).upper()}"
+        if session.get(VerificationRecordRow, candidate) is None:
+            return candidate
+    return f"{prefix}{secrets.token_hex(6).upper()}"
+
+
 def create_record(session: Session, payload: dict) -> dict:
+    from sqlalchemy.exc import IntegrityError
+
     now = datetime.now(timezone.utc)
-    existing = set(session.scalars(select(VerificationRecordRow.id)).all())
     policy_no = str(payload.get("policy_no") or "").strip()
     doc_type = str(payload.get("document_type") or "policy_contract").strip() or "policy_contract"
     doc_key = str(payload.get("document_key") or policy_no).strip()
@@ -400,32 +411,46 @@ def create_record(session: Session, payload: dict) -> dict:
             (VerificationRecordRow.document_type == doc_type)
             & (VerificationRecordRow.document_key == doc_key)
         )
-    prev_row = session.scalar(
-        select(VerificationRecordRow)
-        .where(
-            chain_cond,
-            VerificationRecordRow.deleted_at.is_(None),
+
+    bind = session.get_bind()
+    is_mysql = bind is not None and bind.dialect.name == "mysql"
+    last_err: Exception | None = None
+    for _attempt in range(5):
+        prev_stmt = (
+            select(VerificationRecordRow)
+            .where(
+                chain_cond,
+                VerificationRecordRow.deleted_at.is_(None),
+            )
+            .order_by(
+                VerificationRecordRow.round_no.desc(),
+                VerificationRecordRow.created_at.desc(),
+                VerificationRecordRow.id.desc(),
+            )
+            .limit(1)
         )
-        .order_by(
-            VerificationRecordRow.round_no.desc(),
-            VerificationRecordRow.created_at.desc(),
-            VerificationRecordRow.id.desc(),
+        if is_mysql:
+            prev_stmt = prev_stmt.with_for_update()
+        prev_row = session.scalar(prev_stmt)
+        round_no = (int(getattr(prev_row, "round_no", None) or 1) + 1) if prev_row is not None else 1
+        previous_record_id = prev_row.id if prev_row is not None else None
+        row = VerificationRecordRow(
+            id=_generate_unique_record_id(session, now),
+            created_at=now,
+            updated_at=now,
+            round_no=round_no,
+            previous_record_id=previous_record_id,
+            **payload,
         )
-        .limit(1)
-    )
-    round_no = (int(getattr(prev_row, "round_no", None) or 1) + 1) if prev_row is not None else 1
-    previous_record_id = prev_row.id if prev_row is not None else None
-    row = VerificationRecordRow(
-        id=_new_id(existing, now),
-        created_at=now,
-        updated_at=now,
-        round_no=round_no,
-        previous_record_id=previous_record_id,
-        **payload,
-    )
-    session.add(row)
-    session.flush()
-    return to_api(row)
+        try:
+            with session.begin_nested():
+                session.add(row)
+                session.flush()
+            return to_api(row)
+        except IntegrityError as exc:
+            last_err = exc
+            continue
+    raise ApiError(409, "record_conflict", f"归档并发冲突，请重试（{type(last_err).__name__}）")
 
 
 def update_record_evidence(

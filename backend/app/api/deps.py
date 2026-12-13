@@ -9,7 +9,10 @@ from app.services.records import ApiError
 
 
 def get_session(request: Request) -> Iterator[Session]:
-    factory = sessionmaker(bind=request.app.state.engine, expire_on_commit=False)
+    factory = getattr(request.app.state, "session_factory", None)
+    if factory is None:
+        factory = sessionmaker(bind=request.app.state.engine, expire_on_commit=False)
+        request.app.state.session_factory = factory
     session = factory()
     try:
         yield session
