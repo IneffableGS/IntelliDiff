@@ -281,13 +281,17 @@ def _smtp_from_row(row: WorkbenchSettingsRow) -> dict[str, Any]:
         threshold_int = int(threshold)
     except (TypeError, ValueError):
         threshold_int = 10
+    from app.services.crypto_aead import decrypt_secret
+
+    raw_pwd = merged.get("smtpPassword")
+    resolved_pwd = decrypt_secret(raw_pwd, purpose="smtp_password") if raw_pwd else ""
     return {
         "enabled": bool(merged.get("enabled")),
         "smtpHost": str(merged.get("smtpHost") or ""),
         "smtpPort": int(merged.get("smtpPort") or 465),
         "smtpUseTls": bool(merged.get("smtpUseTls", True)),
         "smtpUsername": str(merged.get("smtpUsername") or ""),
-        "smtpPassword": str(merged.get("smtpPassword") or ""),
+        "smtpPassword": resolved_pwd,
         "smtpFrom": "",
         "recipients": [str(item) for item in (merged.get("recipients") or []) if str(item).strip()],
         "pairingWaitingThreshold": max(1, min(1000, threshold_int)),

@@ -426,8 +426,10 @@ def upload_record_evidence(
     record = get_record(session, record_id, include_deleted=False)
     if record is None:
         raise ApiError(404, "not_found", "未找到指定验证记录")
-    old_bytes = old_pdf.file.read() if old_pdf is not None else None
-    new_bytes = new_pdf.file.read() if new_pdf is not None else None
+    from app.services.upload_guard import DEFAULT_EVIDENCE_MAX_BYTES, read_bounded_pdf_upload
+
+    old_bytes = read_bounded_pdf_upload(old_pdf, label="基准证据 PDF", max_bytes=DEFAULT_EVIDENCE_MAX_BYTES)
+    new_bytes = read_bounded_pdf_upload(new_pdf, label="目标证据 PDF", max_bytes=DEFAULT_EVIDENCE_MAX_BYTES)
     if not old_bytes and not new_bytes:
         raise ApiError(400, "validation_error", "至少需要提供一侧 PDF 文件")
     settings: Settings = request.app.state.settings

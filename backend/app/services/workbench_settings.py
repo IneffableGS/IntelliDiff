@@ -14,6 +14,13 @@ from app.services.batch_scheduler import (
     format_schedule_summary,
     normalize_interval_minutes,
 )
+from app.services.crypto_aead import (
+    MASKED_PASSWORD_PLACEHOLDER,
+    encrypt_secret,
+    has_secret_value,
+    is_aead_envelope,
+    load_keyring_from_env,
+)
 from app.services.final_verify import DEFAULT_CORE_FIELDS, LEGACY_DEFAULT_CORE_FIELDS
 from app.services.pdf_compare.llm_triage import (
     DEFAULT_LLM_ASSIST_CONFIG,
@@ -94,13 +101,17 @@ def public_alerts(row: WorkbenchSettingsRow) -> dict[str, Any]:
     except (TypeError, ValueError):
         threshold = 10
     threshold = max(1, min(1000, threshold))
+    raw_pwd = raw.get("smtpPassword")
+    pwd_set = has_secret_value(raw_pwd)
     return {
         "enabled": bool(raw.get("enabled")),
         "smtpHost": str(raw.get("smtpHost") or ""),
         "smtpPort": int(raw.get("smtpPort") or 465),
         "smtpUseTls": bool(raw.get("smtpUseTls", True)),
         "smtpUsername": str(raw.get("smtpUsername") or ""),
-        "smtpPasswordSet": bool(str(raw.get("smtpPassword") or "").strip()),
+        "smtpPasswordSet": pwd_set,
+        "smtpPasswordConfigured": pwd_set,
+        "smtpPasswordEncrypted": is_aead_envelope(raw_pwd),
         "recipients": [str(item) for item in (raw.get("recipients") or []) if str(item).strip()],
         "pairingWaitingThreshold": threshold,
         "attachSourceJson": bool(raw.get("attachSourceJson", False)),
@@ -172,8 +183,14 @@ def _normalize_alerts_update(existing: dict[str, Any], payload: dict) -> dict[st
         next_cfg["smtpUsername"] = str(payload.get("smtpUsername") or "").strip()[:200]
     if "smtpPassword" in payload:
         password = str(payload.get("smtpPassword") or "")
-        if password.strip():
-            next_cfg["smtpPassword"] = password[:500]
+        # Empty string or masked placeholder preserves existing stored ciphertext/password
+        if password.strip() and password.strip() != MASKED_PASSWORD_PLACEHOLDER:
+            clipped = password[:500]
+            ring = load_keyring_from_env()
+            if ring.has_keys():
+                next_cfg["smtpPassword"] = encrypt_secret(clipped, purpose="smtp_password", keyring=ring)
+            else:
+                next_cfg["smtpPassword"] = clipped
     # 发件人由 SMTP 账号自动决定，忽略客户端传入的 smtpFrom
     next_cfg["smtpFrom"] = ""
     if "recipients" in payload:
