@@ -362,6 +362,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expire_on_commit=False,
     )
     from app.services.rbac_middleware import RbacCsrfMiddleware, should_enforce_rbac_by_default
+    from app.services.request_logging import RequestIdMiddleware
     from app.services.upload_guard import StreamingUploadLimitMiddleware
 
     app.add_middleware(
@@ -376,6 +377,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(RbacCsrfMiddleware, enforce=should_enforce_rbac_by_default())
     app.add_middleware(StreamingUploadLimitMiddleware)
+    app.add_middleware(RequestIdMiddleware)
     app.include_router(v1_router, prefix="/api/v1")
 
     @app.exception_handler(ApiError)
