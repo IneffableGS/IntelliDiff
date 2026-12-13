@@ -457,7 +457,7 @@ export function generateAuditReport(
     ? '样例推演：下列缺陷用于演示排障流程，不代表当前生产保单的上线结论'
     : stats.passStatus === 'READY_FOR_PROD'
       ? '通过验收，具备上线条件'
-      : '严禁上线！存在阻断性(Blocker)核心数据缺陷';
+      : '不一致！存在阻断性(Blocker)核心数据差异';
 
   return `# 电子保单打印服务商与打印平台对比分析与排障定责报告
 

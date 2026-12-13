@@ -201,7 +201,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
       },
       {
         tier: 'BLOCKER',
-        label: '严禁上线 (致命)',
+        label: '存在差异 (严重)',
         sublabel: `${track.defectItems?.blocker ?? 0} 项致命差异`,
         count: track.blockerCount,
         toneCls: 'hover:border-danger-line hover:bg-danger-soft/45',
@@ -502,10 +502,10 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
             className={`wb-kpi-cell p-5 sm:p-6 text-left flex flex-col justify-between gap-3 group outline-none hover:bg-surface-0/30 focus-visible:shadow-[var(--wb-focus)] ${
               isBlockerActive ? 'is-active' : ''
             }`}
-            title="点击筛选严禁上线（致命阻断）文档"
+            title="点击筛选存在严重差异（不一致）文档"
           >
             <div className="flex items-center justify-between gap-2 w-full">
-              <span className="wb-meta font-medium text-ink-700">严禁上线 (致命)</span>
+              <span className="wb-meta font-medium text-ink-700">存在差异 (严重)</span>
               <span className="wb-badge wb-badge-danger wb-num inline-flex items-center gap-1">
                 <XCircle className="w-3.5 h-3.5" />
                 <span>{overall.defectItems?.blocker ?? 0} 项阻断</span>

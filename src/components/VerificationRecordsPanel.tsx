@@ -1153,7 +1153,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
                   >
                     <option value="ALL">全部</option>
                     <option value="PASS">通过</option>
-                    <option value="BLOCKER">严禁上线</option>
+                    <option value="BLOCKER">存在差异（不一致）</option>
                     <option value="MAJOR">严重</option>
                     <option value="MINOR">轻微</option>
                   </select>
