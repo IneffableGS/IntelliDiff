@@ -165,11 +165,49 @@ class PolicyLookupResult:
     warning: str = ""
 
 
+_SENSITIVE_URL_CRED_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@\s]+:)([^@\s]+)(@)")
+_SENSITIVE_KV_RE = re.compile(r"(?i)(password|passwd|pwd|secret|token)\s*=\s*([^\s,;'\"]+)")
+
+
+def sanitize_db_error(exc: BaseException) -> str:
+    """Redact credentials/passwords from database exception text before returning to callers."""
+    raw = f"{type(exc).__name__}: {str(exc)}"
+    redacted = _SENSITIVE_URL_CRED_RE.sub(r"\1***\3", raw)
+    redacted = _SENSITIVE_KV_RE.sub(r"\1=***", redacted)
+    return redacted[:300]
+
+
+def validate_pub_email_isolation(settings: Settings) -> list[str]:
+    """Check whether external MySQL pub_email_send is properly isolated from CIVS primary DB."""
+    warnings: list[str] = []
+    if settings.pub_email_use_app_db and not _has_dedicated_pub_email_config(settings):
+        warnings.append("PUB_EMAIL_USE_APP_DB=true shares CIVS primary DB connection/schema; dedicated read-only external MySQL account is required in production")
+        return warnings
+    try:
+        ext_url = resolve_pub_email_db_url(settings)
+        app_url = (settings.database_url or "").strip()
+        if ext_url and app_url and not app_url.startswith("sqlite"):
+            ext_p = make_url(ext_url)
+            app_p = make_url(app_url)
+            if (
+                ext_p.host
+                and ext_p.host == app_p.host
+                and (ext_p.port or 3306) == (app_p.port or 3306)
+                and ext_p.username
+                and ext_p.username == app_p.username
+            ):
+                warnings.append("External MySQL pub_email_send shares the same DB user as CIVS primary DB; use a dedicated read-only account")
+    except Exception:  # noqa: BLE001
+        pass
+    return warnings
+
+
 def resolve_duplicate_email_records(
     policy_no: str,
     records: list[EmailSendRecord],
     *,
     duplicate_strategy: str = "latest",
+    require_business_order: bool = False,
 ) -> PolicyLookupResult:
     """Resolve zero, one, or multiple MySQL pub_email_send rows for a single policy."""
     total_rows = len(records)
@@ -207,7 +245,18 @@ def resolve_duplicate_email_records(
             distinct_ordered.append(rec.edor_url)
 
     strategy = (duplicate_strategy or "latest").strip().lower()
-    if strategy == "fail_on_conflict" and len(distinct_ordered) > 1:
+    selected = valid[0]
+    ambiguous_order = require_business_order and any(
+        rec.edor_url != selected.edor_url
+        and (not rec.order_value or rec.order_value == selected.order_value)
+        for rec in valid[1:]
+    )
+    if len(distinct_ordered) > 1 and (strategy == "fail_on_conflict" or ambiguous_order):
+        reason = (
+            "策略设置为 fail_on_conflict"
+            if strategy == "fail_on_conflict"
+            else "缺少可靠排序列或排序值并列（Fail-Closed）"
+        )
         return PolicyLookupResult(
             policy_no=policy_no,
             status="DUPLICATE_CONFLICT",
@@ -216,11 +265,10 @@ def resolve_duplicate_email_records(
             distinct_urls=tuple(distinct_ordered),
             warning=(
                 f"MySQL pub_email_send 存在 {total_rows} 条重复记录且包含 {len(distinct_ordered)} 个不同 EDOR_URL，"
-                "策略设置为 fail_on_conflict，已阻断该保单"
+                f"{reason}，已阻断该保单"
             ),
         )
 
-    selected = valid[0]
     duplicate_resolved = total_rows > 1
     warning = ""
     if duplicate_resolved:
@@ -326,15 +374,28 @@ class MySQLPubEmailSendProvider:
                     connect_args={"check_same_thread": False, "timeout": timeout},
                 )
             else:
+                read_timeout = max(1, int(getattr(self.settings, "pub_email_query_timeout_seconds", 30) or 30))
+                write_timeout = max(1, min(read_timeout, 15))
                 self._owned_engine = create_engine(
                     target_url,
                     pool_pre_ping=True,
                     pool_size=2,
                     max_overflow=2,
                     pool_recycle=1800,
-                    connect_args={"connect_timeout": timeout, "charset": "utf8mb4"},
+                    connect_args={
+                        "connect_timeout": timeout,
+                        "read_timeout": read_timeout,
+                        "write_timeout": write_timeout,
+                        "charset": "utf8mb4",
+                    },
                 )
             return self._owned_engine
+
+    def __enter__(self) -> "MySQLPubEmailSendProvider":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.dispose()
 
     def dispose(self) -> None:
         with self._engine_lock:
@@ -402,7 +463,7 @@ class MySQLPubEmailSendProvider:
                 "ok": False,
                 "target": target,
                 "latencyMs": elapsed_ms,
-                "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                "error": sanitize_db_error(exc),
             }
 
     def lookup_policies(self, policy_nos: list[str]) -> dict[str, PolicyLookupResult]:
@@ -451,7 +512,12 @@ class MySQLPubEmailSendProvider:
 
         strategy = self.settings.pub_email_duplicate_strategy
         return {
-            pol: resolve_duplicate_email_records(pol, recs, duplicate_strategy=strategy)
+            pol: resolve_duplicate_email_records(
+                pol,
+                recs,
+                duplicate_strategy=strategy,
+                require_business_order=True,
+            )
             for pol, recs in grouped.items()
         }
 
@@ -546,9 +612,40 @@ class FakePubEmailSendProvider:
         }
 
 
+_PROVIDER_CACHE_LOCK = threading.Lock()
+_PROVIDER_CACHE: dict[tuple[str, str, str, str, str, str], MySQLPubEmailSendProvider] = {}
+
+
+def dispose_cached_pub_email_providers() -> int:
+    """Dispose and clear all cached MySQLPubEmailSendProvider engines (prevents connection pool leaks)."""
+    with _PROVIDER_CACHE_LOCK:
+        providers = list(_PROVIDER_CACHE.values())
+        _PROVIDER_CACHE.clear()
+    for prov in providers:
+        prov.dispose()
+    return len(providers)
+
+
 def build_pub_email_provider(
     settings: Settings,
     *,
     engine: Engine | None = None,
 ) -> PubEmailSendProvider:
-    return MySQLPubEmailSendProvider(settings, engine=engine)
+    if engine is not None:
+        return MySQLPubEmailSendProvider(settings, engine=engine)
+    url = str(resolve_pub_email_db_url(settings) or "")
+    cache_key = (
+        url,
+        (settings.pub_email_schema or "").strip(),
+        (settings.pub_email_table or "").strip(),
+        (settings.pub_email_policy_no_column or "").strip(),
+        (settings.pub_email_edor_url_column or "").strip(),
+        (settings.pub_email_order_by_column or "").strip(),
+    )
+    with _PROVIDER_CACHE_LOCK:
+        existing = _PROVIDER_CACHE.get(cache_key)
+        if existing is not None:
+            return existing
+        created = MySQLPubEmailSendProvider(settings, engine=None)
+        _PROVIDER_CACHE[cache_key] = created
+        return created

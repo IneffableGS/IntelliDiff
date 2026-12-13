@@ -18,6 +18,24 @@ _ORACLE_IN_MAX = 900
 _ORACLE_CLIENT_INIT_LOCK = threading.Lock()
 
 
+_ORACLE_SENSITIVE_CRED_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@\s]+:)([^@\s]+)(@)")
+_ORACLE_SENSITIVE_KV_RE = re.compile(r"(?i)(password|passwd|pwd|secret|token)\s*=\s*([^\s,;'\"]+)")
+_ORACLE_TRANSIENT_CODES = ("ORA-03113", "ORA-03114", "ORA-03135", "ORA-12541", "ORA-12170", "DPY-4011")
+
+
+def sanitize_oracle_error(exc: BaseException) -> str:
+    """Redact credentials from Oracle error strings before surfacing diagnostics."""
+    raw = f"{type(exc).__name__}: {str(exc)}"
+    redacted = _ORACLE_SENSITIVE_CRED_RE.sub(r"\1***\3", raw)
+    redacted = _ORACLE_SENSITIVE_KV_RE.sub(r"\1=***", redacted)
+    return redacted[:300]
+
+
+def _is_transient_oracle_error(exc: BaseException) -> bool:
+    msg = str(exc or "").upper()
+    return any(code in msg for code in _ORACLE_TRANSIENT_CODES)
+
+
 class OracleClientModeError(RuntimeError):
     """Safe Oracle client configuration message for batch summaries and diagnostics."""
 
@@ -344,7 +362,7 @@ class OracleDBPolicyProvider:
                 "ok": False,
                 "target": target,
                 "latencyMs": elapsed_ms,
-                "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                "error": sanitize_oracle_error(exc),
             }
         finally:
             if cursor is not None:
@@ -377,42 +395,57 @@ class OracleDBPolicyProvider:
         batch_size = min(_ORACLE_IN_MAX, max(1, int(self.settings.oracle_query_batch_size or 500)))
         grouped: dict[str, list[OracleEmailSendRecord]] = {pol: [] for pol in cleaned_policies}
 
-        conn = None
-        cursor = None
-        try:
-            conn = self._connect()
-            cursor = conn.cursor()
-            for start in range(0, len(cleaned_policies), batch_size):
-                chunk = cleaned_policies[start : start + batch_size]
-                bind_names = [f"p{idx}" for idx in range(len(chunk))]
-                bind_params = {name: val for name, val in zip(bind_names, chunk)}
-                sql = self._build_lookup_sql(bind_names)
-                cursor.execute(sql, bind_params)
-                for row in cursor.fetchall():
-                    pol_val = _read_oracle_value(row[0])
-                    url_val = _read_oracle_value(row[1])
-                    rowid_val = _read_oracle_value(row[2]) if len(row) > 2 else ""
-                    order_val = _read_oracle_value(row[3]) if len(row) > 3 else ""
-                    if pol_val in grouped:
-                        grouped[pol_val].append(
-                            OracleEmailSendRecord(
-                                policy_no=pol_val,
-                                edor_url=url_val,
-                                row_id=rowid_val,
-                                order_value=order_val,
+        max_attempts = 2
+        last_exc: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            grouped = {pol: [] for pol in cleaned_policies}
+            conn = None
+            cursor = None
+            try:
+                conn = self._connect()
+                cursor = conn.cursor()
+                for start in range(0, len(cleaned_policies), batch_size):
+                    chunk = cleaned_policies[start : start + batch_size]
+                    bind_names = [f"p{idx}" for idx in range(len(chunk))]
+                    bind_params = {name: val for name, val in zip(bind_names, chunk)}
+                    sql = self._build_lookup_sql(bind_names)
+                    cursor.execute(sql, bind_params)
+                    for row in cursor.fetchall():
+                        pol_val = _read_oracle_value(row[0])
+                        url_val = _read_oracle_value(row[1])
+                        rowid_val = _read_oracle_value(row[2]) if len(row) > 2 else ""
+                        order_val = _read_oracle_value(row[3]) if len(row) > 3 else ""
+                        if pol_val in grouped:
+                            grouped[pol_val].append(
+                                OracleEmailSendRecord(
+                                    policy_no=pol_val,
+                                    edor_url=url_val,
+                                    row_id=rowid_val,
+                                    order_value=order_val,
+                                )
                             )
-                        )
-        finally:
-            if cursor is not None:
-                try:
-                    cursor.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt < max_attempts and _is_transient_oracle_error(exc):
+                    logger.warning("Transient Oracle lookup error (attempt %d/%d): %s", attempt, max_attempts, sanitize_oracle_error(exc))
+                    time.sleep(0.2 * attempt)
+                    continue
+                raise
+            finally:
+                if cursor is not None:
+                    try:
+                        cursor.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        if last_exc is not None:
+            raise last_exc
 
         strategy = self.settings.oracle_duplicate_strategy
         return {

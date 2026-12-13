@@ -422,3 +422,127 @@ def test_s2_streaming_upload_limit_forged_content_length_chunked_and_10_concurre
         assert statuses == [413] * 10
 
     ensure_temp_disk_headroom(tmp_path, min_free_bytes=1024)
+
+
+def test_s2_external_mysql_m0b_pool_reuse_timeouts_fail_closed_and_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """M0-B external MySQL risks: singleton pool reuse + dispose, read/write timeouts, Fail-Closed on unordered duplicates, isolation & error redaction."""
+    from app.core.config import Settings
+    from app.services import pub_email_client as pec
+    from app.services.oracle_client import OracleDBPolicyProvider, sanitize_oracle_error
+
+    pec.dispose_cached_pub_email_providers()
+    settings = Settings(
+        pub_email_mysql_url="mysql+pymysql://ro_user:SuperSecretPass@10.20.30.40:3306/biz_email",
+        pub_email_table="pub_email_send",
+        pub_email_policy_no_column="BUSINESS_NO",
+        pub_email_edor_url_column="EDOR_URL",
+        pub_email_order_by_column="",
+        pub_email_duplicate_strategy="latest",
+        pub_email_use_app_db=False,
+    )
+
+    # 1. Singleton reuse & clean dispose
+    p1 = pec.build_pub_email_provider(settings)
+    p2 = pec.build_pub_email_provider(settings)
+    assert p1 is p2
+    disposed_count = pec.dispose_cached_pub_email_providers()
+    assert disposed_count == 1
+
+    # 2. read_timeout / write_timeout wired into create_engine connect_args
+    captured_engine_kwargs: dict = {}
+
+    def fake_create_engine(url, **kwargs):
+        captured_engine_kwargs.update(kwargs)
+        return type("FakeEngine", (), {"dispose": lambda self: None})()
+
+    monkeypatch.setattr(pec, "create_engine", fake_create_engine)
+    prov = pec.MySQLPubEmailSendProvider(settings)
+    prov._get_engine()
+    cargs = captured_engine_kwargs.get("connect_args") or {}
+    assert cargs.get("connect_timeout", 0) >= 1
+    assert cargs.get("read_timeout", 0) >= 1
+    assert cargs.get("write_timeout", 0) >= 1
+    prov.dispose()
+
+    # 3. Different EDOR_URLs without reliable order column -> Fail-Closed DUPLICATE_CONFLICT
+    res = pec.resolve_duplicate_email_records(
+        "POL-DUP-001",
+        [
+            pec.EmailSendRecord("POL-DUP-001", "https://a.example/1.pdf", order_value=""),
+            pec.EmailSendRecord("POL-DUP-001", "https://a.example/2.pdf", order_value=""),
+        ],
+        duplicate_strategy="latest",
+        require_business_order=True,
+    )
+    assert res.status == "DUPLICATE_CONFLICT"
+
+    # With strictly distinct order values -> deterministic latest FOUND
+    res_ordered = pec.resolve_duplicate_email_records(
+        "POL-DUP-002",
+        [
+            pec.EmailSendRecord("POL-DUP-002", "https://a.example/2.pdf", order_value="2026-12-13 10:00:00"),
+            pec.EmailSendRecord("POL-DUP-002", "https://a.example/1.pdf", order_value="2026-12-12 10:00:00"),
+        ],
+        duplicate_strategy="latest",
+        require_business_order=True,
+    )
+    assert res_ordered.status == "FOUND"
+    assert res_ordered.edor_url == "https://a.example/2.pdf"
+
+    # 4. Isolation warning when sharing CIVS primary DB user/host
+    shared_settings = Settings(
+        database_url="mysql+pymysql://shared_u:pw@10.20.30.40:3306/civs_main",
+        pub_email_mysql_url="mysql+pymysql://shared_u:pw@10.20.30.40:3306/biz_email",
+        pub_email_use_app_db=False,
+    )
+    iso_warnings = pec.validate_pub_email_isolation(shared_settings)
+    assert iso_warnings, "Expected isolation warning when external MySQL shares CIVS DB user"
+
+    # 5. Error redaction hides credentials
+    err_text = pec.sanitize_db_error(
+        RuntimeError("connect failed mysql+pymysql://ro_user:TopSecret123@10.0.0.1:3306/db password=TopSecret123")
+    )
+    assert "TopSecret123" not in err_text
+    assert "***" in err_text
+    ora_err = sanitize_oracle_error(RuntimeError("ORA-01017 password=OracleSecret!"))
+    assert "OracleSecret!" not in ora_err
+
+    # 6. Oracle transient ORA-03113 retries once and succeeds
+    ora_settings = Settings(
+        oracle_host="10.0.0.2",
+        oracle_service_name="dev",
+        oracle_user="ro",
+        oracle_password="pw",
+        oracle_schema="PUBDATA",
+        oracle_table="PUB_EMAIL_SEND",
+        oracle_order_by_column="UPDATE_TIME",
+    )
+    ora_prov = OracleDBPolicyProvider(ora_settings)
+    monkeypatch.setattr(ora_prov, "driver_available", lambda: True)
+    attempts = {"n": 0}
+
+    class FakeCursor:
+        def execute(self, sql, params):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("ORA-03113: end-of-file on communication channel")
+
+        def fetchall(self):
+            return [("POL-ORA-1", "https://ora.example/1.pdf", "AAAR1", "2026-12-13")]
+
+        def close(self):
+            pass
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ora_prov, "_connect", lambda: FakeConn())
+    out = ora_prov.lookup_policies(["POL-ORA-1"])
+    assert attempts["n"] == 2
+    assert out["POL-ORA-1"].status == "FOUND"
