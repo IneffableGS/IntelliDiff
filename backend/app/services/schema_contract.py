@@ -198,3 +198,54 @@ def parse_mysql_create_nullability(schema_sql: str) -> dict[tuple[str, str], boo
 
 def summarize_diff(problems: list[str]) -> dict[str, Any]:
     return {"ok": not problems, "problem_count": len(problems), "problems": problems}
+
+
+BASELINE_13_TABLES: tuple[str, ...] = (
+    "users",
+    "sessions",
+    "verification_records",
+    "audit_logs",
+    "ignore_rules",
+    "roadmap_entries",
+    "workbench_settings",
+    "pdf_compare_tasks",
+    "batch_jobs",
+    "batch_job_items",
+    "batch_job_findings",
+    "batch_job_events",
+    "qingcloud_pdf_downloads",
+)
+VALID_S1_ROLES = frozenset({"viewer", "reviewer", "admin"})
+
+
+def validate_baseline_13_tables_and_role_mapping(engine: Engine) -> dict[str, Any]:
+    """Preflight gate before Alembic 20261213_0003 stamp or post-0003 upgrade.
+
+    Explicitly proves the 13 baseline tables exist (preventing 0003 empty anchor from
+    masquerading as fresh-DB initialization) and audits legacy users.role values.
+    """
+    from sqlalchemy import text
+
+    insp = inspect(engine)
+    present = set(insp.get_table_names())
+    missing_tables = [t for t in BASELINE_13_TABLES if t not in present]
+    unmapped_roles: list[dict[str, Any]] = []
+    if "users" in present:
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT username, role FROM users")).fetchall()
+            for username, role in rows:
+                norm = str(role or "").strip().lower()
+                if norm not in VALID_S1_ROLES:
+                    unmapped_roles.append(
+                        {
+                            "username": str(username),
+                            "currentRole": str(role or ""),
+                            "recommendedRole": "viewer",
+                        }
+                    )
+    return {
+        "ok": (not missing_tables) and (not unmapped_roles),
+        "baselineTableCount": len(BASELINE_13_TABLES),
+        "missingTables": missing_tables,
+        "unmappedRoles": unmapped_roles,
+    }

@@ -109,3 +109,27 @@ def test_mysql_schema_and_migration_cover_all_orm_columns():
                 f"{table_name}.{col.name} missing from frozen baseline SQL and Alembic Expand migrations"
             )
 
+
+
+def test_baseline_13_tables_preflight_blocks_empty_db_and_flags_legacy_roles():
+    from sqlalchemy import create_engine, text
+    from app.services.schema_contract import validate_baseline_13_tables_and_role_mapping
+
+    # 1. Empty DB must FAIL preflight (0003 empty anchor cannot replace baseline init)
+    empty_engine = create_engine("sqlite+pysqlite:///:memory:")
+    res_empty = validate_baseline_13_tables_and_role_mapping(empty_engine)
+    assert res_empty["ok"] is False
+    assert len(res_empty["missingTables"]) == 13
+
+    # 2. Initialized DB with unknown legacy role must be flagged with conservative 'viewer' mapping
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    ensure_schema(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (username, password_hash, role) VALUES ('legacy_u', 'h', 'operator')")
+        )
+    res_role = validate_baseline_13_tables_and_role_mapping(engine)
+    assert res_role["missingTables"] == []
+    assert res_role["ok"] is False
+    assert res_role["unmappedRoles"][0]["username"] == "legacy_u"
+    assert res_role["unmappedRoles"][0]["recommendedRole"] == "viewer"
