@@ -328,10 +328,104 @@ export interface StageTimingsMs {
   ocrQrMs?: number;
   matchMs?: number;
   structuralDiffMs?: number;
+  textDiffMs?: number;
+  tableDiffMs?: number;
+  graphicsDiffMs?: number;
   visualMs?: number;
+  evidenceFusionMs?: number;
+  policyMs?: number;
   llmAssistMs?: number;
   totalMs?: number;
   [key: string]: number | undefined;
+}
+
+export interface DifferenceEvent {
+  eventId: string;
+  category?: string;
+  diffType?: string;
+  risk?: 'high' | 'medium' | 'low' | string;
+  noiseTier?: PdfDiffNoiseTier | string;
+  title?: string;
+  summary?: string;
+  oldPage?: number | null;
+  newPage?: number | null;
+  oldText?: string;
+  newText?: string;
+  diffIds?: string[];
+  evidenceIds?: string[];
+  needsReview?: boolean;
+  [key: string]: unknown;
+}
+
+export interface EvidenceRelation {
+  relationId?: string;
+  sourceEventId?: string;
+  targetEventId?: string;
+  sourceId?: string;
+  targetId?: string;
+  kind?: string;
+  relation?: string;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface RawEvidenceItem {
+  evidenceId?: string;
+  eventId?: string;
+  channel?: string;
+  detector?: string;
+  page?: number | null;
+  summary?: string;
+  payload?: unknown;
+  [key: string]: unknown;
+}
+
+export interface UnresolvedConflict {
+  conflictId?: string;
+  eventId?: string;
+  diffId?: string;
+  kind?: string;
+  reason?: string;
+  detectors?: string[];
+  [key: string]: unknown;
+}
+
+export interface CoverageCompleteness {
+  contractVersion?: string;
+  overallRatio?: number;
+  contentCoverageRatio?: number;
+  pixelCoverageRatio?: number;
+  passEligible?: boolean;
+  blockingUninspectedCount?: number;
+  uninspectedRegions?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface EngineBuildIdentity {
+  engineVersion?: string;
+  gitCommitSha?: string | null;
+  buildTimestamp?: string;
+  dirty?: boolean;
+  configHash?: string;
+  source?: string;
+  manifestPath?: string | null;
+  buildManifest?: Record<string, unknown> | null;
+}
+
+export interface EvidenceCollectionMeta {
+  total?: number;
+  inlineCount?: number;
+  truncated?: boolean;
+  nextOffset?: number | null;
+  externalized?: boolean;
+}
+
+export interface EvidenceIntegrityRef {
+  storage?: string;
+  sha256?: string;
+  compressedBytes?: number;
+  rawBytes?: number;
+  verified?: boolean;
 }
 
 export interface PdfCompareTask {
@@ -340,8 +434,14 @@ export interface PdfCompareTask {
   verdict: PdfCompareVerdict;
   verdictCode?: string;
   standardVerdict?: string;
+  finalVerdict?: 'PASS' | 'FAIL' | 'REVIEW_REQUIRED' | 'INCOMPLETE' | string;
+  coreFieldVerdict?: string;
+  documentVerdict?: string;
   verdictReasons?: string[];
   engineVersion?: string;
+  coverageContractVersion?: string;
+  irSchemaVersion?: string;
+  buildIdentity?: EngineBuildIdentity;
   visualAuditMode?: 'native_roi_fast' | 'strict_full_raster' | string;
   documentType?: string;
   policyInfo?: PdfPolicyInfo;
@@ -381,7 +481,7 @@ export interface PdfCompareTask {
     highRiskCount: number;
     reviewCount: number;
     coverage: PdfCompareCoverage;
-    coverageCompleteness?: Record<string, unknown> | string;
+    coverageCompleteness?: CoverageCompleteness | Record<string, unknown> | string;
     logicalTables?: {
       logicalMode?: boolean;
       oldLogicalCount?: number;
@@ -409,6 +509,15 @@ export interface PdfCompareTask {
   pageMatches: PdfPageMatch[];
   diffs: PdfCompareDiff[];
   diffCards?: PdfDiffCard[];
+  differenceEvents?: DifferenceEvent[];
+  evidenceRelations?: EvidenceRelation[];
+  rawEvidences?: RawEvidenceItem[];
+  unresolvedConflicts?: UnresolvedConflict[];
+  evidenceMeta?: {
+    rawEvidences?: EvidenceCollectionMeta;
+    evidenceRelations?: EvidenceCollectionMeta;
+  };
+  evidenceIntegrity?: EvidenceIntegrityRef | null;
   layoutHealth?: PdfLayoutHealthSummary;
   uninspectedRegions?: Array<Record<string, unknown>>;
   visualPages?: PdfVisualPage[];

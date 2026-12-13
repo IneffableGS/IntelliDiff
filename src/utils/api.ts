@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') ?? '';
+const API_BASE = ((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE)?.replace(/\/$/, '') ?? '';
 
 export const AUTH_TOKEN_KEY = 'wb.auth.token';
 export const AUTH_USER_KEY = 'wb.auth.user';

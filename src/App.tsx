@@ -64,6 +64,7 @@ import {
 import { RealPdfDualViewer } from './components/RealPdfDualViewer';
 import { ComparisonJsonPanel } from './components/ComparisonJsonPanel';
 import { AiObservabilityPanel } from './components/AiObservabilityPanel';
+import { EngineV31AuditPanel } from './components/EngineV31AuditPanel';
 import { AiPageAuditState } from './components/PageElementsInspector';
 import { MethodologyGuide } from './components/MethodologyGuide';
 import { RoadmapPanel } from './components/RoadmapPanel';
@@ -1968,6 +1969,10 @@ export default function App() {
                     onRefreshInvocations={() => void fetchAiInvocations()}
                     refreshing={refreshingAiInvocations}
                   />
+                </ScrollReveal>
+
+                <ScrollReveal delayMs={120}>
+                  <EngineV31AuditPanel engineTask={effectiveEngineTask} />
                 </ScrollReveal>
               </>
             )}

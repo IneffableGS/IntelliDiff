@@ -109,6 +109,8 @@ const STAGE_TIMING_LABELS: Array<{ key: keyof StageTimingsMs; label: string }> =
   { key: 'matchMs', label: '页面对齐匹配' },
   { key: 'structuralDiffMs', label: '文本/表格/图形比对' },
   { key: 'visualMs', label: '视觉残差核验' },
+  { key: 'evidenceFusionMs', label: '证据融合与溯源' },
+  { key: 'policyMs', label: '策略与最终裁决' },
   { key: 'llmAssistMs', label: 'AI 辅助分析' },
   { key: 'totalMs', label: '总耗时' },
 ];
