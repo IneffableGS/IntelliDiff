@@ -318,6 +318,9 @@ def _resolved_verify_engine(row: VerificationRecordRow) -> str:
 
 def to_api(row: VerificationRecordRow) -> dict:
     deleted_at = getattr(row, "deleted_at", None)
+    v31 = getattr(row, "v31_contract_json", None)
+    has_v31 = isinstance(v31, dict) and bool(v31)
+    cov_comp = v31.get("coverageCompleteness") if has_v31 else None
     return {
         "id": row.id,
         "createdAt": _iso(row.created_at),
@@ -352,6 +355,24 @@ def to_api(row: VerificationRecordRow) -> dict:
         "visionModelsUsed": row.vision_models_used,
         "checksSnapshot": row.checks_snapshot,
         "topDiffsSummary": row.top_diffs_summary,
+        # ADR-04 Engine v3.1 3-layer archival contract (legacy records never fabricate coverage)
+        "legacyFallback": not has_v31,
+        "coverageStatus": "collected" if cov_comp is not None else "historical_uncollected",
+        "differenceEvents": list(v31.get("differenceEvents") or []) if has_v31 else None,
+        "diffCards": list(v31.get("diffCards") or []) if has_v31 else None,
+        "coverageCompleteness": cov_comp,
+        "layoutHealth": v31.get("layoutHealth") if has_v31 else None,
+        "unresolvedConflicts": list(v31.get("unresolvedConflicts") or []) if has_v31 else None,
+        "evidenceRelations": v31.get("evidenceRelations") if has_v31 else None,
+        "evidenceRelationsCount": int(v31.get("evidenceRelationsCount") or 0) if has_v31 else None,
+        "evidenceRelationsRef": v31.get("evidenceRelationsRef") if has_v31 else None,
+        "rawEvidences": v31.get("rawEvidences") if has_v31 else None,
+        "rawEvidencesCount": int(v31.get("rawEvidencesCount") or 0) if has_v31 else None,
+        "rawEvidencesRef": v31.get("rawEvidencesRef") if has_v31 else None,
+        "coverageContractVersion": v31.get("coverageContractVersion") if has_v31 else None,
+        "irSchemaVersion": v31.get("irSchemaVersion") if has_v31 else None,
+        "engineVersion": v31.get("engineVersion") if has_v31 else None,
+        "buildIdentity": v31.get("buildIdentity") if has_v31 else None,
     }
 
 

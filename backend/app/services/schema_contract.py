@@ -24,6 +24,7 @@ JSON_NOT_NULL_COLUMNS: tuple[tuple[str, str], ...] = (
 
 JSON_NULLABLE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("verification_records", "compare_diffs_snapshot"),
+    ("verification_records", "v31_contract_json"),
     ("pdf_compare_tasks", "result_json"),
 )
 

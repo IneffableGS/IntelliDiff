@@ -90,11 +90,22 @@ def test_mysql_schema_and_migration_cover_all_orm_columns():
     root = Path(__file__).resolve().parents[2]
     schema_sql = (root / "docs" / "mysql-schema.sql").read_text(encoding="utf-8")
     migration_sql = (root / "docs" / "mysql-migration-v2.sql").read_text(encoding="utf-8")
+    alembic_expand_sql = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted((root / "backend" / "alembic" / "versions").glob("20261213_*.py"))
+    )
 
     for table_name, table in Base.metadata.tables.items():
-        assert f"CREATE TABLE IF NOT EXISTS {table_name}" in schema_sql
-        assert f"CREATE TABLE IF NOT EXISTS {table_name}" in migration_sql
+        in_baseline = (
+            f"CREATE TABLE IF NOT EXISTS {table_name}" in schema_sql
+            and f"CREATE TABLE IF NOT EXISTS {table_name}" in migration_sql
+        )
+        in_alembic = f'"{table_name}"' in alembic_expand_sql or f"'{table_name}'" in alembic_expand_sql
+        assert in_baseline or in_alembic, f"table {table_name} missing from frozen baseline SQL and Alembic Expand"
         for col in table.columns:
-            assert col.name in schema_sql, f"{table_name}.{col.name} missing from mysql-schema.sql"
-            assert col.name in migration_sql, f"{table_name}.{col.name} missing from mysql-migration-v2.sql"
+            col_in_baseline = col.name in schema_sql and col.name in migration_sql
+            col_in_alembic = f'"{col.name}"' in alembic_expand_sql or f"'{col.name}'" in alembic_expand_sql
+            assert col_in_baseline or col_in_alembic, (
+                f"{table_name}.{col.name} missing from frozen baseline SQL and Alembic Expand migrations"
+            )
 

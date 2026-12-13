@@ -3,6 +3,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session
+from app.services.engine_version import build_contract_metadata, resolve_build_identity
+from app.services.evidence_store import extract_v31_contract_payload, paginate_evidence_items
+from app.services.final_verdict import evaluate_final_verdict
 from app.services.pdf_compare_store import (
     cancel_task,
     enqueue_task,
@@ -82,12 +85,133 @@ def read_compare_tasks(
     return {"data": {"tasks": list_tasks(session, limit)}}
 
 
+def _enrich_task_v31_response(
+    task: dict,
+    *,
+    include_full_evidence: bool = False,
+    storage_base_dir=None,
+) -> dict:
+    """Attach ADR-04 3-layer contract, D1 unified finalVerdict, and aiObservability.stageTimingsMs."""
+    out = dict(task)
+    summary = out.get("summary") if isinstance(out.get("summary"), dict) else {}
+    build_id = resolve_build_identity()
+    contract_meta = build_contract_metadata(summary)
+
+    # Ensure aiObservability.stageTimingsMs is always present when stageTimingsMs exists
+    stage_timings = out.get("stageTimingsMs") or (
+        (out.get("performance") or {}).get("stageTimingsMs")
+        if isinstance(out.get("performance"), dict)
+        else None
+    )
+    if isinstance(stage_timings, dict):
+        out["stageTimingsMs"] = stage_timings
+        ai_obs = dict(out.get("aiObservability") or {}) if isinstance(out.get("aiObservability"), dict) else {}
+        if "stageTimingsMs" not in ai_obs:
+            ai_obs["stageTimingsMs"] = stage_timings
+            out["aiObservability"] = ai_obs
+
+    # Layer 1: 7 core business fields (plus backward-compatible top-level diffs[])
+    diff_events = list(out.get("differenceEvents") or []) if isinstance(out.get("differenceEvents"), list) else []
+    diff_cards = list(out.get("diffCards") or []) if isinstance(out.get("diffCards"), list) else []
+    raw_evidences = list(out.get("rawEvidences") or []) if isinstance(out.get("rawEvidences"), list) else []
+    evidence_relations = (
+        list(out.get("evidenceRelations") or []) if isinstance(out.get("evidenceRelations"), list) else []
+    )
+    layout_health = out.get("layoutHealth") if isinstance(out.get("layoutHealth"), dict) else None
+    unresolved_conflicts = (
+        list(out.get("unresolvedConflicts") or []) if isinstance(out.get("unresolvedConflicts"), list) else []
+    )
+
+    out["differenceEvents"] = diff_events
+    out["differenceEventsTotalCount"] = len(diff_events)
+    out["differenceEventsTruncated"] = False
+    out["diffCards"] = diff_cards
+    out["layoutHealth"] = layout_health
+    out["unresolvedConflicts"] = unresolved_conflicts
+    out["evidenceRelationsCount"] = len(evidence_relations)
+    out["rawEvidencesCount"] = len(raw_evidences)
+
+    if include_full_evidence:
+        v31_payload = extract_v31_contract_payload(
+            out,
+            owner_id=str(out.get("id") or "task"),
+            storage_base_dir=storage_base_dir,
+        )
+        out["evidenceRelations"] = evidence_relations
+        out["evidenceRelationsRef"] = v31_payload["evidenceRelationsRef"]
+        out["rawEvidences"] = raw_evidences
+        out["rawEvidencesRef"] = v31_payload["rawEvidencesRef"]
+    else:
+        rel_page = paginate_evidence_items(evidence_relations, offset=0, limit=50)
+        raw_page = paginate_evidence_items(raw_evidences, offset=0, limit=50)
+        out["evidenceRelations"] = rel_page["items"]
+        out["evidenceRelationsTruncated"] = rel_page["truncated"]
+        out["rawEvidences"] = raw_page["items"]
+        out["rawEvidencesTruncated"] = raw_page["truncated"]
+
+    # Layer 2: contract metadata
+    out["coverageContractVersion"] = contract_meta["coverageContractVersion"]
+    out["irSchemaVersion"] = contract_meta["irSchemaVersion"]
+
+    # Layer 3: real build identity (replaces stale hardcoded 'engine-v3.0-perf')
+    out["engineVersion"] = build_id["engineVersion"]
+    out["buildIdentity"] = build_id
+
+    # D1 unified final verdict alignment
+    unified = evaluate_final_verdict(
+        checks_snapshot=out.get("coreChecks") if isinstance(out.get("coreChecks"), list) else None,
+        compare_result=out,
+        compare_diffs=out.get("diffs") if isinstance(out.get("diffs"), list) else None,
+        engine_verdict=out.get("standardVerdict") or out.get("verdict"),
+        task_status=str(out.get("status") or ""),
+        source_label=f"比对任务 {out.get('id') or ''}",
+    )
+    out["coreFieldVerdict"] = unified["coreFieldVerdict"]
+    out["documentVerdict"] = unified["documentVerdict"]
+    out["finalVerdict"] = unified["finalVerdict"]
+    out["finalVerdictLabel"] = unified["finalVerdictLabel"]
+    out["alertLevel"] = unified["alertLevel"]
+    return out
+
+
 @router.get("/tasks/{task_id}")
 def read_compare_task(task_id: str, session: Session = Depends(get_session)) -> dict:
     task = get_task(session, task_id)
     if task is None:
         raise ApiError(404, "not_found", "未找到比对任务")
-    return {"data": {"task": task}}
+    return {"data": {"task": _enrich_task_v31_response(task, include_full_evidence=False)}}
+
+
+@router.get("/tasks/{task_id}/raw-evidences")
+def read_compare_raw_evidences(
+    task_id: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    event_id: str | None = Query(default=None, alias="eventId"),
+    session: Session = Depends(get_session),
+) -> dict:
+    task = get_task(session, task_id)
+    if task is None:
+        raise ApiError(404, "not_found", "未找到比对任务")
+    raw_items = list(task.get("rawEvidences") or []) if isinstance(task.get("rawEvidences"), list) else []
+    page = paginate_evidence_items(raw_items, offset=offset, limit=limit, event_id=event_id)
+    return {"data": {"taskId": task_id, **page}}
+
+
+@router.get("/tasks/{task_id}/evidence-relations")
+def read_compare_evidence_relations(
+    task_id: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    event_id: str | None = Query(default=None, alias="eventId"),
+    session: Session = Depends(get_session),
+) -> dict:
+    task = get_task(session, task_id)
+    if task is None:
+        raise ApiError(404, "not_found", "未找到比对任务")
+    rel_items = list(task.get("evidenceRelations") or []) if isinstance(task.get("evidenceRelations"), list) else []
+    page = paginate_evidence_items(rel_items, offset=offset, limit=limit, event_id=event_id)
+    return {"data": {"taskId": task_id, **page}}
 
 
 @router.get("/tasks/{task_id}/heatmaps/{name}")
@@ -102,38 +226,61 @@ def read_compare_heatmap(
 
 
 @router.get("/tasks/{task_id}/report")
-def read_compare_report(task_id: str, session: Session = Depends(get_session)) -> dict:
+def read_compare_report(task_id: str, request: Request, session: Session = Depends(get_session)) -> dict:
     task = get_task(session, task_id)
     if task is None:
         raise ApiError(404, "not_found", "未找到比对任务")
-    summary = task.get("summary") or {}
+    from pathlib import Path
+
+    base_dir = Path(request.app.state.settings.pdf_compare_dir)
+    enriched = _enrich_task_v31_response(task, include_full_evidence=True, storage_base_dir=base_dir)
+    summary = enriched.get("summary") or {}
     return {
         "data": {
             "report": {
-                "taskId": task.get("id"),
-                "engineVersion": task.get("engineVersion"),
-                "documentType": task.get("documentType"),
-                "policyInfo": task.get("policyInfo"),
-                "documentIdentity": task.get("documentIdentity"),
-                "status": task.get("status"),
-                "verdict": task.get("verdict"),
-                "standardVerdict": task.get("standardVerdict"),
-                "statement": task.get("statement"),
-                "createdAt": task.get("createdAt"),
-                "finishedAt": task.get("finishedAt"),
-                "files": {"old": task.get("oldFile"), "new": task.get("newFile")},
-                "preflight": task.get("preflight") or {},
-                "pageMatches": task.get("pageMatches") or [],
-                "diffs": task.get("diffs") or [],
-                "coreChecks": task.get("coreChecks") or [],
-                "llmAssist": task.get("llmAssist"),
-                "aiObservability": task.get("aiObservability"),
-                "stageTimingsMs": task.get("stageTimingsMs"),
-                "visualPages": task.get("visualPages") or [],
+                "taskId": enriched.get("id"),
+                "engineVersion": enriched.get("engineVersion"),
+                "buildIdentity": enriched.get("buildIdentity"),
+                "coverageContractVersion": enriched.get("coverageContractVersion"),
+                "irSchemaVersion": enriched.get("irSchemaVersion"),
+                "documentType": enriched.get("documentType"),
+                "policyInfo": enriched.get("policyInfo"),
+                "documentIdentity": enriched.get("documentIdentity"),
+                "status": enriched.get("status"),
+                "verdict": enriched.get("verdict"),
+                "standardVerdict": enriched.get("standardVerdict"),
+                "coreFieldVerdict": enriched.get("coreFieldVerdict"),
+                "documentVerdict": enriched.get("documentVerdict"),
+                "finalVerdict": enriched.get("finalVerdict"),
+                "finalVerdictLabel": enriched.get("finalVerdictLabel"),
+                "alertLevel": enriched.get("alertLevel"),
+                "statement": enriched.get("statement"),
+                "createdAt": enriched.get("createdAt"),
+                "finishedAt": enriched.get("finishedAt"),
+                "files": {"old": enriched.get("oldFile"), "new": enriched.get("newFile")},
+                "preflight": enriched.get("preflight") or {},
+                "pageMatches": enriched.get("pageMatches") or [],
+                "diffs": enriched.get("diffs") or [],
+                "differenceEvents": enriched.get("differenceEvents") or [],
+                "diffCards": enriched.get("diffCards") or [],
+                "evidenceRelations": enriched.get("evidenceRelations") or [],
+                "evidenceRelationsCount": enriched.get("evidenceRelationsCount") or 0,
+                "evidenceRelationsRef": enriched.get("evidenceRelationsRef"),
+                "rawEvidences": enriched.get("rawEvidences") or [],
+                "rawEvidencesCount": enriched.get("rawEvidencesCount") or 0,
+                "rawEvidencesRef": enriched.get("rawEvidencesRef"),
+                "layoutHealth": enriched.get("layoutHealth"),
+                "unresolvedConflicts": enriched.get("unresolvedConflicts") or [],
+                "coreChecks": enriched.get("coreChecks") or [],
+                "llmAssist": enriched.get("llmAssist"),
+                "aiObservability": enriched.get("aiObservability"),
+                "stageTimingsMs": enriched.get("stageTimingsMs"),
+                "visualPages": enriched.get("visualPages") or [],
                 "summary": summary,
                 "coverage": summary.get("coverage") or {},
-                "reviews": task.get("reviews") or {},
-                "limitations": task.get("limitations") or [],
+                "coverageCompleteness": summary.get("coverageCompleteness"),
+                "reviews": enriched.get("reviews") or {},
+                "limitations": enriched.get("limitations") or [],
             }
         }
     }

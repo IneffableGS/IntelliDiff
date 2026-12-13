@@ -123,6 +123,13 @@ def post_verification_record(
         normalized["compare_diffs_snapshot"] = _strip_client_exemptions(
             list(task_row.result_json.get("diffs") or [])
         )
+        from app.services.evidence_store import extract_v31_contract_payload
+
+        normalized["v31_contract_json"] = extract_v31_contract_payload(
+            task_row.result_json,
+            owner_id=str(task_row.id),
+            storage_base_dir=Path(request.app.state.settings.pdf_compare_dir),
+        )
         if task_row.result_json.get("documentType") in {"policy_contract", "product_manual", "generic_doc"}:
             normalized["document_type"] = str(task_row.result_json["documentType"])
         doc_ident = task_row.result_json.get("documentIdentity")

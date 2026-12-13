@@ -52,3 +52,4 @@ class VerificationRecordRow(Base):
     vision_models_used: Mapped[list] = mapped_column(JSON, nullable=False)
     checks_snapshot: Mapped[list] = mapped_column(JSON, nullable=False)
     top_diffs_summary: Mapped[list] = mapped_column(JSON, nullable=False)
+    v31_contract_json: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
