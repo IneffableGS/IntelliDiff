@@ -353,3 +353,83 @@ def test_alembic_s1_migration_offline_sql_export():
     assert proc.returncode == 0, f"alembic --sql failed: {proc.stderr}"
     assert "CREATE TABLE service_accounts" in proc.stdout
     assert "token_hash" in proc.stdout
+
+
+def test_legacy_bootstrap_admin_promoted_from_reviewer_to_admin_and_can_trigger_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Pre-S1 databases created bootstrap admin (e.g. linbowen) with role='reviewer'; startup must promote it to admin."""
+    from sqlalchemy import select
+    from app.models.identity import UserRow
+    from app.services.auth import ensure_bootstrap_admin, ensure_user, verify_password
+
+    monkeypatch.setenv("AUTH_ENFORCE_RBAC", "1")
+    reset_login_rate_limiter()
+    db_path = tmp_path / "legacy_bootstrap.db"
+    db_url = f"sqlite+pysqlite:///{db_path.as_posix()}"
+
+    # 1. Simulate legacy pre-S1 database where linbowen already exists with role='reviewer'
+    seed_app = create_app(
+        Settings(
+            database_url=db_url,
+            bootstrap_admin_username="linbowen",
+            bootstrap_admin_password="",
+            batch_schedule_enabled=False,
+        )
+    )
+    with TestClient(seed_app):
+        with seed_app.state.session_factory() as sess:
+            ensure_user(sess, "linbowen", "LegacyPass!2026", role="reviewer")
+            sess.commit()
+
+    # 2. Restart with bootstrap_admin_username='linbowen' and password set -> must promote to admin without altering password
+    upgraded_app = create_app(
+        Settings(
+            database_url=db_url,
+            bootstrap_admin_username="linbowen",
+            bootstrap_admin_password="DifferentBootstrapPass!2026",
+            batch_schedule_enabled=False,
+        )
+    )
+    with TestClient(upgraded_app) as client:
+        with upgraded_app.state.session_factory() as sess:
+            row = sess.scalar(select(UserRow).where(UserRow.username == "linbowen"))
+            assert row is not None
+            assert row.role == "admin"
+            assert verify_password("LegacyPass!2026", row.password_hash)
+
+        login_resp = client.post("/api/v1/auth/login", json={"username": "linbowen", "password": "LegacyPass!2026"})
+        assert login_resp.status_code == 200
+        assert login_resp.json()["data"]["role"] == "admin"
+
+        csrf = client.cookies.get(CSRF_COOKIE_NAME) or ""
+        batch_resp = client.post(
+            "/api/v1/batch/jobs",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={"async": True},
+        )
+        # Must NOT be blocked by RBAC 403 ("当前身份权限不足，禁止访问该接口")
+        assert batch_resp.status_code != 403
+
+    # 3. Also verify fallback promotion when BOOTSTRAP_ADMIN_PASSWORD is empty and no admin exists yet,
+    #    while NOT re-promoting if another admin already exists.
+    with upgraded_app.state.session_factory() as sess:
+        row = sess.scalar(select(UserRow).where(UserRow.username == "linbowen"))
+        assert row is not None
+        row.role = "reviewer"
+        sess.commit()
+
+        ensure_bootstrap_admin(sess, username="linbowen", password="")
+        sess.commit()
+        row = sess.scalar(select(UserRow).where(UserRow.username == "linbowen"))
+        assert row is not None and row.role == "admin"
+
+        # If another admin exists and bootstrap password is empty, intentional demotion is respected
+        ensure_user(sess, "other_admin", "OtherAdmin!2026", role="admin")
+        row.role = "reviewer"
+        sess.commit()
+
+        ensure_bootstrap_admin(sess, username="linbowen", password="")
+        sess.commit()
+        row = sess.scalar(select(UserRow).where(UserRow.username == "linbowen"))
+        assert row is not None and row.role == "reviewer"

@@ -103,7 +103,19 @@ def ensure_user(session: Session, username: str, password: str, *, role: str = "
 
 def ensure_bootstrap_admin(session: Session, *, username: str, password: str) -> None:
     username = username.strip()
-    if not username or not password:
+    if not username:
+        return
+    existing = session.scalar(select(UserRow).where(UserRow.username == username))
+    if existing is not None:
+        if (existing.role or "").strip().lower() != "admin":
+            has_other_admin = (
+                session.scalar(select(UserRow.id).where(UserRow.role == "admin").limit(1)) is not None
+            )
+            if password or not has_other_admin:
+                existing.role = "admin"
+                session.flush()
+        return
+    if not password:
         return
     ensure_user(session, username, password, role="admin")
 
