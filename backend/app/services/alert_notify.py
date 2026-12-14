@@ -72,6 +72,7 @@ def send_smtp_mail(
     subject: str,
     body: str,
     attachments: list[dict[str, Any]] | None = None,
+    message_id: str | None = None,
 ) -> None:
     if not host.strip():
         raise ApiError(400, "validation_error", "请填写 SMTP 主机")
@@ -83,6 +84,8 @@ def send_smtp_mail(
     message["Subject"] = subject
     message["From"] = resolved_from
     message["To"] = ", ".join(recipients)
+    if message_id:
+        message["Message-ID"] = message_id
     message.set_content(body)
 
     for att in attachments or []:
@@ -356,6 +359,39 @@ def _dispatch_alert(
         event=event,
         job_id=job_id,
     )
+    # Track L1 (ADR-06): Transactional Outbox idempotency & stable Message-ID wiring
+    outbox_row = None
+    stable_message_id: str | None = None
+    try:
+        from app.services.notification_outbox import (
+            claim_outbox_batch,
+            deliver_outbox_item,
+            enqueue_notification,
+        )
+
+        idem_key = f"alert:{event}:{job_id or 'global'}:{level}:{category}"[:160]
+        outbox_row, created_new = enqueue_notification(
+            session,
+            idempotency_key=idem_key,
+            event_type=event[:64],
+            target_type="batch_job" if job_id else "system_alert",
+            target_id=job_id or event,
+            payload={
+                "level": level,
+                "category": category,
+                "subject": subject[:300],
+                "recipients": list(cfg.get("recipients") or []),
+            },
+            created_by="system-alert",
+        )
+        stable_message_id = outbox_row.message_id
+        # Prevent duplicate external SMTP send when the exact logical alert event is already SENT
+        if not created_new and outbox_row.status == "SENT":
+            logger.info("alert deduplicated via notification_outbox idempotency_key=%s", idem_key)
+            return True
+    except Exception:  # noqa: BLE001
+        logger.debug("outbox pre-enqueue skipped", exc_info=True)
+
     try:
         mail_kwargs: dict[str, Any] = {
             "host": cfg["smtpHost"],
@@ -368,9 +404,26 @@ def _dispatch_alert(
             "subject": subject,
             "body": body,
         }
+        if stable_message_id:
+            mail_kwargs["message_id"] = stable_message_id
         if attachments:
             mail_kwargs["attachments"] = attachments
-        send_smtp_mail(**mail_kwargs)
+
+        if outbox_row is not None and outbox_row.status in {"PENDING", "RETRY_WAIT"}:
+            outbox_row.status = "SENDING"
+            outbox_row.lease_owner = "sync-dispatch"
+            outbox_row.attempt_count = int(outbox_row.attempt_count or 0) + 1
+            session.flush()
+            res = deliver_outbox_item(
+                session,
+                outbox_row.id,
+                worker_id="sync-dispatch",
+                sender_fn=lambda _r: send_smtp_mail(**mail_kwargs),
+            )
+            if not res.get("delivered"):
+                raise RuntimeError(str(res.get("error") or "SMTP outbox delivery failed"))
+        else:
+            send_smtp_mail(**mail_kwargs)
         record_alert_result(
             session,
             row,

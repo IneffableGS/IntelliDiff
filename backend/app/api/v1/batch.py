@@ -408,6 +408,40 @@ def batch_run(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict:
     payload = body or {}
+    from app.services.queue_backpressure import BoundedTaskQueueGuard
+
+    batch_guard = getattr(request.app.state, "batch_queue_guard", None)
+    if batch_guard is None:
+        batch_guard = BoundedTaskQueueGuard(max_in_flight=4)
+        request.app.state.batch_queue_guard = batch_guard
+    if not batch_guard.try_acquire():
+        raise ApiError(429, "queue_backpressure", "批量任务并发队列已达上限，请稍后重试")
+    try:
+        return _batch_run_admitted(
+            request=request,
+            payload=payload,
+            session=session,
+            settings=settings,
+            storage=storage,
+            oracle_provider=oracle_provider,
+            pub_email_provider=pub_email_provider,
+            idempotency_key=idempotency_key,
+        )
+    finally:
+        batch_guard.release()
+
+
+def _batch_run_admitted(
+    *,
+    request: Request,
+    payload: dict,
+    session: Session,
+    settings: Settings,
+    storage: S3Storage,
+    oracle_provider: OraclePolicyProvider,
+    pub_email_provider: PubEmailSendProvider,
+    idempotency_key: str | None,
+) -> dict:
     prefix = payload.get("prefix") if isinstance(payload, dict) else None
     if prefix is not None and not isinstance(prefix, str):
         raise ApiError(400, "validation_error", "prefix 必须为字符串")
@@ -957,8 +991,9 @@ def batch_cancel(job_id: str, request: Request, session: Session = Depends(get_s
     if public_status(job.status) not in {"PENDING", "RUNNING", "CANCELLING"}:
         raise ApiError(409, "invalid_state", "任务已结束，不能取消")
     transition_job_status(job, "CANCELLING")
-    items = list(session.scalars(select(BatchJobItemRow).where(BatchJobItemRow.job_id == job_id)).all())
     now = datetime.now(timezone.utc)
+    job.cancel_requested_at = now
+    items = list(session.scalars(select(BatchJobItemRow).where(BatchJobItemRow.job_id == job_id)).all())
     for item in items:
         if item.status == "PENDING":
             transition_item_status(item, "SKIPPED")

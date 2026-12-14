@@ -150,3 +150,103 @@ def test_t1_openapi_93_routes_and_live_r1_l1_e2e_wiring(tmp_path: Path, monkeypa
         r_ai = client.get("/api/v1/governance/ai-logs?taskId=T-LIVE-CANCEL")
         assert r_ai.status_code == 200
         assert r_ai.json()["data"]["total"] == 1
+
+
+def test_t1_live_business_paths_outbox_dedup_legal_hold_cleanup_and_batch_429(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify real business paths (not isolated module mocks):
+    1. alert_notify._dispatch_alert writes notification_outbox + stable Message-ID & deduplicates repeat sends.
+    2. POST /api/v1/system/file-cleanups honors Legal Hold & records file_cleanup_audits.
+    3. POST /api/v1/batch/jobs enforces 429 queue backpressure.
+    """
+    import os
+    from datetime import timedelta
+
+    from sqlalchemy import select
+    from app.models.reliability import FileCleanupAuditRow, NotificationOutboxRow
+    from app.services import alert_notify
+    from app.services.workbench_settings import ensure_settings
+
+    app = _make_live_app(tmp_path, monkeypatch)
+    compare_dir = tmp_path / "pdf-compare"
+    held_dir = compare_dir / "PC-11112222"
+    free_dir = compare_dir / "PC-33334444"
+    held_dir.mkdir(parents=True)
+    free_dir.mkdir(parents=True)
+    (held_dir / "old.pdf").write_bytes(b"%PDF-1.7\nheld")
+    (free_dir / "old.pdf").write_bytes(b"%PDF-1.7\nfree")
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=30)).timestamp()
+    for p in (held_dir / "old.pdf", held_dir, free_dir / "old.pdf", free_dir):
+        os.utime(p, (old_ts, old_ts))
+    app.state.settings.pdf_compare_dir = str(compare_dir)
+
+    sent_calls: list[dict] = []
+    monkeypatch.setattr(alert_notify, "send_smtp_mail", lambda **kw: sent_calls.append(kw))
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin_t1", "password": "StrongPassword!2026"},
+        ).status_code == 200
+        csrf = client.cookies.get(CSRF_COOKIE_NAME)
+
+        # 1. Real _dispatch_alert -> writes notification_outbox with stable Message-ID & deduplicates 2nd send
+        with app.state.session_factory() as s:
+            row = ensure_settings(s, app.state.settings)
+            cfg = {
+                "smtpHost": "smtp.intranet.local",
+                "smtpPort": 587,
+                "smtpUseTls": True,
+                "smtpUsername": "alerts@corp.local",
+                "smtpPassword": "pw",
+                "recipients": ["ops@corp.local"],
+            }
+            ok1 = alert_notify._dispatch_alert(
+                s, row, cfg, level="P1", category="批量失败", summary="s",
+                facts={"k": "v"}, actions=["a"], event="batch_failed", job_id="BJ-LIVE-1", commit=True,
+            )
+            ok2 = alert_notify._dispatch_alert(
+                s, row, cfg, level="P1", category="批量失败", summary="s",
+                facts={"k": "v"}, actions=["a"], event="batch_failed", job_id="BJ-LIVE-1", commit=True,
+            )
+            out_rows = list(s.scalars(select(NotificationOutboxRow)).all())
+        assert ok1 is True and ok2 is True
+        assert len(sent_calls) == 1, "Duplicate logical alert must be deduplicated via notification_outbox"
+        assert sent_calls[0].get("message_id", "").startswith("<civs-")
+        assert len(out_rows) == 1 and out_rows[0].status == "SENT"
+
+        # 2. Place Legal Hold on PC-11112222 -> POST /api/v1/system/file-cleanups must protect it & delete PC-33334444
+        r_hold = client.post(
+            "/api/v1/governance/legal-holds",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={"targetType": "pdf_compare_task", "targetId": "PC-11112222", "reason": "诉讼保全"},
+        )
+        assert r_hold.status_code == 201
+        r_clean = client.post(
+            "/api/v1/system/file-cleanups",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={"retentionDays": 7, "dryRun": False},
+        )
+        assert r_clean.status_code == 200
+        clean_res = r_clean.json()["data"]["result"]
+        assert clean_res["blockedByHold"] == 1
+        assert (held_dir / "old.pdf").is_file()
+        assert not (free_dir / "old.pdf").is_file()
+        with app.state.session_factory() as s:
+            audits = list(s.scalars(select(FileCleanupAuditRow)).all())
+        assert len(audits) >= 1 and audits[-1].blocked_by_hold_count == 1
+
+        # 3. POST /api/v1/batch/jobs enforces 429 queue backpressure
+        app.state.batch_queue_guard = BoundedTaskQueueGuard(max_in_flight=1)
+        assert app.state.batch_queue_guard.try_acquire() is True
+        try:
+            r_b429 = client.post(
+                "/api/v1/batch/jobs",
+                headers={CSRF_HEADER_NAME: csrf},
+                json={},
+            )
+            assert r_b429.status_code == 429
+            assert r_b429.json()["error"]["code"] == "queue_backpressure"
+        finally:
+            app.state.batch_queue_guard.release()

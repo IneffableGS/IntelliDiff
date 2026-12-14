@@ -217,21 +217,23 @@ def test_admin_access_token_optional_gate(tmp_path):
         assert client.get("/api/v1/verification-records").status_code == 200
         assert client.get("/api/v1/audit-logs").status_code == 200
 
-        # Writes require token
+        # ADR-01 / Track S1: static ADMIN_ACCESS_TOKEN universal bypass is abolished;
+        # writes without authenticated session (even with legacy X-Admin-Token) return 401 unauthenticated.
         blocked = client.post(
             "/api/v1/verification-records",
             headers=_op_header("无口令操作员"),
             json={"policyNo": "PN-1", "verdict": "PASS", "mode": "THREE_WAY_REAL", "reviewer": "a"},
         )
         assert blocked.status_code == 401
-        assert blocked.json()["error"]["code"] == "admin_token_required"
+        assert blocked.json()["error"]["code"] == "unauthenticated"
 
-        allowed = client.post(
+        still_blocked = client.post(
             "/api/v1/verification-records",
-            headers=_op_header("授权复核员", "secret-ops-2026"),
-            json={"policyNo": "PN-1", "verdict": "PASS", "mode": "THREE_WAY_REAL", "reviewer": "授权复核员"},
+            headers=_op_header("静态口令绕过尝试", "secret-ops-2026"),
+            json={"policyNo": "PN-1", "verdict": "PASS", "mode": "THREE_WAY_REAL", "reviewer": "静态口令绕过尝试"},
         )
-        assert allowed.status_code == 201
+        assert still_blocked.status_code == 401
+        assert still_blocked.json()["error"]["code"] == "unauthenticated"
 
 
 def test_ttl_cleanup_deletes_expired_files_and_preserves_db_records(tmp_path):

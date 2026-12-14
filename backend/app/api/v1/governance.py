@@ -130,13 +130,15 @@ def run_manual_file_cleanup(
         )
 
     dry_run = bool(payload.get("dryRun", False))
+    operator = get_operator(request)
     result = cleanup_expired_local_files(
         settings,
         retention_days=retention_days,
         dry_run=dry_run,
+        session=session,
+        operator=operator,
     )
     if not dry_run:
-        operator = get_operator(request)
         record_audit_log(
             session,
             operator=operator,

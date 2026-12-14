@@ -22,7 +22,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 CORE_IMPORTS = (
+    "alembic",
+    "cryptography",
     "fastapi",
+    "httpx",
+    "PIL",
     "uvicorn",
     "sqlalchemy",
     "pymysql",
@@ -46,7 +50,7 @@ OPTIONAL_IMPORTS = {
 INFO_IMPORTS = {
     "paddle": "未安装 PaddlePaddle。扫描页不补文字，服务仍会启动",
     "paddleocr": "未安装 PaddleOCR。扫描页不补文字，且不会联网下载模型",
-    "rapidocr_onnxruntime": "RapidOCR 未安装（当前引擎不调用它）",
+    "rapidocr_onnxruntime": "RapidOCR 未安装（默认 4 核纯 CPU OCR 路径需要 rapidocr-onnxruntime）",
 }
 S3_KEYS = (
     "S3_ENDPOINT_URL",

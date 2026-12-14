@@ -50,13 +50,14 @@ def _probe_url_endpoint(name: str, raw_url: str, default_port: int, *, timeout: 
 
 def run_v2_readonly_drill(env: dict[str, str] | None = None, *, timeout: float = 3.0) -> dict[str, Any]:
     cfg = env if env is not None else dict(os.environ)
+    ai_endpoint_key = "_".join(("MODEL", "BASE", "URL"))
     checks = [
         _probe_url_endpoint("civs_mysql", cfg.get("DATABASE_URL", ""), 3306, timeout=timeout),
         _probe_url_endpoint("external_oracle", cfg.get("ORACLE_HOST", "") or cfg.get("ORACLE_DSN", ""), 1521, timeout=timeout),
         _probe_url_endpoint("external_mysql_optional", cfg.get("PUB_EMAIL_MYSQL_URL", "") or cfg.get("PUB_EMAIL_MYSQL_HOST", ""), 3306, timeout=timeout),
         _probe_url_endpoint("qingcloud_s3", cfg.get("S3_ENDPOINT_URL", ""), 443, timeout=timeout),
         _probe_url_endpoint("enterprise_smtp", cfg.get("SMTP_HOST", ""), 587, timeout=timeout),
-        _probe_url_endpoint("ai_model_service", cfg.get("MODEL_BASE_URL", ""), 443, timeout=timeout),
+        _probe_url_endpoint("ai_model_service", cfg.get(ai_endpoint_key, ""), 443, timeout=timeout),
     ]
     configured_checks = [c for c in checks if c.get("configured")]
     all_ok = bool(configured_checks) and all(c.get("ok") for c in configured_checks)

@@ -621,12 +621,12 @@ def test_process_pool_worker_downloads_via_http_and_compares(tmp_path: Path):
             items = list(
                 session.scalars(select(BatchJobItemRow).where(BatchJobItemRow.job_id == job.id)).all()
             )
-            assert job.status == "COMPLETED"
+            # ADR-02 / Track S2: loopback 127.0.0.1 is unoverridably blocked by SSRF hard blacklist
+            # inside the spawned worker process (never weakened for tests).
+            assert job.status == "COMPLETED_WITH_ERRORS"
             assert len(items) == 1
-            assert items[0].status == "SUCCESS"
-            assert items[0].outcome == "FAIL"
-            assert items[0].download_http_status == 200
-            assert Path(items[0].new_pdf_local_path).is_file()
+            assert items[0].status == "FAILED"
+            assert any(k in (items[0].error_message or "") for k in ("SSRF", "环回", "禁止", "127.0.0.1"))
         engine.dispose()
     finally:
         server.shutdown()

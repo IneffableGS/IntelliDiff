@@ -99,7 +99,8 @@ def test_ignore_rules_crud_field_region_and_final_verify(tmp_path):
             assert response.status_code == 201, response.text
             return response.json()["data"]["task"]["id"]
 
-        # Matching templatePrefix "8600..." exempts the printed number from a persisted comparison.
+        # ADR-03 / Track D1 hard guard: PRINT001 -> PRINT002 contains numeric token change,
+        # so ignore rules MUST NOT exempt or downgrade it to PASS (Fail-Closed).
         fv_match = client.post(
             "/api/v1/pdf/final-verify",
             json={
@@ -108,8 +109,8 @@ def test_ignore_rules_crud_field_region_and_final_verify(tmp_path):
             },
         )
         assert fv_match.status_code == 200
-        assert fv_match.json()["data"]["finalVerify"]["verdict"] == "PASS"
-        assert fv_match.json()["data"]["finalVerify"]["exemptedCount"] == 1
+        assert fv_match.json()["data"]["finalVerify"]["verdict"] == "FAIL"
+        assert fv_match.json()["data"]["finalVerify"]["exemptedCount"] == 0
 
         # Non-matching prefix "9900..." does NOT exempt -> FAIL
         fv_other = client.post(

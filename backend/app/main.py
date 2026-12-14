@@ -170,9 +170,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if engine.dialect.name == "mysql":
                     # Another API instance may own jobs whose heartbeats are still current.
                     recover_stale_running_jobs(session, resolved.batch_item_stale_minutes)
+                    from app.models.pdf_compare import PdfCompareTaskRow
+                    from app.services.task_lease import recover_only_expired_tasks
+
+                    recover_only_expired_tasks(session, PdfCompareTaskRow)
                 else:
                     recover_interrupted_jobs(session, settings=resolved)
-                recover_interrupted_compare_tasks(session)
+                    recover_interrupted_compare_tasks(session)
+                from app.services.notification_outbox import recover_interrupted_outbox_deliveries
+
+                recover_interrupted_outbox_deliveries(session)
+                session.commit()
             except Exception:
                 session.rollback()
                 logger.warning("batch recovery skipped", exc_info=True)
@@ -204,6 +212,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             storage = getattr(_app.state, "s3_storage", None) or build_s3_storage(resolved)
             factory = _app.state.session_factory
             with factory() as session:
+                from app.services.task_lease import acquire_scheduler_lock
+
+                locked, _tok = acquire_scheduler_lock(
+                    session,
+                    "scheduled_batch_run",
+                    owner_instance_id=f"api-{os.getpid()}",
+                    ttl_seconds=55,
+                )
+                if not locked:
+                    logger.info("scheduled batch skipped: another replica holds scheduler lock")
+                    return
+                session.commit()
                 try:
                     job = run_batch(
                         session, storage, resolved, trigger="SCHEDULE",
@@ -269,11 +289,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
             with factory() as session:
+                from app.services.task_lease import acquire_scheduler_lock
+
+                locked, _tok = acquire_scheduler_lock(
+                    session,
+                    "scheduled_file_cleanup",
+                    owner_instance_id=f"api-{os.getpid()}",
+                    ttl_seconds=300,
+                )
+                if not locked:
+                    return
+                session.commit()
                 stored = ensure_settings(session, resolved)
                 days = int(getattr(stored, "file_retention_days", 7) or 0)
                 if days <= 0:
                     return
-                result = cleanup_expired_local_files(resolved, retention_days=days)
+                result = cleanup_expired_local_files(
+                    resolved,
+                    retention_days=days,
+                    session=session,
+                    operator="scheduler",
+                )
                 _app.state.last_cleanup_result = result
                 if result["deletedFiles"] > 0 or result["deletedDirs"] > 0:
                     record_audit_log(

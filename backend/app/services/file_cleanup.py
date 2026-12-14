@@ -153,6 +153,8 @@ def cleanup_expired_local_files(
     retention_days: int,
     dry_run: bool = False,
     now: datetime | None = None,
+    session: Any | None = None,
+    operator: str = "system",
 ) -> dict[str, Any]:
     """Delete expired local PDF artifacts strictly on disk; database ledger rows remain intact."""
     days = int(retention_days)
@@ -176,6 +178,10 @@ def cleanup_expired_local_files(
     total_bytes = 0
     areas: list[dict[str, Any]] = []
 
+    blocked_by_hold = 0
+    blocked_by_ref = 0
+    blocked_by_active = 0
+
     # 1. 手工/双版本比对原件及热力图目录 (.data/pdf-compare/)
     compare_root = Path(settings.pdf_compare_dir)
     if compare_root.is_dir():
@@ -188,6 +194,32 @@ def cleanup_expired_local_files(
             try:
                 if child.is_dir():
                     if _dir_latest_mtime(child) < cutoff_ts:
+                        # Track L1 (ADR-06): Four-Gate admission before deleting compare task artifacts
+                        if session is not None:
+                            from sqlalchemy import select
+                            from app.models.pdf_compare import PdfCompareTaskRow
+                            from app.models.records import VerificationRecordRow
+                            from app.services.lifecycle_governance import is_under_legal_hold
+
+                            task_id = child.name
+                            if is_under_legal_hold(session, "pdf_compare_task", task_id):
+                                blocked_by_hold += 1
+                                continue
+                            active_row = session.get(PdfCompareTaskRow, task_id)
+                            if active_row is not None and active_row.status in {"QUEUED", "PENDING", "RUNNING"}:
+                                blocked_by_active += 1
+                                continue
+                            ref_rec = session.scalar(
+                                select(VerificationRecordRow.id)
+                                .where(
+                                    VerificationRecordRow.compare_task_id == task_id,
+                                    VerificationRecordRow.deleted_at.is_(None),
+                                )
+                                .limit(1)
+                            )
+                            if ref_rec is not None:
+                                blocked_by_ref += 1
+                                continue
                         f, d, b = _delete_tree_safely(compare_root, child, dry_run=dry_run)
                         c_files += f
                         c_dirs += d
@@ -286,6 +318,31 @@ def cleanup_expired_local_files(
             }
         )
 
+    if session is not None:
+        try:
+            import secrets
+            from app.models.reliability import FileCleanupAuditRow
+
+            session.add(
+                FileCleanupAuditRow(
+                    id=f"CLN-{secrets.token_hex(6).upper()}",
+                    dry_run=bool(dry_run),
+                    operator=str(operator or "system")[:200],
+                    category="local_files",
+                    retention_days=days,
+                    candidate_count=total_files + blocked_by_hold + blocked_by_ref + blocked_by_active,
+                    deleted_count=0 if dry_run else total_files,
+                    blocked_by_hold_count=blocked_by_hold,
+                    blocked_by_ref_count=blocked_by_ref,
+                    blocked_by_active_count=blocked_by_active,
+                    detail_json={"areas": areas, "freedBytes": total_bytes},
+                    created_at=current,
+                )
+            )
+            session.flush()
+        except Exception:  # noqa: BLE001
+            logger.debug("file_cleanup_audits write skipped", exc_info=True)
+
     return {
         "retentionDays": days,
         "skipped": False,
@@ -293,6 +350,9 @@ def cleanup_expired_local_files(
         "deletedFiles": total_files,
         "deletedDirs": total_dirs,
         "freedBytes": total_bytes,
+        "blockedByHold": blocked_by_hold,
+        "blockedByRef": blocked_by_ref,
+        "blockedByActive": blocked_by_active,
         "cutoffAt": cutoff_dt.isoformat().replace("+00:00", "Z"),
         "areas": areas,
     }

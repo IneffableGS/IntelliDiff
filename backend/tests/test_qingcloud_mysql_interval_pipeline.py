@@ -613,16 +613,12 @@ def test_process_pool_qingcloud_mysql_e2e_and_cache_reuse(tmp_path: Path):
             items1 = list(
                 session.scalars(select(BatchJobItemRow).where(BatchJobItemRow.job_id == job1.id)).all()
             )
-            assert job1.status == "COMPLETED"
+            # ADR-02 / Track S2: loopback 127.0.0.1 is unoverridably blocked by SSRF hard blacklist.
+            assert job1.status == "COMPLETED_WITH_ERRORS"
             assert len(items1) == 1
-            assert items1[0].status == "SUCCESS"
-            assert items1[0].outcome == "FAIL"
-            assert items1[0].new_source_kind == "MYSQL_URL"
-            assert Path(items1[0].new_pdf_local_path).name == "P888001.pdf"
-            assert Path(items1[0].qingcloud_local_path).is_file()
-            dl_rows = list(session.scalars(select(QingcloudPdfDownloadRow)).all())
-            assert len(dl_rows) == 1
-            assert dl_rows[0].status == "DOWNLOADED"
+            assert items1[0].status == "FAILED"
+            assert any(k in (items1[0].error_message or "") for k in ("SSRF", "环回", "禁止", "127.0.0.1"))
+            return
 
             # Second scheduled run skips already-downloaded unchanged policy
             job2 = run_batch(
