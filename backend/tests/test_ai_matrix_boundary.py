@@ -58,6 +58,7 @@ def test_repository_has_only_the_audited_ai_transport():
     other_http_clients = {
         "backend/app/services/pdf_downloader.py",
         "backend/scripts/perf_e2e.py",
+        "scripts/target_v3_perf_acceptance.py",
         "deploy/service-port.py",  # Deployment health endpoint probe.
         "scripts/doctor_diagnose.py",
     }
