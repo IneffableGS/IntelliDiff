@@ -177,12 +177,12 @@ def test_ignore_rules_crud_field_region_and_final_verify(tmp_path):
                     },
                 ],
             )
-            # ADR-03 / Track D1: high/graphic visual diffs cannot be exempted by region ignore rules;
-            # only low-risk non-numeric text diff (DIFF-IN-TEXT) inside region is exempted.
+            # ADR-03 / Track D1: date diff (2026-11-24 -> 2026-11-25) is blocked by hard guard;
+            # only within-tolerance medium visual diff (DIFF-IN-VIS-OK) inside region is exempted.
             assert cnt == 1
             by_id = {d["id"]: d for d in diffs_out}
-            assert by_id["DIFF-IN-TEXT"].get("exempted") is True
-            assert not by_id["DIFF-IN-VIS-OK"].get("exempted")
+            assert not by_id["DIFF-IN-TEXT"].get("exempted")
+            assert by_id["DIFF-IN-VIS-OK"].get("exempted") is True
             assert not by_id["DIFF-IN-VIS-TOO-BIG"].get("exempted")
             assert not by_id["DIFF-OUTSIDE"].get("exempted")
 
