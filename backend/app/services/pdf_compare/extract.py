@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import statistics
 from typing import Any
@@ -39,6 +40,7 @@ from app.services.pdf_compare.tables import (
     supplement_pdfplumber,
 )
 
+_WS_RE = re.compile(r"\s+")
 _READABLE_CHAR = re.compile(
     r"[\u4e00-\u9fff0-9A-Za-z，。、；：！？（）()【】《》“”‘’·—\-%/@#.,:;+¥￥]"
 )
@@ -48,7 +50,7 @@ _MEANINGFUL_CHAR = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
 def _is_garbled_native_text(raw_text: str, compact_len: int, readable_ratio: float) -> bool:
     """识别 ToUnicode/CMap 损坏导致的符号乱码或全占位点号（'····'）文本。"""
     cleaned = strip_invisible_nonchars(raw_text or "")
-    compact = re.sub(r"\s+", "", cleaned)
+    compact = _WS_RE.sub("", cleaned)
     eff_len = len(compact)
     if eff_len == 0:
         return False
@@ -80,7 +82,7 @@ _BIZ_KEYWORD_ANCHOR_RE = re.compile(
 
 
 def readable_character_ratio(value: str) -> float:
-    compact = re.sub(r"\s+", "", strip_invisible_nonchars(value or ""))
+    compact = _WS_RE.sub("", strip_invisible_nonchars(value or ""))
     if not compact:
         return 1.0
     good = len(_READABLE_CHAR.findall(compact))
@@ -702,6 +704,76 @@ def _block_visual_lines(
     return out
 
 
+def _estimate_gap_from_prepared(
+    prepared_blocks: list[tuple[list[float], bool, list[tuple[str, list[float], list[dict[str, Any]]]]]],
+) -> float | None:
+    """Estimate page-level body line vertical spacing from already-parsed block lines (zero re-parse)."""
+    lines_meta: list[tuple[list[float], float]] = []
+    sizes: list[float] = []
+    for _bbox, _has_raw_bbox, kept_lines in prepared_blocks:
+        for _ltxt, lbox, lspans in kept_lines:
+            non_ws = [s for s in lspans if s["text"].strip()]
+            if not non_ws:
+                continue
+            sz = max((float(s["size"]) for s in non_ws if s["size"]), default=10.5)
+            lines_meta.append((lbox, sz))
+            sizes.append(sz)
+    if len(lines_meta) < 2:
+        return None
+    gaps: list[float] = []
+    for idx in range(1, len(lines_meta)):
+        pbox, psz = lines_meta[idx - 1]
+        nbox, nsz = lines_meta[idx]
+        if abs(psz - nsz) > 1.5:
+            continue
+        if (pbox[2] - pbox[0]) < 140.0:
+            continue
+        x_overlap = min(pbox[2], nbox[2]) - max(pbox[0], nbox[0])
+        if x_overlap <= 40.0:
+            continue
+        vg = float(nbox[1]) - float(pbox[3])
+        if 1.0 <= vg <= 2.4 * psz:
+            gaps.append(vg)
+    if not gaps:
+        return None
+    return _compute_adaptive_max_gap(gaps, sizes)
+
+
+def _prepare_raw_block_lines(
+    raw_lines: list[dict[str, Any]],
+    rot_mat: Any,
+    fonts: set[str],
+    block_bbox: list[float],
+) -> list[tuple[str, list[float], list[dict[str, Any]]]]:
+    kept_lines: list[tuple[str, list[float], list[dict[str, Any]]]] = []
+    for line in raw_lines:
+        last_kept: dict[str, Any] | None = None
+        line_spans: list[dict[str, Any]] = []
+        for span in line.get("spans") or []:
+            payload = _span_payload(span, rot_mat=rot_mat)
+            if not payload["text"]:
+                continue
+            # 消除老打印引擎双描边伪粗体产生的重叠重复文字
+            if (
+                last_kept is not None
+                and payload["text"].strip()
+                and payload["text"].strip() == last_kept["text"].strip()
+                and abs(payload["bbox"][0] - last_kept["bbox"][0]) <= 2.0
+                and abs(payload["bbox"][1] - last_kept["bbox"][1]) <= 2.0
+            ):
+                continue
+            line_spans.append(payload)
+            last_kept = payload
+            if payload["font"]:
+                fonts.add(payload["font"])
+        if not line_spans:
+            continue
+        line_txt = "".join(s["text"] for s in line_spans)
+        lbox = _union_bbox([tuple(s["bbox"]) for s in line_spans]) or block_bbox
+        kept_lines.append((line_txt, lbox, line_spans))
+    return kept_lines
+
+
 def _estimate_page_line_gap(raw_blocks: list[dict[str, Any]], rot_mat: Any) -> float | None:
     """Estimate page-level double/1.5x/single body line vertical spacing before intra-block line joining."""
     lines_meta: list[tuple[list[float], float]] = []
@@ -748,33 +820,13 @@ def _join_block_lines(
     block_bbox: list[float],
     *,
     adaptive_max_gap: float | None = None,
+    prepared_lines: list[tuple[str, list[float], list[dict[str, Any]]]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    kept_lines: list[tuple[str, list[float], list[dict[str, Any]]]] = []
-    for line in raw_lines:
-        last_kept: dict[str, Any] | None = None
-        line_spans: list[dict[str, Any]] = []
-        for span in line.get("spans") or []:
-            payload = _span_payload(span, rot_mat=rot_mat)
-            if not payload["text"]:
-                continue
-            # 消除老打印引擎双描边伪粗体产生的重叠重复文字
-            if (
-                last_kept is not None
-                and payload["text"].strip()
-                and payload["text"].strip() == last_kept["text"].strip()
-                and abs(payload["bbox"][0] - last_kept["bbox"][0]) <= 2.0
-                and abs(payload["bbox"][1] - last_kept["bbox"][1]) <= 2.0
-            ):
-                continue
-            line_spans.append(payload)
-            last_kept = payload
-            if payload["font"]:
-                fonts.add(payload["font"])
-        if not line_spans:
-            continue
-        line_txt = "".join(s["text"] for s in line_spans)
-        lbox = _union_bbox([tuple(s["bbox"]) for s in line_spans]) or block_bbox
-        kept_lines.append((line_txt, lbox, line_spans))
+    kept_lines = (
+        list(prepared_lines)
+        if prepared_lines is not None
+        else _prepare_raw_block_lines(raw_lines, rot_mat, fonts, block_bbox)
+    )
 
     if not kept_lines:
         return "", []
@@ -1083,30 +1135,34 @@ def extract_page(
     page_height = round(float(rect.height), 2)
 
     raw_blocks = list(text_dict.get("blocks") or [])
-    page_adaptive_gap = _estimate_page_line_gap(raw_blocks, rot_mat)
-
     blocks: list[dict[str, Any]] = []
     fonts: set[str] = set()
+    prepared_blocks: list[tuple[list[float], bool, list[tuple[str, list[float], list[dict[str, Any]]]]]] = []
     for raw in raw_blocks:
         if int(raw.get("type") or 0) != 0:
             continue
         raw_bbox = raw.get("bbox")
-        if raw_bbox:
-            block_bbox = transform_bbox(raw_bbox, rot_mat)
-        else:
-            block_bbox = [0.0, 0.0, 0.0, 0.0]
+        block_bbox = transform_bbox(raw_bbox, rot_mat) if raw_bbox else [0.0, 0.0, 0.0, 0.0]
+        kept = _prepare_raw_block_lines(raw.get("lines") or [], rot_mat, fonts, block_bbox)
+        if kept:
+            prepared_blocks.append((block_bbox, bool(raw_bbox), kept))
+
+    page_adaptive_gap = _estimate_gap_from_prepared(prepared_blocks)
+
+    for block_bbox, has_raw_bbox, kept in prepared_blocks:
         text, spans = _join_block_lines(
-            raw.get("lines") or [],
+            [],
             rot_mat,
             fonts,
             block_bbox,
             adaptive_max_gap=page_adaptive_gap,
+            prepared_lines=kept,
         )
         block_fonts = [s["font"] for s in spans if s.get("font")]
         block_norm, block_pua = normalize_text_with_pua(text, fonts=block_fonts)
         if not spans or not block_norm:
             continue
-        if not raw_bbox:
+        if not has_raw_bbox:
             block_bbox = spans[0]["bbox"]
         blk_entry: dict[str, Any] = {
             "text": text,
@@ -1122,7 +1178,7 @@ def extract_page(
     blocks = _collapse_pseudo_bold_spans(blocks)
     blocks, column_count = order_blocks_reading(blocks, page_width, page_height)
     raw_text = "\n".join(block["text"] for block in blocks)
-    compact_len = len(re.sub(r"\s+", "", raw_text))
+    compact_len = len(_WS_RE.sub("", raw_text))
     readable_ratio = readable_character_ratio(raw_text)
     garbled_native = _is_garbled_native_text(raw_text, compact_len, readable_ratio)
 
@@ -1211,6 +1267,74 @@ def extract_page(
             text_extractable=text_extractable,
         )
 
+    has_transparency = any(
+        (float(d.get("fillOpacity", 1.0)) < 0.999) or (float(d.get("strokeOpacity", 1.0)) < 0.999)
+        for d in drawings
+    ) or any(
+        bool(im.get("maskOnly")) or int(im.get("smask") or 0) > 0
+        for im in images
+    )
+    has_clip_paths = any(bool(d.get("isClip")) for d in drawings) or any(
+        str(rd.get("type") or "") == "clip" or int(rd.get("level") or 0) > 0
+        for rd in raw_drawings
+    )
+    try:
+        xobject_count = len(page.get_xobjects() or [])
+    except Exception:
+        xobject_count = 0
+    try:
+        raw_content_bytes = page.read_contents() or b""
+        raw_content_hash = hashlib.sha256(raw_content_bytes).hexdigest() if raw_content_bytes else ""
+    except Exception:
+        raw_content_hash = ""
+
+    page_class = classify_extracted_page(
+        text_extractable=text_extractable,
+        garbled_native=garbled_native,
+        char_count=char_count,
+        image_count=image_count,
+        drawing_count=drawing_count,
+        needs_hybrid_ocr=needs_hybrid_ocr,
+    )
+    text_z_order_spans: list[dict[str, Any]] = []
+    try:
+        for tr in page.get_texttrace() or []:
+            seq = int(tr.get("seqno") or 0)
+            bb = tr.get("bbox")
+            chars = tr.get("chars") or []
+            if not bb or len(bb) < 4 or not chars:
+                continue
+            pieces: list[str] = []
+            cboxes: list[list[float]] = []
+            for ch in chars:
+                if not isinstance(ch, (list, tuple)) or len(ch) < 4:
+                    continue
+                uni = int(ch[0])
+                if uni <= 0:
+                    continue
+                try:
+                    c_str = chr(uni)
+                except ValueError:
+                    continue
+                cb = ch[3]
+                if not cb or len(cb) < 4:
+                    continue
+                pieces.append(c_str)
+                cboxes.append([round(float(cb[0]), 2), round(float(cb[1]), 2), round(float(cb[2]), 2), round(float(cb[3]), 2)])
+            txt = "".join(pieces)
+            if not txt.strip():
+                continue
+            text_z_order_spans.append(
+                {
+                    "seqno": seq,
+                    "bbox": [round(float(bb[0]), 2), round(float(bb[1]), 2), round(float(bb[2]), 2), round(float(bb[3]), 2)],
+                    "text": txt,
+                    "charBoxes": cboxes,
+                }
+            )
+    except Exception:
+        text_z_order_spans = []
+
     page_data = {
         "pageNumber": page_number,
         "width": page_width,
@@ -1220,6 +1344,7 @@ def extract_page(
         "imageCount": image_count,
         "drawingCount": drawing_count,
         "drawings": drawings,
+        "textZOrderSpans": text_z_order_spans,
         "images": images,
         "fonts": sorted(fonts),
         "columnCount": column_count,
@@ -1231,6 +1356,11 @@ def extract_page(
         "smallUncoveredImageBoxes": small_uncovered_boxes,
         "repeatedBgXrefs": sorted(repeated_bg_xrefs) if repeated_bg_xrefs else [],
         "needsHybridOcr": needs_hybrid_ocr,
+        "hasTransparency": has_transparency,
+        "hasClipPaths": has_clip_paths,
+        "xobjectCount": xobject_count,
+        "rawContentHash": raw_content_hash,
+        "pageClass": page_class,
         "pageVisualHash": visual_hash,
         "error": error,
         "blocks": blocks,
@@ -1242,8 +1372,131 @@ def extract_page(
         "lineText": line_text,
         "normText": norm_text,
     }
+    page_data["contentFingerprintVersion"] = CONTENT_FINGERPRINT_VERSION
+    page_data["contentFingerprint"] = compute_page_content_fingerprint(page_data)
     refresh_page_features(page_data)
     return page_data
+
+
+CONTENT_FINGERPRINT_VERSION = "fp_v2"
+
+
+def classify_extracted_page(
+    *,
+    text_extractable: bool,
+    garbled_native: bool,
+    char_count: int,
+    image_count: int,
+    drawing_count: int,
+    needs_hybrid_ocr: bool,
+) -> str:
+    """Classify page into native_text / scanned_image / hybrid_mixed / blank_or_minimal."""
+    if garbled_native:
+        return "scanned_image"
+    if not text_extractable:
+        if image_count > 0 or drawing_count > 0:
+            return "scanned_image"
+        return "blank_or_minimal"
+    if needs_hybrid_ocr:
+        return "hybrid_mixed"
+    if char_count < 10 and image_count == 0 and drawing_count == 0:
+        return "blank_or_minimal"
+    return "native_text"
+
+
+def _q_half(value: Any) -> int:
+    """Quantize PDF point coordinate to 0.5pt grid for deterministic fp_v2 hashing."""
+    return int(round(float(value or 0.0) * 2.0))
+
+
+def compute_page_content_fingerprint(page: dict[str, Any]) -> str:
+    """Compute a versioned (`fp_v2:`) SHA-256 fingerprint over raw text, spans, layout, tables, drawings, and images.
+
+    Unlike v1 (which hashed normalized text only), `fp_v2` hashes raw text, per-span raw text &
+    coordinates, drawing z-order (`seqno`), opacity, line width, dashes, clip flags, image pixel
+    dimensions/SMask/decode flags, table cell raw text & geometry, and XObject/transparency risk flags
+    so normalization or styling/overlay changes can never collide silently.
+    """
+    h = hashlib.sha256()
+    h.update(f"ver={CONTENT_FINGERPRINT_VERSION}|".encode("ascii"))
+    h.update(
+        f"geom:{round(float(page.get('width') or 0.0), 2)}x{round(float(page.get('height') or 0.0), 2)}"
+        f":rot={int(page.get('rotation') or 0)}:col={int(page.get('columnCount') or 1)}"
+        f":xo={int(page.get('xobjectCount') or 0)}"
+        f":tr={int(bool(page.get('hasTransparency')))}:cl={int(bool(page.get('hasClipPaths')))}|".encode("utf-8")
+    )
+    h.update(b"raw:")
+    h.update(str(page.get("rawText") or "").encode("utf-8"))
+    h.update(b"|line:")
+    h.update(str(page.get("lineText") or "").encode("utf-8"))
+    h.update(b"|norm:")
+    h.update(str(page.get("normText") or "").encode("utf-8"))
+    h.update(b"|blocks:")
+    for blk in page.get("blocks") or []:
+        bb = blk.get("bbox") or []
+        bb_s = (
+            f"{_q_half(bb[0])}:{_q_half(bb[1])}:{_q_half(bb[2])}:{_q_half(bb[3])}"
+            if len(bb) >= 4
+            else ""
+        )
+        h.update(f"b:{bb_s}:{blk.get('text') or ''}||{blk.get('norm') or ''};".encode("utf-8"))
+        for sp in blk.get("spans") or []:
+            sb = sp.get("bbox") or []
+            sb_s = (
+                f"{_q_half(sb[0])}:{_q_half(sb[1])}:{_q_half(sb[2])}:{_q_half(sb[3])}"
+                if len(sb) >= 4
+                else ""
+            )
+            h.update(
+                f"s:{sb_s}:{sp.get('text') or ''}:{sp.get('color')}:{round(float(sp.get('size') or 0.0), 2)}:"
+                f"{int(sp.get('flags') or 0)}:{sp.get('font') or ''};".encode("utf-8")
+            )
+    h.update(b"|tables:")
+    for tbl in page.get("tables") or []:
+        tb = tbl.get("bbox") or []
+        tb_s = (
+            f"{_q_half(tb[0])}:{_q_half(tb[1])}:{_q_half(tb[2])}:{_q_half(tb[3])}"
+            if len(tb) >= 4
+            else ""
+        )
+        hdr = "|".join(str(c or "") for c in (tbl.get("header") or []))
+        rows_s = "||".join("|".join(str(c or "") for c in r) for r in (tbl.get("rows") or []))
+        h.update(f"t:{tb_s}:{int(bool(tbl.get('boundaryUncertain')))}:{hdr}##{rows_s};".encode("utf-8"))
+    h.update(b"|images:")
+    for img in page.get("images") or []:
+        ib = img.get("bbox") or []
+        ib_s = (
+            f"{_q_half(ib[0])}:{_q_half(ib[1])}:{_q_half(ib[2])}:{_q_half(ib[3])}"
+            if len(ib) >= 4
+            else ""
+        )
+        h.update(
+            f"i:{img.get('sha256') or ''}:{img.get('dhash') or ''}:"
+            f"{int(img.get('width') or 0)}x{int(img.get('height') or 0)}:"
+            f"m={int(bool(img.get('maskOnly')))}:df={int(bool(img.get('decodeFailed')))}:"
+            f"sm={int(img.get('smask') or 0)}:{ib_s};".encode("utf-8")
+        )
+    h.update(b"|drawings:")
+    drawings = page.get("drawings") or []
+    h.update(f"n={len(drawings)};".encode("utf-8"))
+    for d in drawings:
+        db = d.get("bbox") or []
+        db_s = (
+            f"{_q_half(db[0])}:{_q_half(db[1])}:{_q_half(db[2])}:{_q_half(db[3])}"
+            if len(db) >= 4
+            else ""
+        )
+        h.update(
+            f"d:{int(d.get('seqno') or 0)}:{db_s}:{d.get('fill') or ''}:{d.get('stroke') or ''}:"
+            f"w={round(float(d.get('width') or 0.0), 3)}:t={d.get('type') or ''}:"
+            f"it={int(d.get('items') or 0)}:fo={round(float(d.get('fillOpacity', 1.0)), 3)}:"
+            f"so={round(float(d.get('strokeOpacity', 1.0)), 3)}:da={d.get('dashes') or ''}:"
+            f"cl={int(bool(d.get('isClip')))};".encode("utf-8")
+        )
+    h.update(f"|fonts:{','.join(page.get('fonts') or [])}".encode("utf-8"))
+    if page.get("puaNormalizations"):
+        h.update(f"|pua:{len(page.get('puaNormalizations') or [])}".encode("utf-8"))
+    return f"{CONTENT_FINGERPRINT_VERSION}:{h.hexdigest()}"
 
 
 def _fast_line_text(page: pymupdf.Page) -> str:
@@ -1300,13 +1553,14 @@ def extract_identical_fast(
             raw_text = line_text
             norm_text = normalize_text(raw_text)
             char_count = len(norm_text)
-            compact_len = len(re.sub(r"\s+", "", raw_text))
+            compact_len = len(_WS_RE.sub("", raw_text))
             readable_ratio = readable_character_ratio(raw_text)
             garbled_native = _is_garbled_native_text(raw_text, compact_len, readable_ratio)
             try:
                 image_count = len(page.get_images(full=True) or [])
             except Exception:
                 image_count = 0
+            text_ok = (not garbled_native) and char_count > 0
             page_entry = {
                 "pageNumber": page_no,
                 "width": round(float(rect.width), 2),
@@ -1319,13 +1573,21 @@ def extract_identical_fast(
                 "images": [],
                 "fonts": [],
                 "columnCount": 1,
-                "textExtractable": (not garbled_native) and char_count > 0,
+                "textExtractable": text_ok,
                 "garbledNativeText": garbled_native,
                 "readableRatio": round(readable_ratio, 4),
                 "uncoveredImageRatio": 0.0,
                 "uncoveredImageBoxes": [],
                 "repeatedBgXrefs": [],
                 "needsHybridOcr": False,
+                "pageClass": classify_extracted_page(
+                    text_extractable=text_ok,
+                    garbled_native=garbled_native,
+                    char_count=0 if garbled_native else char_count,
+                    image_count=image_count,
+                    drawing_count=0,
+                    needs_hybrid_ocr=False,
+                ),
                 "pageVisualHash": "",
                 "error": "",
                 "blocks": [],
@@ -1337,6 +1599,7 @@ def extract_identical_fast(
                 "ocrBlocks": [],
                 "qrCodes": [],
             }
+            page_entry["contentFingerprint"] = compute_page_content_fingerprint(page_entry)
             refresh_page_features(page_entry)
             pages.append(page_entry)
         meta = doc.metadata or {}
@@ -1392,24 +1655,39 @@ def _collect_repeated_bg_xrefs(doc: pymupdf.Document) -> set[int]:
     return repeated
 
 
-def extract_document(data: bytes, *, session: DocumentSession | None = None) -> dict[str, Any]:
+def extract_document(
+    data: bytes,
+    *,
+    session: DocumentSession | None = None,
+    page_progress_callback: Any = None,
+) -> dict[str, Any]:
     own_session = session is None
     active_session = session or DocumentSession(data)
     try:
         doc = active_session.doc
+        total_pages = int(doc.page_count or 0)
         repeated_bg_xrefs, page_rects_map, raw_size_cache = _scan_document_image_rects(doc)
-        pages = [
-            extract_page(
-                page,
-                index + 1,
-                doc,
-                session=active_session,
-                repeated_bg_xrefs=repeated_bg_xrefs,
-                precomputed_rects=page_rects_map.get(index),
-                raw_size_cache=raw_size_cache,
+        pages: list[dict[str, Any]] = []
+        report_step = max(5, min(12, total_pages // 10 if total_pages >= 20 else 5))
+        for index, page in enumerate(doc):
+            pages.append(
+                extract_page(
+                    page,
+                    index + 1,
+                    doc,
+                    session=active_session,
+                    repeated_bg_xrefs=repeated_bg_xrefs,
+                    precomputed_rects=page_rects_map.get(index),
+                    raw_size_cache=raw_size_cache,
+                )
             )
-            for index, page in enumerate(doc)
-        ]
+            if page_progress_callback is not None and (
+                (index + 1) % report_step == 0 or (index + 1) == total_pages
+            ):
+                try:
+                    page_progress_callback(index + 1, total_pages)
+                except Exception:
+                    pass
         updated_pages = supplement_pdfplumber(data, pages)
         for idx, p in enumerate(pages):
             prev_has_table = idx > 0 and bool(pages[idx - 1].get("tables") or pages[idx - 1].get("singleRowTableRegions"))

@@ -16,6 +16,7 @@ from app.services.doc_policies import (
 )
 from app.services.pdf_compare.char_bbox import attach_char_level_bboxes
 from app.services.pdf_compare.diff_cards import build_diff_cards_and_tiers
+from app.services.pdf_compare.difference_events import build_difference_events
 from app.services.pdf_compare.evidence import EvidenceLedger
 from app.services.pdf_compare.extract import (
     PdfReadError,
@@ -29,12 +30,34 @@ from app.services.pdf_compare.fusion import (
     collect_explained_boxes,
     dedupe_and_cluster_structural_diffs,
 )
-from app.services.pdf_compare.graphics import diff_graphics
+from app.services.pdf_compare.coverage_contract import (
+    ChannelReceipt,
+    InspectionLedger,
+    deduplicate_uninspected_regions,
+)
+from app.services.pdf_compare.graphics import diff_graphics, diff_graphics_with_audit
+from app.services.pdf_compare.semantic_roi_visual import run_semantic_roi_visual_audit
 from app.services.pdf_compare.layout_health import run_layout_health_audit
 from app.services.pdf_compare.llm_triage import DEFAULT_LLM_ASSIST_CONFIG, run_batch_llm_assist
 from app.services.pdf_compare.match import match_pages
+from app.services.pdf_compare.normalize import normalize_pua_text
 from app.services.pdf_compare.objects import inspect_pdf_objects
-from app.services.pdf_compare.ocr_qr import apply_ocr_and_qr, diff_qr_pages, evaluate_qr_coverage
+from app.services.execution_governance import collect_process_metrics, detect_host_resources
+from app.services.pdf_compare.ocr_qr import (
+    apply_ocr_and_qr,
+    diff_qr_pages,
+    diff_qr_pages_with_audit,
+    evaluate_qr_coverage,
+    get_ocr_runtime_info,
+)
+from app.services.pdf_compare.routing import (
+    CompareMode,
+    can_short_circuit_identical_page_pair,
+    classify_document_pages,
+    normalize_compare_mode,
+    select_core_fields_candidate_pages,
+    summarize_visual_routing,
+)
 from app.services.pdf_compare.semantic import (
     apply_calibrated_confidence,
     build_summary_reliability_scores,
@@ -80,6 +103,7 @@ def _load(
     *,
     fast_identical: bool = False,
     include_page_texts: bool = False,
+    page_progress_callback: Any = None,
 ) -> dict[str, Any]:
     try:
         if fast_identical:
@@ -91,7 +115,7 @@ def _load(
                     session=active,
                     include_page_texts=include_page_texts,
                 )
-        return extract_document(data, session=session)
+        return extract_document(data, session=session, page_progress_callback=page_progress_callback)
     except PdfReadError as exc:
         return failed_document(data, str(exc))
 
@@ -134,21 +158,26 @@ def _asset_coverage(
     label: str,
     notes: list[str],
 ) -> str:
-    confident_old = {
-        int(pair["oldPage"])
-        for pair in pairs
-        if pair["relation"] == "one_to_one" and pair.get("confident") and pair.get("oldPage")
-    }
-    confident_new = {
-        int(pair["newPage"])
-        for pair in pairs
-        if pair["relation"] == "one_to_one" and pair.get("confident") and pair.get("newPage")
-    }
-    tagged = [(page, confident_old) for page in old_pages] + [(page, confident_new) for page in new_pages]
-    present = [(page, confident) for page, confident in tagged if page.get(count_key)]
+    inspected_old: set[int] = set()
+    inspected_new: set[int] = set()
+    for pair in pairs:
+        rel = str(pair.get("relation") or "")
+        if rel == "one_to_one" and pair.get("confident"):
+            if pair.get("oldPage"):
+                inspected_old.add(int(pair["oldPage"]))
+            if pair.get("newPage"):
+                inspected_new.add(int(pair["newPage"]))
+        elif rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
+            old_pnos = [int(p) for p in (pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []))]
+            new_pnos = [int(p) for p in (pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []))]
+            if old_pnos and new_pnos:
+                inspected_old.update(old_pnos)
+                inspected_new.update(new_pnos)
+    tagged = [(page, inspected_old) for page in old_pages] + [(page, inspected_new) for page in new_pages]
+    present = [(page, inspected) for page, inspected in tagged if page.get(count_key)]
     if not present:
         return "not_present"
-    uncovered = [page for page, confident in present if int(page["pageNumber"]) not in confident]
+    uncovered = [page for page, inspected in present if int(page["pageNumber"]) not in inspected]
     if uncovered:
         notes.append(f"有{label}没有落在确信配对页面上")
         return "skipped_by_mode" if len(uncovered) == len(present) else "partially_verified"
@@ -168,6 +197,8 @@ def _coverage(
     identical_bytes: bool = False,
     verified_old_tables: set[tuple[int, int]] | None = None,
     verified_new_tables: set[tuple[int, int]] | None = None,
+    reflow_audits: list[dict[str, Any]] | None = None,
+    graphics_audit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     pages = list(old_doc.get("pages") or []) + list(new_doc.get("pages") or [])
     notes: list[str] = []
@@ -180,12 +211,38 @@ def _coverage(
         visual_state == "verified"
         and ocr_state in {"verified", "not_needed"}
     )
+    verified_reflow_old: set[int] = set()
+    verified_reflow_new: set[int] = set()
+    for w_audit in reflow_audits or []:
+        if w_audit.get("reflowVerified"):
+            verified_reflow_old.update(int(p) for p in (w_audit.get("oldPages") or []))
+            verified_reflow_new.update(int(p) for p in (w_audit.get("newPages") or []))
+
+    def _pair_text_unverified(pair: dict[str, Any]) -> bool:
+        rel = str(pair.get("relation") or "uncertain")
+        if rel == "one_to_one" and pair.get("confident") and not pair.get("needsReview"):
+            return False
+        if rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
+            o_pnos = [int(p) for p in (pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []))]
+            n_pnos = [int(p) for p in (pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []))]
+            if (
+                o_pnos
+                and n_pnos
+                and all(p in verified_reflow_old for p in o_pnos)
+                and all(p in verified_reflow_new for p in n_pnos)
+            ):
+                return False
+        return True
+
+    has_verified_reflow_split_merge = any(
+        str(pair.get("relation") or "") in {"split_candidate", "merge_candidate", "nm_reflow_group"} and not _pair_text_unverified(pair)
+        for pair in pairs
+    )
 
     if not old_doc.get("ok") or not new_doc.get("ok"):
         notes.append(old_doc.get("error") or new_doc.get("error") or "预检失败")
         text_state = "failed"
     elif identical_bytes and not any(page.get("error") for page in pages):
-        # 字节级 SHA-256 完全一致且解析无错：跳过冗余 OCR 不再导致文本覆盖降级
         text_state = "verified" if any(page.get("textExtractable") for page in pages) else "not_needed"
     elif unrecovered_garbled:
         notes.append("存在字体编码损坏(ToUnicode 异常)且未经 OCR 补全的页面")
@@ -193,10 +250,7 @@ def _coverage(
     elif any(page.get("error") for page in pages):
         notes.append("至少一页原生解析失败")
         text_state = "degraded"
-    elif any(
-        pair["relation"] != "one_to_one" or not pair.get("confident") or pair.get("needsReview")
-        for pair in pairs
-    ):
+    elif any(_pair_text_unverified(pair) for pair in pairs):
         notes.append("存在未确信配对的页面，这些页面没有做逐块文字判定")
         text_state = "partially_verified"
     elif pages and all(
@@ -206,6 +260,8 @@ def _coverage(
         for page in pages
     ):
         text_state = "verified" if any(page.get("textExtractable") for page in pages) else "not_needed"
+        if has_verified_reflow_split_merge:
+            notes.append("存在跨页重排（拆分/合并）页面，已完成跨页连续文本流核对（版式差异仍保留复核项）")
     elif not any(page.get("textExtractable") for page in pages):
         if pages and all(
             _blank(page) or page.get("imageCount") or page.get("drawingCount") for page in pages
@@ -234,16 +290,41 @@ def _coverage(
             verified_new_tables=verified_new_tables,
         )
     )
+    ga = graphics_audit or {}
     vector_state = (
         ("verified" if any(p.get("drawingCount") for p in pages) else "not_present")
         if identical_bytes and old_doc.get("ok")
         else _asset_coverage(old_doc.get("pages") or [], new_doc.get("pages") or [], pairs, "drawings", "drawingCount", "矢量", notes)
     )
+    if not identical_bytes and vector_state == "verified" and ga.get("missingVectorCapabilities"):
+        vector_state = "partially_verified"
+        notes.append(f"跨页重排页矢量核验未覆盖全部子能力：{','.join(ga['missingVectorCapabilities'])}")
+
     image_state = (
         ("verified" if any(p.get("imageCount") for p in pages) else "not_present")
         if identical_bytes and old_doc.get("ok")
         else _asset_coverage(old_doc.get("pages") or [], new_doc.get("pages") or [], pairs, "images", "imageCount", "图片", notes)
     )
+    if not identical_bytes and image_state == "verified" and ga.get("missingImageCapabilities"):
+        image_state = "partially_verified"
+
+    if identical_bytes and old_doc.get("ok"):
+        stamp_state = "verified" if ga.get("stampsPresent") else "not_present"
+    elif not ga.get("stampsPresent"):
+        stamp_state = "not_present"
+    else:
+        st_old_need = set(ga.get("stampPresentOldPages") or [])
+        st_new_need = set(ga.get("stampPresentNewPages") or [])
+        st_old_done = set(ga.get("stampInspectedOldPages") or [])
+        st_new_done = set(ga.get("stampInspectedNewPages") or [])
+        if (st_old_need - st_old_done) or (st_new_need - st_new_done):
+            stamp_state = "partially_verified" if (st_old_need & st_old_done) or (st_new_need & st_new_done) else "skipped_by_mode"
+        elif ga.get("missingStampCapabilities"):
+            stamp_state = "partially_verified"
+            notes.append(f"印章核验缺少跨页子能力：{','.join(ga['missingStampCapabilities'])}")
+        else:
+            stamp_state = "verified"
+
     if (
         not identical_bytes
         and any(not page.get("textExtractable") and (page.get("imageCount") or page.get("drawingCount")) for page in pages)
@@ -264,6 +345,7 @@ def _coverage(
         "text": normalize_coverage_state(text_state),
         "tables": normalize_coverage_state(table_state),
         "vectors": normalize_coverage_state(vector_state),
+        "stamps": normalize_coverage_state(stamp_state),
         "images": normalize_coverage_state(image_state),
         "visual": normalize_coverage_state(visual_state),
         "ocr": normalize_coverage_state(ocr_state),
@@ -363,7 +445,7 @@ def _collect_uninspected_regions(
                     "blocking": False,
                 }
             )
-        elif rel in {"split_candidate", "merge_candidate"}:
+        elif rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
             regions.append(
                 {
                     "side": "pair",
@@ -484,6 +566,7 @@ def _evaluate_verdict(
         or coverage.get("tables") == "failed"
         or coverage.get("visual") == "failed"
         or coverage.get("ocr") == "failed"
+        or coverage.get("qr") == "failed"
         or any(page.get("error") for page in pages)
         or uncovered
         or bool(blocking_uninspected)
@@ -828,11 +911,13 @@ def compare_pdf_bytes(
     llm_enabled: bool | None = None,
     llm_client: Any = None,
     progress_callback: Any = None,
+    compare_mode: str | None = None,
 ) -> dict[str, Any]:
     from app.services import model_scene
 
     t_total_start = time.monotonic()
     stage_timings_ms: dict[str, float] = {}
+    active_compare_mode = normalize_compare_mode(compare_mode)
 
     def _report_progress(stage: str, message: str, percent: int) -> None:
         if progress_callback is None:
@@ -862,6 +947,23 @@ def compare_pdf_bytes(
             new_doc = old_doc
         else:
             new_session = stack.enter_context(DocumentSession(new_bytes, render_backend=render_backend))
+            import threading as _threading
+
+            _ext_lock = _threading.Lock()
+            _ext_state = {"old_done": 0, "old_tot": 0, "new_done": 0, "new_tot": 0}
+
+            def _make_ext_cb(side_key: str):
+                def _cb(done: int, total: int) -> None:
+                    with _ext_lock:
+                        _ext_state[f"{side_key}_done"] = max(0, int(done))
+                        _ext_state[f"{side_key}_tot"] = max(1, int(total))
+                        sum_done = _ext_state["old_done"] + _ext_state["new_done"]
+                        sum_tot = max(1, _ext_state["old_tot"] + _ext_state["new_tot"])
+                    pct = 5 + int(round(15.0 * min(1.0, sum_done / float(sum_tot))))
+                    _report_progress("extract", f"正在解析两份 PDF 页面结构 ({sum_done}/{sum_tot})...", pct)
+
+                return _cb
+
             # Parallelize old/new document extraction across 2 threads unless worker thread budget is 1
             raw_worker_threads = (os.environ.get("PDF_COMPARE_WORKER_THREADS") or "").strip()
             extract_budget = (
@@ -871,13 +973,13 @@ def compare_pdf_bytes(
             )
             if extract_budget >= 2:
                 with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pdf-extract") as pool:
-                    fut_old = pool.submit(_load, old_bytes, old_session)
-                    fut_new = pool.submit(_load, new_bytes, new_session)
+                    fut_old = pool.submit(_load, old_bytes, old_session, page_progress_callback=_make_ext_cb("old"))
+                    fut_new = pool.submit(_load, new_bytes, new_session, page_progress_callback=_make_ext_cb("new"))
                     old_doc = fut_old.result()
                     new_doc = fut_new.result()
             else:
-                old_doc = _load(old_bytes, session=old_session)
-                new_doc = _load(new_bytes, session=new_session)
+                old_doc = _load(old_bytes, session=old_session, page_progress_callback=_make_ext_cb("old"))
+                new_doc = _load(new_bytes, session=new_session, page_progress_callback=_make_ext_cb("new"))
         stage_timings_ms["extractMs"] = round((time.monotonic() - t_extract) * 1000.0, 2)
         empty_view = {
             "ok": False,
@@ -930,11 +1032,30 @@ def compare_pdf_bytes(
 
         qr_uninspected: list[dict[str, Any]] = []
         table_uninspected: list[dict[str, Any]] = []
+        mode_uninspected: list[dict[str, Any]] = []
         verified_old_tables: set[tuple[int, int]] | None = None
         verified_new_tables: set[tuple[int, int]] | None = None
         table_audit: dict[str, Any] = {}
+        graphics_audit: dict[str, Any] = {}
+        qr_audit: dict[str, Any] = {}
+        semantic_roi_report: dict[str, Any] = {
+            "eligiblePairs": 0,
+            "candidateCount": 0,
+            "executedCount": 0,
+            "diffCount": 0,
+            "skippedBudgetCount": 0,
+            "skippedAspectMismatchCount": 0,
+            "failedCount": 0,
+            "totalMegapixels": 0.0,
+            "elapsedMs": 0.0,
+            "roiVerifiedPairs": [],
+            "uninspectedRegions": [],
+        }
         reflow_audits: list[dict[str, Any]] = []
         captured_ai_calls: list[dict[str, Any]] = []
+        short_circuit_pairs: list[dict[str, Any]] = []
+        mode_skipped_pairs: list[dict[str, Any]] = []
+        active_pairs: list[dict[str, Any]] = []
 
         if old_doc.get("ok") and new_doc.get("ok"):
             identical = identical_bytes
@@ -958,77 +1079,35 @@ def compare_pdf_bytes(
                     }
                     for p in old_doc["pages"]
                 ]
+                active_pairs = list(pairs)
                 diffs = []
-            else:
-                t_ocr = time.monotonic()
-                pre_pairs: list[dict[str, Any]] | None = None
-                if (
-                    resolve_feature_flags().skip_unchanged_hybrid_ocr
-                    and any(p.get("needsHybridOcr") and p.get("textExtractable") for p in old_doc["pages"])
-                    and any(p.get("needsHybridOcr") and p.get("textExtractable") for p in new_doc["pages"])
-                ):
-                    pre_pairs = match_pages(old_doc["pages"], new_doc["pages"])
-                _, ocr_state, _ = apply_ocr_and_qr(
+
+                t_obj = time.monotonic()
+                obj_diffs, objects_state, integrity_state, pdf_objects_summary = inspect_pdf_objects(
                     old_bytes,
                     new_bytes,
-                    old_doc["pages"],
-                    new_doc["pages"],
+                    old_doc,
+                    new_doc,
+                    pairs,
                     old_session=old_session,
                     new_session=new_session,
-                    progress_callback=progress_callback,
-                    pre_pairs=pre_pairs,
-                    policy_id=active_policy.policy_id,
+                    identical_bytes=True,
                 )
-                stage_timings_ms["ocrQrMs"] = round((time.monotonic() - t_ocr) * 1000.0, 2)
-                _report_progress("align_diff", "正在执行页面对齐、表格与条款差异分析...", 75)
-                t_match = time.monotonic()
-                pairs = (
-                    pre_pairs
-                    if (pre_pairs is not None and ocr_state == "not_needed")
-                    else match_pages(old_doc["pages"], new_doc["pages"])
-                )
-                stage_timings_ms["matchMs"] = round((time.monotonic() - t_match) * 1000.0, 2)
-
-                t_struct = time.monotonic()
-                qr_diffs = diff_qr_pages(old_doc["pages"], new_doc["pages"], pairs)
-                qr_state, qr_uninspected = evaluate_qr_coverage(old_doc["pages"], new_doc["pages"], pairs)
-                table_diffs, table_audit = diff_tables_with_audit(old_doc["pages"], new_doc["pages"], pairs)
-                verified_old_tables = table_audit.get("verifiedOldTables")
-                verified_new_tables = table_audit.get("verifiedNewTables")
-                _, table_uninspected, _ = collect_table_coverage(
-                    old_doc["pages"],
-                    new_doc["pages"],
-                    pairs,
-                    verified_old_tables=verified_old_tables,
-                    verified_new_tables=verified_new_tables,
-                )
-                diffs = diff_matched_pages(
-                    old_doc["pages"],
-                    new_doc["pages"],
-                    pairs,
-                    verified_old_table_boxes=table_audit.get("verifiedOldBoxes"),
-                    verified_new_table_boxes=table_audit.get("verifiedNewBoxes"),
-                    matched_table_pairs=table_audit.get("matchedPairs"),
-                    reflow_audit_out=reflow_audits,
-                )
-                diffs.extend(table_diffs)
-                stage_timings_ms["tablesAndTextMs"] = round((time.monotonic() - t_struct) * 1000.0, 2)
-
-            t_obj = time.monotonic()
-            obj_diffs, objects_state, integrity_state, pdf_objects_summary = inspect_pdf_objects(
-                old_bytes,
-                new_bytes,
-                old_doc,
-                new_doc,
-                pairs,
-                old_session=old_session,
-                new_session=new_session,
-                identical_bytes=identical,
-            )
-
-            if identical:
                 # 同一文件字节级相同：图形和视觉差分为零，仍保留对象/签章自检结果
                 visual_diffs, visual_pages, visual_state = [], [], "verified"
+                semantic_roi_report: dict[str, Any] = {
+                    "eligiblePairs": 0,
+                    "candidateCount": 0,
+                    "executedCount": 0,
+                    "diffCount": 0,
+                    "skippedBudgetCount": 0,
+                    "skippedAspectMismatchCount": 0,
+                    "failedCount": 0,
+                    "totalMegapixels": 0.0,
+                    "elapsedMs": 0.0,
+                    "roiVerifiedPairs": [],
+                    "uninspectedRegions": [],
+                }
                 diffs.extend(obj_diffs)
                 if diffs:
                     ledger.record(diffs)
@@ -1053,12 +1132,208 @@ def compare_pdf_bytes(
                 ]
                 stage_timings_ms["objectsAndGraphicsMs"] = round((time.monotonic() - t_obj) * 1000.0, 2)
             else:
-                diffs.extend(diff_graphics(old_doc["pages"], new_doc["pages"], pairs))
+                _report_progress("ocr_qr", "正在执行扫描/混排页 OCR 与二维码检测...", 22)
+                t_ocr = time.monotonic()
+                pre_pairs: list[dict[str, Any]] | None = None
+                if (
+                    resolve_feature_flags().skip_unchanged_hybrid_ocr
+                    and any(p.get("needsHybridOcr") and p.get("textExtractable") for p in old_doc["pages"])
+                    and any(p.get("needsHybridOcr") and p.get("textExtractable") for p in new_doc["pages"])
+                ):
+                    pre_pairs = match_pages(old_doc["pages"], new_doc["pages"])
+                _, ocr_state, _ = apply_ocr_and_qr(
+                    old_bytes,
+                    new_bytes,
+                    old_doc["pages"],
+                    new_doc["pages"],
+                    old_session=old_session,
+                    new_session=new_session,
+                    progress_callback=progress_callback,
+                    pre_pairs=pre_pairs,
+                    policy_id=active_policy.policy_id,
+                )
+                stage_timings_ms["ocrQrMs"] = round((time.monotonic() - t_ocr) * 1000.0, 2)
+                _report_progress("match", "正在执行全局页面序列对齐...", 68)
+                t_match = time.monotonic()
+                pairs = (
+                    pre_pairs
+                    if (pre_pairs is not None and ocr_state == "not_needed")
+                    else match_pages(old_doc["pages"], new_doc["pages"])
+                )
+                stage_timings_ms["matchMs"] = round((time.monotonic() - t_match) * 1000.0, 2)
+
+                # PDF 内部对象与数字签章始终全量核验（并在自适应路由前提供页级对象风险集合）
+                t_obj = time.monotonic()
+                obj_diffs, objects_state, integrity_state, pdf_objects_summary = inspect_pdf_objects(
+                    old_bytes,
+                    new_bytes,
+                    old_doc,
+                    new_doc,
+                    pairs,
+                    old_session=old_session,
+                    new_session=new_session,
+                    identical_bytes=False,
+                )
+                obj_risk_old = {int(d["oldPage"]) for d in obj_diffs if d.get("oldPage")}
+                obj_risk_new = {int(d["newPage"]) for d in obj_diffs if d.get("newPage")}
+
+                old_by_no = {int(p["pageNumber"]): p for p in old_doc["pages"]}
+                new_by_no = {int(p["pageNumber"]): p for p in new_doc["pages"]}
+                short_circuit_blocked_reasons: dict[str, int] = {}
+                if active_compare_mode == CompareMode.ADAPTIVE_COMPARE:
+                    # 预检每对页是否满足严格 fp_v2 一致指纹短路条件；邻页有非1:1/重排/续排/非短路表页时不短路以保护跨页续排与续表拼接
+                    prelim_sc: list[bool] = []
+                    prelim_structural_break: list[bool] = []
+                    for pair in pairs:
+                        is_clean_1to1 = (
+                            pair["relation"] == "one_to_one"
+                            and bool(pair.get("confident"))
+                            and not bool(pair.get("reordered"))
+                            and not bool(pair.get("reflowSpillover"))
+                            and pair.get("oldPage") is not None
+                            and pair.get("newPage") is not None
+                        )
+                        is_true_structural_break = (
+                            pair["relation"] != "one_to_one"
+                            or not bool(pair.get("confident"))
+                            or bool(pair.get("reflowSpillover"))
+                            or (bool(pair.get("reordered")) and pair.get("oldPage") != pair.get("newPage"))
+                        )
+                        prelim_structural_break.append(is_true_structural_break)
+                        if is_clean_1to1:
+                            op_obj = old_by_no[int(pair["oldPage"])]
+                            np_obj = new_by_no[int(pair["newPage"])]
+                            sc_ok, sc_reason = can_short_circuit_identical_page_pair(
+                                op_obj,
+                                np_obj,
+                                object_risk_old_pages=obj_risk_old,
+                                object_risk_new_pages=obj_risk_new,
+                            )
+                            if not sc_ok:
+                                short_circuit_blocked_reasons[sc_reason] = short_circuit_blocked_reasons.get(sc_reason, 0) + 1
+                            prelim_sc.append(sc_ok)
+                        else:
+                            short_circuit_blocked_reasons["non_confident_or_structural_pair"] = (
+                                short_circuit_blocked_reasons.get("non_confident_or_structural_pair", 0) + 1
+                            )
+                            prelim_sc.append(False)
+                    for idx_p, pair in enumerate(pairs):
+                        sc_ok = prelim_sc[idx_p]
+                        if sc_ok:
+                            op_obj = old_by_no[int(pair["oldPage"])]
+                            np_obj = new_by_no[int(pair["newPage"])]
+                            prev_break = idx_p > 0 and prelim_structural_break[idx_p - 1]
+                            next_break = idx_p + 1 < len(pairs) and prelim_structural_break[idx_p + 1]
+                            if prev_break or next_break:
+                                sc_ok = False
+                                short_circuit_blocked_reasons["adjacent_reflow_or_structural_pair"] = (
+                                    short_circuit_blocked_reasons.get("adjacent_reflow_or_structural_pair", 0) + 1
+                                )
+                            elif op_obj.get("tables") or np_obj.get("tables"):
+                                prev_not_sc = idx_p > 0 and not prelim_sc[idx_p - 1]
+                                next_not_sc = idx_p + 1 < len(pairs) and not prelim_sc[idx_p + 1]
+                                if prev_not_sc or next_not_sc:
+                                    sc_ok = False
+                                    short_circuit_blocked_reasons["adjacent_table_continuation_guard"] = (
+                                        short_circuit_blocked_reasons.get("adjacent_table_continuation_guard", 0) + 1
+                                    )
+                        if sc_ok:
+                            short_circuit_pairs.append(pair)
+                        else:
+                            active_pairs.append(pair)
+                elif active_compare_mode == CompareMode.CORE_FIELDS_COMPARE:
+                    cand_old = select_core_fields_candidate_pages(old_doc["pages"], policy_id=active_policy.policy_id)
+                    cand_new = select_core_fields_candidate_pages(new_doc["pages"], policy_id=active_policy.policy_id)
+                    for pair in pairs:
+                        if pair["relation"] == "one_to_one" and pair.get("confident"):
+                            op_no = int(pair["oldPage"]) if pair.get("oldPage") is not None else -1
+                            np_no = int(pair["newPage"]) if pair.get("newPage") is not None else -1
+                            if op_no in cand_old or np_no in cand_new or op_no in obj_risk_old or np_no in obj_risk_new:
+                                active_pairs.append(pair)
+                            else:
+                                mode_skipped_pairs.append(pair)
+                                mode_uninspected.append(
+                                    {
+                                        "side": "pair",
+                                        "oldPage": pair.get("oldPage"),
+                                        "newPage": pair.get("newPage"),
+                                        "module": "compare_mode",
+                                        "reason": "skipped_by_core_fields_compare_mode",
+                                        "blocking": False,
+                                    }
+                                )
+                        else:
+                            active_pairs.append(pair)
+                else:
+                    active_pairs = list(pairs)
+
+                _report_progress("align_diff", "正在执行表格与条款结构化差异分析...", 75)
+                t_struct = time.monotonic()
+                qr_diffs, qr_audit = diff_qr_pages_with_audit(old_doc["pages"], new_doc["pages"], active_pairs)
+                qr_state, qr_uninspected = evaluate_qr_coverage(
+                    old_doc["pages"],
+                    new_doc["pages"],
+                    active_pairs + short_circuit_pairs,
+                    verified_reflow_old_pages=qr_audit.get("verifiedReflowOldPages"),
+                    verified_reflow_new_pages=qr_audit.get("verifiedReflowNewPages"),
+                )
+                table_diffs, table_audit = diff_tables_with_audit(old_doc["pages"], new_doc["pages"], active_pairs)
+                verified_old_tables = set(table_audit.get("verifiedOldTables") or set())
+                verified_new_tables = set(table_audit.get("verifiedNewTables") or set())
+                # 自适应一致指纹短路页上若存在完全相同的表格，显式记入已核验表集合以保持表覆盖统计准确
+                for sc_pair in short_circuit_pairs:
+                    op_no = int(sc_pair["oldPage"])
+                    np_no = int(sc_pair["newPage"])
+                    for t_idx in range(len(old_by_no[op_no].get("tables") or [])):
+                        verified_old_tables.add((op_no, t_idx))
+                    for t_idx in range(len(new_by_no[np_no].get("tables") or [])):
+                        verified_new_tables.add((np_no, t_idx))
+                _, table_uninspected, _ = collect_table_coverage(
+                    old_doc["pages"],
+                    new_doc["pages"],
+                    pairs,
+                    verified_old_tables=verified_old_tables,
+                    verified_new_tables=verified_new_tables,
+                )
+                diffs = diff_matched_pages(
+                    old_doc["pages"],
+                    new_doc["pages"],
+                    active_pairs,
+                    verified_old_table_boxes=table_audit.get("verifiedOldBoxes"),
+                    verified_new_table_boxes=table_audit.get("verifiedNewBoxes"),
+                    matched_table_pairs=table_audit.get("matchedPairs"),
+                    reflow_audit_out=reflow_audits,
+                    all_pairs=pairs,
+                )
+                diffs.extend(table_diffs)
+                stage_timings_ms["tablesAndTextMs"] = round((time.monotonic() - t_struct) * 1000.0, 2)
+
+                t_gfx = time.monotonic()
+                gfx_diffs, graphics_audit = diff_graphics_with_audit(
+                    old_doc["pages"],
+                    new_doc["pages"],
+                    active_pairs,
+                    old_session=old_session,
+                    new_session=new_session,
+                )
+                diffs.extend(gfx_diffs)
                 diffs.extend(qr_diffs)
                 diffs.extend(obj_diffs)
                 ledger.record(diffs)
                 if feature_flags.layout_health:
-                    layout_diffs, layout_health = run_layout_health_audit(old_doc["pages"], new_doc["pages"], pairs, diffs)
+                    layout_old_pages = (
+                        [old_by_no[int(p["oldPage"])] for p in active_pairs if p.get("oldPage") in old_by_no]
+                        if (short_circuit_pairs or mode_skipped_pairs)
+                        else old_doc["pages"]
+                    )
+                    layout_new_pages = (
+                        [new_by_no[int(p["newPage"])] for p in active_pairs if p.get("newPage") in new_by_no]
+                        if (short_circuit_pairs or mode_skipped_pairs)
+                        else new_doc["pages"]
+                    )
+                    layout_diffs, layout_health = run_layout_health_audit(
+                        layout_old_pages, layout_new_pages, active_pairs, diffs
+                    )
                     ledger.record(layout_diffs)
                     diffs.extend(layout_diffs)
                 diffs = dedupe_and_cluster_structural_diffs(
@@ -1067,7 +1342,10 @@ def compare_pdf_bytes(
                     new_pages=new_doc["pages"],
                     ledger=ledger,
                 )
-                stage_timings_ms["objectsAndGraphicsMs"] = round((time.monotonic() - t_obj) * 1000.0, 2)
+                stage_timings_ms["objectsAndGraphicsMs"] = round(
+                    ((t_struct - t_obj) + (time.monotonic() - t_gfx)) * 1000.0,
+                    2,
+                )
                 _report_progress("visual_verify", "正在执行 OCR 像素级视觉复核...", 84)
                 t_vverify = time.monotonic()
                 visual_reg_cache: dict[tuple[int, int], dict[str, Any]] = {}
@@ -1075,7 +1353,7 @@ def compare_pdf_bytes(
                     diffs,
                     old_doc["pages"],
                     new_doc["pages"],
-                    pairs,
+                    active_pairs,
                     old_session=old_session,
                     new_session=new_session,
                     registration_cache=visual_reg_cache,
@@ -1085,12 +1363,12 @@ def compare_pdf_bytes(
                 heat_path = Path(heatmap_dir) if heatmap_dir else None
                 _report_progress("visual_compare", "正在执行全页配准与局部视觉比对...", 91)
                 t_vcomp = time.monotonic()
-                visual_diffs, visual_pages, visual_state = compare_visual(
+                visual_diffs, active_visual_pages, visual_state = compare_visual(
                     old_bytes,
                     new_bytes,
                     old_doc["pages"],
                     new_doc["pages"],
-                    pairs,
+                    active_pairs,
                     heat_path,
                     explained_boxes=explained,
                     only_on_diff=save_heatmaps_only_on_diff,
@@ -1099,9 +1377,104 @@ def compare_pdf_bytes(
                     structural_diffs=diffs,
                     registration_cache=visual_reg_cache,
                 )
+                visual_pages = list(active_visual_pages)
+                for sc_pair in short_circuit_pairs:
+                    visual_pages.append(
+                        {
+                            "oldPage": int(sc_pair["oldPage"]),
+                            "newPage": int(sc_pair["newPage"]),
+                            "visualStatus": "verified",
+                            "visualMode": "adaptive_fingerprint_short_circuit",
+                            "nativeFastPath": True,
+                            "fastPathReason": "identical_healthy_native_fingerprint",
+                            "degradedReason": "",
+                            "ssimBefore": 1.0,
+                            "ssimAfter": 1.0,
+                            "meanAbsDiffBefore": 0.0,
+                            "meanAbsDiffAfter": 0.0,
+                            "shiftDx": 0.0,
+                            "shiftDy": 0.0,
+                            "rotationDeg": 0.0,
+                            "scaleRatio": 1.0,
+                            "heatmapBefore": "",
+                            "heatmapAfter": "",
+                        }
+                    )
+                for sk_pair in mode_skipped_pairs:
+                    visual_pages.append(
+                        {
+                            "oldPage": sk_pair.get("oldPage"),
+                            "newPage": sk_pair.get("newPage"),
+                            "visualStatus": "skipped_by_mode",
+                            "visualMode": active_compare_mode.value,
+                            "nativeFastPath": False,
+                            "skippedReason": "skipped_by_core_fields_compare_mode",
+                            "fastPathReason": "skipped_by_core_fields_compare_mode",
+                            "degradedReason": "",
+                            "ssimBefore": None,
+                            "ssimAfter": None,
+                            "meanAbsDiffBefore": None,
+                            "meanAbsDiffAfter": None,
+                            "shiftDx": 0.0,
+                            "shiftDy": 0.0,
+                            "rotationDeg": 0.0,
+                            "scaleRatio": 1.0,
+                            "heatmapBefore": "",
+                            "heatmapAfter": "",
+                        }
+                    )
+                visual_pages.sort(key=lambda vp: (int(vp.get("oldPage") or 0), int(vp.get("newPage") or 0)))
+                if short_circuit_pairs and visual_state == "not_present":
+                    visual_state = "verified"
+                if mode_skipped_pairs:
+                    visual_state = "partially_verified" if any(vp.get("visualStatus") == "verified" for vp in visual_pages) else "skipped_by_mode"
                 stage_timings_ms["visualCompareMs"] = round((time.monotonic() - t_vcomp) * 1000.0, 2)
                 ledger.record(visual_diffs, source_hint="visual")
                 diffs.extend(visual_diffs)
+
+                # Phase 2: Semantic ROI Visual Comparison on non-full-verified pairs (cross-orientation / reflow)
+                semantic_roi_report = {
+                    "eligiblePairs": 0,
+                    "candidateCount": 0,
+                    "executedCount": 0,
+                    "diffCount": 0,
+                    "skippedBudgetCount": 0,
+                    "skippedAspectMismatchCount": 0,
+                    "failedCount": 0,
+                    "totalMegapixels": 0.0,
+                    "elapsedMs": 0.0,
+                    "roiVerifiedPairs": [],
+                    "uninspectedRegions": [],
+                }
+                if visual_state != "verified" and active_pairs:
+                    t_roi = time.monotonic()
+                    roi_diffs, semantic_roi_report = run_semantic_roi_visual_audit(
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        active_pairs,
+                        old_session=old_session,
+                        new_session=new_session,
+                        visual_pages=visual_pages,
+                    )
+                    # Deduplicate stamp/image ROI diffs already reported by graphics channel on same pages
+                    existing_gfx_keys = {
+                        (int(d.get("oldPage") or 0), int(d.get("newPage") or 0), str((d.get("evidence") or {}).get("kind") or ""))
+                        for d in gfx_diffs
+                    }
+                    kept_roi_diffs = []
+                    for rd in roi_diffs:
+                        rk = str((rd.get("evidence") or {}).get("roiKind") or "")
+                        op_k = int(rd.get("oldPage") or 0)
+                        np_k = int(rd.get("newPage") or 0)
+                        if rk == "stamp" and (op_k, np_k, "stamp_content_changed") in existing_gfx_keys:
+                            continue
+                        if rk == "image" and (op_k, np_k, "image_content") in existing_gfx_keys:
+                            continue
+                        kept_roi_diffs.append(rd)
+                    if kept_roi_diffs:
+                        ledger.record(kept_roi_diffs, source_hint="visual")
+                        diffs.extend(kept_roi_diffs)
+                    stage_timings_ms["semanticRoiVisualMs"] = round((time.monotonic() - t_roi) * 1000.0, 2)
 
             _report_progress("finalize", "正在生成核验结论与核心字段对照...", 96)
             t_fin = time.monotonic()
@@ -1124,6 +1497,17 @@ def compare_pdf_bytes(
                 diffs, old_doc["pages"], new_doc["pages"], old_session=old_session, new_session=new_session,
             )
         diff_cards, noise_tiers = build_diff_cards_and_tiers(diffs)
+        t_evt = time.monotonic()
+        difference_events = build_difference_events(diffs, pairs=pairs, ledger=ledger)
+        stage_timings_ms["evidenceFusionMs"] = round((time.monotonic() - t_evt) * 1000.0, 2)
+        diff_id_to_event = {str(d.get("id") or ""): str(d.get("eventId") or "") for d in diffs if d.get("eventId")}
+        for card in diff_cards:
+            p_evt = diff_id_to_event.get(str(card.get("primaryDiffId") or ""))
+            if p_evt:
+                card["eventId"] = p_evt
+            card["eventIds"] = sorted(
+                {diff_id_to_event[did] for did in (card.get("diffIds") or []) if did in diff_id_to_event}
+            )
 
         coverage = _coverage(
             old_doc,
@@ -1137,7 +1521,15 @@ def compare_pdf_bytes(
             identical_bytes=identical_bytes,
             verified_old_tables=verified_old_tables,
             verified_new_tables=verified_new_tables,
+            reflow_audits=reflow_audits,
+            graphics_audit=graphics_audit,
         )
+        if mode_skipped_pairs:
+            if coverage.get("text") == "verified":
+                coverage["text"] = "partially_verified"
+            coverage["notes"].append(
+                f"CORE_FIELDS_COMPARE 模式跳过了 {len(mode_skipped_pairs)} 对非核心候选页（Fail-Closed 拒绝判为整本一致）"
+            )
         uninspected_regions = _collect_uninspected_regions(
             old_doc,
             new_doc,
@@ -1150,6 +1542,11 @@ def compare_pdf_bytes(
             table_uninspected=table_uninspected,
             reflow_audits=reflow_audits,
         )
+        if mode_uninspected:
+            uninspected_regions.extend(mode_uninspected)
+        for roi_un in semantic_roi_report.get("uninspectedRegions") or []:
+            uninspected_regions.append(roi_un)
+        uninspected_regions = deduplicate_uninspected_regions(uninspected_regions)
         unresolved_conflicts = ledger.export_unresolved_conflicts()
         verdict, verdict_code, verdict_reasons = _evaluate_verdict(
             diffs,
@@ -1161,6 +1558,236 @@ def compare_pdf_bytes(
             identical_bytes=identical_bytes and bool(old_doc.get("ok")),
         )
         standard_verdict = to_standard_verdict(verdict_code)
+
+        # Build Engine v3.1 10-channel InspectionLedger from real execution receipts
+        insp_ledger = InspectionLedger()
+        all_pages_list = list(old_doc.get("pages") or []) + list(new_doc.get("pages") or [])
+        total_pages_n = len(all_pages_list)
+
+        def _count_channel_diffs(dtypes: set[str]) -> int:
+            return sum(1 for d in diffs if str(d.get("diffType") or "") in dtypes and _substantive(d))
+
+        # text
+        t_st = coverage["text"]
+        t_rec = ChannelReceipt(channel="text", legacy_hint=t_st)
+        if t_st == "not_needed":
+            t_rec.not_applicable_confirmed = True
+        elif t_st == "failed":
+            t_rec.total_units = max(1, total_pages_n)
+            t_rec.failed_units = t_rec.total_units
+        elif t_st == "verified":
+            t_rec.total_units = max(1, total_pages_n)
+            t_diffs_n = _count_channel_diffs({"text", "business_content", "numeric"})
+            t_rec.verified_diff_units = min(t_rec.total_units, t_diffs_n)
+            t_rec.verified_consistent_units = max(0, t_rec.total_units - t_rec.verified_diff_units)
+        else:
+            t_un = sum(1 for r in uninspected_regions if r.get("module") in {"text", "alignment"})
+            t_rec.total_units = max(1, total_pages_n)
+            t_rec.not_executed_units = min(t_rec.total_units, max(1, t_un))
+            t_rec.verified_consistent_units = max(0, t_rec.total_units - t_rec.not_executed_units)
+        insp_ledger.set_receipt(t_rec)
+
+        # tables
+        tb_st = coverage["tables"]
+        tb_rec = ChannelReceipt(channel="tables", legacy_hint=tb_st)
+        total_tbl_units = sum(len(p.get("tables") or []) for p in all_pages_list)
+        if tb_st == "not_present":
+            tb_rec.not_applicable_confirmed = True
+        elif tb_st == "failed":
+            tb_rec.total_units = max(1, len(table_uninspected))
+            tb_rec.failed_units = tb_rec.total_units
+        else:
+            tb_rec.total_units = max(1, total_tbl_units)
+            tb_un = len(table_uninspected)
+            tb_rec.not_executed_units = min(tb_rec.total_units, tb_un)
+            done_tb = max(0, tb_rec.total_units - tb_rec.not_executed_units)
+            tb_diff_n = _count_channel_diffs({"table_data"})
+            tb_rec.verified_diff_units = min(done_tb, tb_diff_n)
+            tb_rec.verified_consistent_units = max(0, done_tb - tb_rec.verified_diff_units)
+        insp_ledger.set_receipt(tb_rec)
+
+        # vectors
+        v_st = coverage["vectors"]
+        v_pages_n = sum(1 for p in all_pages_list if p.get("drawingCount"))
+        v_rec = ChannelReceipt(
+            channel="vectors",
+            legacy_hint=v_st,
+            missing_capabilities=list(graphics_audit.get("missingVectorCapabilities") or []),
+        )
+        if v_st == "not_present":
+            v_rec.not_applicable_confirmed = True
+        else:
+            v_rec.total_units = max(1, v_pages_n)
+            if v_st == "verified" and not v_rec.missing_capabilities:
+                v_rec.verified_consistent_units = v_rec.total_units
+            elif v_st == "skipped_by_mode":
+                v_rec.not_executed_units = v_rec.total_units
+            else:
+                v_rec.partial_units = v_rec.total_units
+        insp_ledger.set_receipt(v_rec)
+
+        # stamps
+        st_st = coverage["stamps"]
+        st_pages_n = len(graphics_audit.get("stampPresentOldPages") or []) + len(graphics_audit.get("stampPresentNewPages") or [])
+        st_rec = ChannelReceipt(
+            channel="stamps",
+            legacy_hint=st_st,
+            missing_capabilities=list(graphics_audit.get("missingStampCapabilities") or []),
+        )
+        if st_st == "not_present":
+            st_rec.not_applicable_confirmed = True
+        else:
+            st_rec.total_units = max(1, st_pages_n)
+            if st_st == "verified" and not st_rec.missing_capabilities:
+                st_rec.verified_consistent_units = st_rec.total_units
+            elif st_st == "skipped_by_mode":
+                st_rec.not_executed_units = st_rec.total_units
+            else:
+                st_rec.partial_units = st_rec.total_units
+        insp_ledger.set_receipt(st_rec)
+
+        # images
+        im_st = coverage["images"]
+        im_pages_n = sum(1 for p in all_pages_list if p.get("imageCount"))
+        im_rec = ChannelReceipt(
+            channel="images",
+            legacy_hint=im_st,
+            missing_capabilities=list(graphics_audit.get("missingImageCapabilities") or []),
+        )
+        if im_st == "not_present":
+            im_rec.not_applicable_confirmed = True
+        else:
+            im_rec.total_units = max(1, im_pages_n)
+            if im_st == "verified" and not im_rec.missing_capabilities:
+                im_rec.verified_consistent_units = im_rec.total_units
+            elif im_st == "skipped_by_mode":
+                im_rec.not_executed_units = im_rec.total_units
+            else:
+                im_rec.partial_units = im_rec.total_units
+        insp_ledger.set_receipt(im_rec)
+
+        # qr
+        q_st = coverage["qr"]
+        q_rec = ChannelReceipt(channel="qr", legacy_hint=q_st)
+        if q_st == "failed":
+            q_rec.total_units = max(1, len(qr_uninspected))
+            q_rec.failed_units = q_rec.total_units
+        elif q_st == "verified":
+            q_rec.total_units = max(1, len(pairs))
+            q_diff_n = _count_channel_diffs({"qr"})
+            q_rec.verified_diff_units = min(q_rec.total_units, q_diff_n)
+            q_rec.verified_consistent_units = max(0, q_rec.total_units - q_rec.verified_diff_units)
+        elif q_st == "skipped_by_mode":
+            q_rec.total_units = max(1, len(qr_uninspected))
+            q_rec.not_executed_units = q_rec.total_units
+        else:
+            q_rec.total_units = max(1, len(pairs))
+            q_full = min(q_rec.total_units, int(qr_audit.get("comparedPairs") or 0))
+            q_partial = min(max(0, q_rec.total_units - q_full), int(qr_audit.get("comparedReflowGroups") or 0))
+            q_rec.verified_consistent_units = q_full
+            q_rec.partial_units = q_partial
+            q_rec.not_executed_units = max(0, q_rec.total_units - q_full - q_partial)
+            if q_partial > 0:
+                q_rec.missing_capabilities.append("reflow_1to1_qr_spatial_layout")
+        insp_ledger.set_receipt(q_rec)
+
+        # visual (distinguishes full-page verified vs local ROI verified vs skipped)
+        vis_st = coverage["visual"]
+        vis_rec = ChannelReceipt(channel="visual", legacy_hint=vis_st)
+        vis_total_pairs = max(1, len(pairs))
+        vis_full = sum(1 for vp in visual_pages if str(vp.get("visualStatus") or "") == "verified")
+        vis_roi_pages = sum(1 for vp in visual_pages if str(vp.get("visualStatus") or "") == "roi_verified")
+        vis_roi_sem = len(semantic_roi_report.get("roiVerifiedPairs") or [])
+        vis_roi = max(vis_roi_pages, vis_roi_sem)
+        vis_failed = sum(1 for vp in visual_pages if str(vp.get("visualStatus") or "") == "failed" or vp.get("error"))
+        vis_degraded = sum(1 for vp in visual_pages if str(vp.get("visualStatus") or "") == "degraded")
+        if vis_st == "not_present":
+            vis_rec.not_applicable_confirmed = True
+        else:
+            vis_rec.total_units = vis_total_pairs
+            vis_rec.verified_consistent_units = min(vis_total_pairs, vis_full)
+            vis_rec.roi_verified_units = min(max(0, vis_total_pairs - vis_rec.verified_consistent_units), vis_roi)
+            vis_rec.failed_units = min(vis_total_pairs, vis_failed)
+            vis_rec.partial_units = min(
+                max(0, vis_total_pairs - vis_rec.verified_consistent_units - vis_rec.roi_verified_units - vis_rec.failed_units),
+                vis_degraded,
+            )
+            vis_rec.not_executed_units = max(
+                0,
+                vis_total_pairs - vis_rec.verified_consistent_units - vis_rec.roi_verified_units - vis_rec.failed_units - vis_rec.partial_units,
+            )
+            if vis_roi > 0 and vis_full < vis_total_pairs:
+                vis_rec.missing_capabilities.append("full_page_visual_alignment_on_reflow_or_cross_orientation")
+        insp_ledger.set_receipt(vis_rec)
+
+        # ocr
+        ocr_st = coverage["ocr"]
+        ocr_rec = ChannelReceipt(channel="ocr", legacy_hint=ocr_st)
+        if ocr_st == "not_needed":
+            ocr_rec.not_applicable_confirmed = True
+        elif ocr_st == "failed":
+            ocr_rec.total_units = max(1, sum(1 for p in all_pages_list if p.get("ocrError")))
+            ocr_rec.failed_units = ocr_rec.total_units
+        elif ocr_st == "verified":
+            ocr_rec.total_units = max(1, sum(1 for p in all_pages_list if p.get("ocrBlocks") or not p.get("textExtractable")))
+            ocr_rec.verified_consistent_units = ocr_rec.total_units
+        else:
+            ocr_rec.total_units = max(1, total_pages_n)
+            ocr_rec.partial_units = ocr_rec.total_units
+        insp_ledger.set_receipt(ocr_rec)
+
+        # objects
+        obj_st = coverage["objects"]
+        obj_uninsp_list = list((pdf_objects_summary or {}).get("uninspectedPages") or [])
+        obj_reflow_n = int((pdf_objects_summary or {}).get("reflowGroupCount") or 0)
+        obj_rec = ChannelReceipt(
+            channel="objects",
+            legacy_hint=obj_st,
+            missing_capabilities=(["reflow_five_box_page_geometry"] if obj_reflow_n > 0 else []),
+        )
+        if obj_st == "not_present":
+            obj_rec.not_applicable_confirmed = True
+        elif obj_st == "failed":
+            obj_rec.total_units = max(1, total_pages_n)
+            obj_rec.failed_units = obj_rec.total_units
+        elif obj_st == "verified" and not obj_rec.missing_capabilities:
+            obj_rec.total_units = max(1, total_pages_n)
+            obj_rec.verified_consistent_units = obj_rec.total_units
+        else:
+            obj_rec.total_units = max(1, total_pages_n)
+            obj_partial_pages = sum(
+                1 for r in obj_uninsp_list if str(r.get("reason") or "").startswith("objects_group_content_only_on_")
+            )
+            obj_skipped_pages = sum(
+                1 for r in obj_uninsp_list if not str(r.get("reason") or "").startswith("objects_group_content_only_on_")
+            )
+            obj_rec.not_executed_units = min(obj_rec.total_units, obj_skipped_pages)
+            rem_after_skip = max(0, obj_rec.total_units - obj_rec.not_executed_units)
+            obj_rec.partial_units = min(rem_after_skip, obj_partial_pages)
+            obj_full_pages = max(0, rem_after_skip - obj_rec.partial_units)
+            obj_diff_n = _count_channel_diffs({"pdf_object"})
+            obj_rec.verified_diff_units = min(obj_full_pages, obj_diff_n)
+            obj_rec.verified_consistent_units = max(0, obj_full_pages - obj_rec.verified_diff_units)
+        insp_ledger.set_receipt(obj_rec)
+
+        # integrity
+        int_st = coverage["integrity"]
+        int_rec = ChannelReceipt(channel="integrity", legacy_hint=int_st)
+        if int_st == "not_present":
+            int_rec.not_applicable_confirmed = True
+        elif int_st == "failed":
+            int_rec.total_units = 1
+            int_rec.failed_units = 1
+        elif int_st == "partial_gm":
+            int_rec.total_units = 1
+            int_rec.partial_units = 1
+            int_rec.missing_capabilities = ["gm_ca_chain_pki_verification"]
+        else:
+            int_rec.total_units = 1
+            int_rec.verified_consistent_units = 1
+        insp_ledger.set_receipt(int_rec)
+
+        pass_eligible = is_coverage_complete_for_pass(coverage, uninspected_regions)
         det_summary, align_summary, cov_summary = build_summary_reliability_scores(
             diffs,
             old_doc.get("pages") or [],
@@ -1168,11 +1795,13 @@ def compare_pdf_bytes(
             pairs,
             coverage,
             uninspected_regions=uninspected_regions,
+            inspection_ledger=insp_ledger,
+            pass_eligible=pass_eligible,
         )
         matched = sum(1 for pair in pairs if pair["relation"] == "one_to_one" and pair.get("confident"))
         added = sum(1 for pair in pairs if pair["relation"] == "added")
         missing = sum(1 for pair in pairs if pair["relation"] == "missing")
-        split_merge = sum(1 for pair in pairs if pair["relation"] in {"split_candidate", "merge_candidate"})
+        split_merge = sum(1 for pair in pairs if pair["relation"] in {"split_candidate", "merge_candidate", "nm_reflow_group"})
         high_risk = sum(1 for diff in diffs if diff["risk"] == "high")
         review_count = sum(1 for diff in diffs if diff.get("needsReview"))
 
@@ -1213,11 +1842,23 @@ def compare_pdf_bytes(
         core_checks_meta: dict[str, str] = {}
         if include_core_checks and old_doc.get("ok") and new_doc.get("ok"):
             old_line_pages = [
-                (int(p["pageNumber"]), str(p.get("lineText") or p.get("rawText") or ""))
+                (
+                    int(p["pageNumber"]),
+                    normalize_pua_text(
+                        str(p.get("lineText") or p.get("rawText") or ""),
+                        fonts=p.get("fonts"),
+                    )[0],
+                )
                 for p in (old_doc.get("pages") or [])
             ]
             new_line_pages = [
-                (int(p["pageNumber"]), str(p.get("lineText") or p.get("rawText") or ""))
+                (
+                    int(p["pageNumber"]),
+                    normalize_pua_text(
+                        str(p.get("lineText") or p.get("rawText") or ""),
+                        fonts=p.get("fonts"),
+                    )[0],
+                )
                 for p in (new_doc.get("pages") or [])
             ]
             core_checks, core_checks_meta = active_policy.extract_structured_checks(
@@ -1273,15 +1914,49 @@ def compare_pdf_bytes(
             old_pages=old_doc.get("pages") or [],
             new_pages=new_doc.get("pages") or [],
         )
+        visual_routing_summary = summarize_visual_routing(visual_pages)
+        host_res = detect_host_resources()
+        performance_summary = {
+            "compareMode": active_compare_mode.value,
+            "stageTimingsMs": dict(stage_timings_ms),
+            "sessions": {
+                "old": old_session.telemetry_snapshot(),
+                "new": (
+                    {"sharedWithOld": True}
+                    if new_session is old_session
+                    else new_session.telemetry_snapshot()
+                ),
+            },
+            "pageClassification": {
+                "old": classify_document_pages(old_doc.get("pages") or []),
+                "new": classify_document_pages(new_doc.get("pages") or []),
+            },
+            "ocrRuntime": get_ocr_runtime_info(),
+            "visualRouting": visual_routing_summary,
+            "adaptiveRouting": {
+                "mode": active_compare_mode.value,
+                "fingerprintVersion": "fp_v2",
+                "shortCircuitedPairs": len(short_circuit_pairs),
+                "modeSkippedPairs": len(mode_skipped_pairs),
+                "activePairs": len(active_pairs),
+                "totalPairs": len(pairs),
+                "shortCircuitBlockedReasons": dict(short_circuit_blocked_reasons) if not identical_bytes and old_doc.get("ok") and new_doc.get("ok") else {},
+            },
+            "processMetrics": collect_process_metrics(),
+            "hostResources": host_res.to_dict(),
+        }
         visual_audit_summary = {
             "mode": resolve_feature_flags().visual_mode,
             "nativeRoiVerifiedPages": ai_observability["processingEngines"]["nativeFastPathPages"],
             "fullRasterPages": ai_observability["processingEngines"]["fullRasterPages"],
+            "fastPathHitRate": visual_routing_summary["fastPathHitRate"],
+            "fallbackReasonCounts": visual_routing_summary["fallbackReasonCounts"],
         }
 
         result: dict[str, Any] = {
             "id": task_id,
             "engineVersion": "engine-v3.0-perf",
+            "compareMode": active_compare_mode.value,
             "visualAuditMode": visual_audit_summary["mode"],
             "documentType": active_policy.policy_id,
             "policyInfo": policy_info.to_dict(),
@@ -1314,6 +1989,8 @@ def compare_pdf_bytes(
                 "missingPages": missing,
                 "splitMergeCandidates": split_merge,
                 "diffCount": len(diffs),
+                "eventCount": len(difference_events),
+                "substantiveEventCount": sum(1 for e in difference_events if e.get("isSubstantive")),
                 "highRiskCount": high_risk,
                 "reviewCount": review_count,
                 "noiseTiers": noise_tiers,
@@ -1325,6 +2002,9 @@ def compare_pdf_bytes(
                 "logicalTables": logical_tables_summary,
                 "globalReflow": global_reflow_summary,
                 "visualAudit": visual_audit_summary,
+                "semanticRoiVisual": {
+                    k: v for k, v in semantic_roi_report.items() if k != "uninspectedRegions"
+                },
                 "policy": policy_info.to_dict(),
                 "comparisonScopes": {
                     "contentAndVisual": {
@@ -1344,6 +2024,7 @@ def compare_pdf_bytes(
             },
             "pageMatches": pairs,
             "diffs": diffs,
+            "differenceEvents": difference_events,
             "diffCards": diff_cards,
             "rawEvidences": ledger.export_raw_evidences(),
             "evidenceRelations": ledger.export_edges(),
@@ -1353,6 +2034,7 @@ def compare_pdf_bytes(
             "preflight": {"old": old_view, "new": new_view},
             "aiObservability": ai_observability,
             "stageTimingsMs": stage_timings_ms,
+            "performance": performance_summary,
             "limitations": list(LIMITATIONS),
             "error": "",
         }

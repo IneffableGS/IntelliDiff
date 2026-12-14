@@ -45,7 +45,10 @@ _DELIM_RE = re.compile(r"[：:，,。、；;（）()\s]")
 _EXCLUSION_RE = re.compile(r"(?:责任免除|除外责任|不承担给付|免责|不予赔付|不在保障范围)")
 _COVERAGE_RE = re.compile(r"(?:保险责任|保障范围|给付责任|身故保险金|全残保险金|满期保险金)")
 _ASSUMPTION_RE = re.compile(
-    r"(?:投保条件|投保年龄|交费期间|保险期间|犹豫期|等待期|演示假设|演示利率|假设|保底利率|结算利率)"
+    r"(?:投保条件|投保范围|投保年龄|交费方式|交费期间|保险期间|犹豫期|等待期|演示假设|演示利率|假设|保底利率|结算利率)"
+)
+_PAYOUT_STRONG_RE = re.compile(
+    r"(?:给付比例|计算公式|给付系数|\d+(?:\.\d+)?%)"
 )
 _PAYOUT_RE = re.compile(
     r"(?:给付比例|计算公式|给付系数|基本保额|已交保费|现金价值|利益演示|\d+(?:\.\d+)?%)"
@@ -81,23 +84,26 @@ def _unwrap_manual_lines(text: str) -> list[str]:
     if not raw_lines:
         return []
     merged: list[str] = []
+    last_raw = ""
     for ln in raw_lines:
         if not merged:
             merged.append(ln)
+            last_raw = ln
             continue
         prev = merged[-1]
         prev_rstrip = prev.rstrip()
+        last_rstrip = last_raw.rstrip()
         unclosed_book = prev.count("《") > prev.count("》")
         unclosed_paren = prev.count("（") > prev.count("）") or prev.count("(") > prev.count(")")
-        is_prev_heading = (
-            (prev_rstrip.startswith("【") and prev_rstrip.endswith("】"))
-            or len(normalize_text(prev)) <= 12
+        is_prev_short_or_heading = (
+            (last_rstrip.startswith("【") and last_rstrip.endswith("】"))
+            or len(normalize_text(last_raw)) <= 14
         )
         prev_hard_end = bool(prev_rstrip) and prev_rstrip[-1] in _HARD_END_CHARS
         nxt_new_struct = bool(_NEW_LINE_ITEM_RE.match(ln))
         if unclosed_book or (
             not prev_hard_end
-            and not is_prev_heading
+            and not is_prev_short_or_heading
             and (unclosed_paren or not nxt_new_struct)
         ):
             need_sp = (
@@ -110,6 +116,7 @@ def _unwrap_manual_lines(text: str) -> list[str]:
             merged[-1] = prev_rstrip + (" " if need_sp else "") + ln
         else:
             merged.append(ln)
+        last_raw = ln
     return merged
 
 
@@ -131,9 +138,11 @@ def _find_snippet(
             if not m:
                 continue
             if capture_line:
-                # If the matched line is only a bare section heading (e.g. "➢ 保险责任"), attach the first substantive line below it.
+                # If the matched line is only a bare section heading (e.g. "➢ 保险责任", no KV value after colon),
+                # attach the first substantive line below it.
                 core_head = _BARE_SECTION_STRIP_RE.sub("", line)
-                if len(core_head) <= 10 and idx + 1 < len(lines):
+                has_kv_value = bool(re.search(r"[：:]\s*\S", core_head))
+                if not has_kv_value and len(core_head) <= 10 and idx + 1 < len(lines):
                     nxt_line = lines[idx + 1]
                     if not (nxt_line.startswith("【") and nxt_line.endswith("】")):
                         combined = f"{core_head}：{nxt_line}"
@@ -363,10 +372,72 @@ class ProductManualPolicy(BaseDocumentPolicy):
         old_unwrapped = _unwrap_manual_pages(old_page_texts)
         new_unwrapped = _unwrap_manual_pages(new_page_texts)
 
+        multi_clause_fields = {"EligibilityCondition", "BenefitScope", "Exclusions", "PayoutFormula"}
+        _section_headers = {
+            "BenefitScope": re.compile(r"(?:【\s*保险责任\s*】|^\s*[➢•·\-]?\s*保险责任\s*$)", re.M),
+            "Exclusions": re.compile(r"(?:【\s*责任免除\s*】|^\s*[➢•·\-]?\s*责任免除\s*$)", re.M),
+            "EligibilityCondition": re.compile(r"(?:【\s*投保须知\s*】|^\s*[➢•·\-]?\s*投保条件)", re.M),
+            "PayoutFormula": _PAYOUT_STRONG_RE,
+        }
+        _section_stop_re = re.compile(r"^\s*(?:【[^】]{2,12}】|[➢•·]\s*(?:保险责任|责任免除|犹豫期|退保|利益演示|投保须知|产品基本特征))")
+
+        def _collect_multi_evidence(
+            unwrapped: list[tuple[int, list[str]]],
+            field_key: str,
+            pat: re.Pattern[str],
+        ) -> list[tuple[int, str]]:
+            out: list[tuple[int, str]] = []
+            seen_norms: set[str] = set()
+            in_section = False
+            sec_re = _section_headers.get(field_key)
+            for pno, lines in unwrapped:
+                for line in lines:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    if sec_re is not None and sec_re.search(s):
+                        in_section = True
+                    elif in_section and _section_stop_re.match(s):
+                        in_section = False
+                    if in_section or pat.search(s):
+                        nm = normalize_text(s)
+                        if len(nm) >= 4 and nm not in seen_norms:
+                            seen_norms.add(nm)
+                            out.append((pno, s[:160]))
+                            if len(out) >= 40:
+                                return out
+            return out
+
         for field_key, field_label, pattern, capture_line in specs:
             if field_key == "DisclaimerNote":
                 old_val, old_page = _find_sentence_snippet(old_unwrapped, pattern)
                 new_val, new_page = _find_sentence_snippet(new_unwrapped, pattern)
+            elif field_key == "PayoutFormula":
+                old_val, old_page = _find_snippet(
+                    old_page_texts,
+                    _PAYOUT_STRONG_RE,
+                    capture_line=capture_line,
+                    unwrapped_pages=old_unwrapped,
+                )
+                new_val, new_page = _find_snippet(
+                    new_page_texts,
+                    _PAYOUT_STRONG_RE,
+                    capture_line=capture_line,
+                    unwrapped_pages=new_unwrapped,
+                )
+                if not old_val and not new_val:
+                    old_val, old_page = _find_snippet(
+                        old_page_texts,
+                        pattern,
+                        capture_line=capture_line,
+                        unwrapped_pages=old_unwrapped,
+                    )
+                    new_val, new_page = _find_snippet(
+                        new_page_texts,
+                        pattern,
+                        capture_line=capture_line,
+                        unwrapped_pages=new_unwrapped,
+                    )
             else:
                 old_val, old_page = _find_snippet(
                     old_page_texts,
@@ -399,16 +470,44 @@ class ProductManualPolicy(BaseDocumentPolicy):
             elif field_key == "InsurerName":
                 meta["insurerName"] = new_val or old_val
 
-            if not old_val and not new_val:
+            old_ev_list: list[tuple[int, str]] = []
+            new_ev_list: list[tuple[int, str]] = []
+            multi_mismatch_old = ""
+            multi_mismatch_new = ""
+            if field_key in multi_clause_fields:
+                old_ev_list = _collect_multi_evidence(old_unwrapped, field_key, pattern)
+                new_ev_list = _collect_multi_evidence(new_unwrapped, field_key, pattern)
+                old_norm_set = {normalize_text(txt) for _p, txt in old_ev_list}
+                new_norm_set = {normalize_text(txt) for _p, txt in new_ev_list}
+                only_old = [txt for _p, txt in old_ev_list if normalize_text(txt) not in new_norm_set]
+                only_new = [txt for _p, txt in new_ev_list if normalize_text(txt) not in old_norm_set]
+                if only_old or only_new:
+                    multi_mismatch_old = only_old[0] if only_old else ""
+                    multi_mismatch_new = only_new[0] if only_new else ""
+
+            if not old_val and not new_val and not old_ev_list and not new_ev_list:
                 if allow_both_absent_match:
                     status = "MATCH"
                     note = "新旧产品说明书均未载明该条目"
                 else:
                     status = "XML_ONLY"
                     note = "新旧产品说明书均未抽取到该特征词"
-            elif normalize_text(old_val) == normalize_text(new_val):
+            elif (
+                normalize_text(old_val) == normalize_text(new_val)
+                and not multi_mismatch_old
+                and not multi_mismatch_new
+            ):
                 status = "MATCH"
-                note = "新旧产品说明书该要素一致"
+                if old_ev_list:
+                    note = f"新旧产品说明书该要素全部 {len(old_ev_list)} 条关联条款证据一致"
+                else:
+                    note = "新旧产品说明书该要素一致"
+            elif normalize_text(old_val) == normalize_text(new_val) and (multi_mismatch_old or multi_mismatch_new):
+                status = "NEW_PLATFORM_ERR"
+                note = (
+                    f"首条一致，但后续关联条款存在差异"
+                    f"（旧版：{multi_mismatch_old[:50] or '无'} vs 新版：{multi_mismatch_new[:50] or '无'}）"
+                )
             elif old_val and not new_val:
                 status = "NEW_PLATFORM_ERR"
                 note = f"新版未检出（旧版：{old_val}）"
@@ -430,12 +529,19 @@ class ProductManualPolicy(BaseDocumentPolicy):
                     "newPage": new_page,
                     "status": status,
                     "note": note,
+                    "evidenceCountOld": len(old_ev_list) if old_ev_list else (1 if old_val else 0),
+                    "evidenceCountNew": len(new_ev_list) if new_ev_list else (1 if new_val else 0),
                 }
             )
 
-        # BenefitTableSummary row — honestly reflect logical table counts, row counts, and cell diff counts
+        # BenefitTableSummary row — honest multi-table check (NEVER hardcode MATCH when logical_tables is empty!)
         lt_list = list(logical_tables or [])
         lt_count = len(lt_list)
+        old_full_text = "\n".join(txt for _p, txt in old_page_texts)
+        new_full_text = "\n".join(txt for _p, txt in new_page_texts)
+        _table_mention_re = re.compile(r"(?:利益演示|现金价值|给付比例|演示表|如下表)")
+        old_mentions_tbl = bool(_table_mention_re.search(old_full_text))
+        new_mentions_tbl = bool(_table_mention_re.search(new_full_text))
         if lt_count > 0:
             rows_old = sum(int(t.get("rowsOld") or 0) for t in lt_list)
             rows_new = sum(int(t.get("rowsNew") or 0) for t in lt_list)
@@ -450,13 +556,22 @@ class ProductManualPolicy(BaseDocumentPolicy):
             else:
                 t_status = "MATCH"
                 t_note = f"{lt_count} 张逻辑表（含跨页拼接表）共 {rows_old} 行逐格核验一致"
+        elif old_mentions_tbl or new_mentions_tbl:
+            old_t_page = 1
+            new_t_page = 1
+            old_t_val = "提及表格但未提取到逻辑表" if old_mentions_tbl else "未提及表格"
+            new_t_val = "提及表格但未提取到逻辑表" if new_mentions_tbl else "未提及表格"
+            t_status = "NEW_PLATFORM_ERR" if old_mentions_tbl and not new_mentions_tbl else (
+                "OLD_PLATFORM_DIFF" if new_mentions_tbl and not old_mentions_tbl else "XML_ONLY"
+            )
+            t_note = "正文提及利益演示/给付表但逻辑表列表为空，无法确认表格一致（Fail-Closed）"
         else:
             old_t_page = 1
             new_t_page = 1
-            old_t_val = "已提取正文表"
-            new_t_val = "已提取正文表"
-            t_status = "MATCH"
-            t_note = "利益演示表结构按逻辑表逐格比对（具体数值差异见 diffs 列表）"
+            old_t_val = "不适用（无表格）"
+            new_t_val = "不适用（无表格）"
+            t_status = "MATCH" if allow_both_absent_match else "XML_ONLY"
+            t_note = "新旧产品说明书均未检出表格及利益演示表特征"
 
         checks.append(
             {
@@ -546,7 +661,11 @@ class ProductManualPolicy(BaseDocumentPolicy):
             title_overlap
             or "quoted_title_change" in (ev.get("reasons") or [])
             or _TITLE_BOOK_RE.search(changed_joined)
-            or any(s for s in changed_spans if "传家宝" in f"{s.get('old','')}{s.get('new','')}" or "条款" in f"{old_text}{new_text}")
+            or any(
+                s
+                for s in changed_spans
+                if any(kw in f"{old_text}{new_text}" for kw in ("条款", "说明书", "终身寿险", "年金保险", "疾病保险"))
+            )
         ):
             ev.setdefault("originalRisk", orig_risk)
             ev["policyCategory"] = "formal_clause_title"

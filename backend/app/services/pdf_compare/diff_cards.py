@@ -52,7 +52,9 @@ def classify_noise_tier(diff: dict[str, Any]) -> str:
         return "informational"
     if risk == "high":
         return "substantive"
-    if dtype in {"business_content", "text", "table_data", "page_structure"} and risk == "medium":
+    if dtype == "page_structure" and kind in {"split_candidate", "merge_candidate", "nm_reflow_group"} and bool(ev.get("reflowVerified")):
+        return "review"
+    if dtype in {"business_content", "text", "table_data", "page_structure", "graphic", "pdf_object"} and risk == "medium":
         return "substantive"
     if bool(diff.get("needsReview")):
         return "review"

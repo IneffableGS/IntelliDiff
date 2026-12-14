@@ -106,7 +106,7 @@ def is_substantive_uninspected_region(region: dict[str, Any]) -> bool:
     if reason == "small_uncovered_image_no_ocr":
         return False
     module = str(region.get("module") or "")
-    return module in {"text", "tables", "visual", "objects", "qr", "alignment", "ocr"}
+    return module in {"text", "tables", "vectors", "stamps", "visual", "objects", "qr", "alignment", "ocr"}
 
 
 def is_coverage_complete_for_pass(
@@ -119,6 +119,8 @@ def is_coverage_complete_for_pass(
     for key in ("tables", "vectors", "images", "visual", "objects", "qr"):
         if normalize_coverage_state(cov.get(key)) not in {"verified", "not_present"}:
             return False
+    if "stamps" in cov and normalize_coverage_state(cov.get("stamps")) not in {"verified", "not_present", "not_needed"}:
+        return False
     if normalize_coverage_state(cov.get("ocr")) not in {"verified", "not_needed"}:
         return False
     if normalize_coverage_state(cov.get("integrity")) not in {"verified", "not_present", "partial_gm"}:

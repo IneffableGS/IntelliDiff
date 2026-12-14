@@ -69,6 +69,7 @@ def _normalized_shift(
 
 
 _QUOTED_TITLE_RE = re.compile(r"《[^》]{2,80}》")
+_LIST_PREFIX_RE = re.compile(r"\d{1,2}[.,、)]")
 
 
 def _span_overlaps_entity_or_title(text_norm: str, start: int, end: int) -> str:
@@ -156,7 +157,7 @@ def _classify_with_evidence(
     if old_norm and new_norm and len(spans) == 1:
         sp = spans[0]
         added_or_removed = sp["old"] or sp["new"]
-        if (not sp["old"] or not sp["new"]) and re.fullmatch(r"\d{1,2}[.,、)]", added_or_removed):
+        if (not sp["old"] or not sp["new"]) and _LIST_PREFIX_RE.fullmatch(added_or_removed):
             src_str = old_norm if sp["old"] else new_norm
             span_start, span_end = sp["oldSpan"] if sp["old"] else sp["newSpan"]
             prev_ch = src_str[span_start - 1] if span_start > 0 else ""
@@ -426,75 +427,173 @@ def _align(
         mid_ops = [("delete", prefix + i, -1) for i in range(mid_old_len)]
         return prefix_ops + mid_ops + suffix_ops
 
-    # 短文本用编辑距离矩阵，避免整页拼接后丢掉位置。
-    rows = mid_old_len + 1
-    cols = mid_new_len + 1
-    score = [[0.0] * cols for _ in range(rows)]
-    back = [[""] * cols for _ in range(rows)]
-    for i in range(1, rows):
-        score[i][0] = score[i - 1][0] - 0.6
-        back[i][0] = "delete"
-    for j in range(1, cols):
-        score[0][j] = score[0][j - 1] - 0.6
-        back[0][j] = "insert"
-    for i in range(1, rows):
-        oi = prefix + i - 1
-        ltxt, lnorm, lbox, _lf = old_meta[oi]
-        l_footer = old_footers[oi]
+    # 预计算 KV 前缀（从 O(N*M) 内层正则+归一化降至 O(N+M) + O(1) 字符串等值判断）
+    old_kv_prefixes = [
+        normalize_text(m.group(0)) if (m := BUSINESS_KV_LABEL_RE.match(item[0] or "")) else ""
+        for item in old_meta
+    ]
+    new_kv_prefixes = [
+        normalize_text(m.group(0)) if (m := BUSINESS_KV_LABEL_RE.match(item[0] or "")) else ""
+        for item in new_meta
+    ]
+
+    def _align_slice(o_start: int, o_end: int, n_start: int, n_end: int) -> list[tuple[str, int, int]]:
+        sl_o = o_end - o_start
+        sl_n = n_end - n_start
+        if sl_o == 0 and sl_n == 0:
+            return []
+        if sl_o == 0:
+            return [("insert", -1, n_start + j) for j in range(sl_n)]
+        if sl_n == 0:
+            return [("delete", o_start + i, -1) for i in range(sl_o)]
+
+        rows = sl_o + 1
+        cols = sl_n + 1
+        score = [[0.0] * cols for _ in range(rows)]
+        back = [[""] * cols for _ in range(rows)]
+        for i in range(1, rows):
+            score[i][0] = score[i - 1][0] - 0.6
+            back[i][0] = "delete"
         for j in range(1, cols):
-            nj = prefix + j - 1
-            rtxt, rnorm, rbox, _rf = new_meta[nj]
-            if lnorm == rnorm:
-                match_gain = 1.0
-            elif l_footer != new_footers[nj]:
-                # 严禁把页脚页码与正文/表格数值强配为 replace（< -1.20 迫使拆为 delete + insert）
-                match_gain = -1.35
-            else:
-                short_len = min(len(lnorm), len(rnorm))
-                long_len = max(len(lnorm), len(rnorm), 1)
-                len_ratio = long_len / float(max(1, short_len))
-                colocated = is_one_to_one and _is_spatially_colocated(lbox, rbox, old_size, new_size)
-                same_kv = _shared_kv_prefix(ltxt, rtxt)
-                if (colocated and len_ratio <= 4.0) or same_kv:
-                    dist = Levenshtein.normalized_distance(lnorm, rnorm)
-                    sim = 1.0 - dist
-                    match_gain = max(-0.40, 0.15 + 0.45 * sim)
+            score[0][j] = score[0][j - 1] - 0.6
+            back[0][j] = "insert"
+        for i in range(1, rows):
+            oi = o_start + i - 1
+            _ltxt, lnorm, lbox, _lf = old_meta[oi]
+            l_len = len(lnorm)
+            l_footer = old_footers[oi]
+            l_kv = old_kv_prefixes[oi]
+            prev_row = score[i - 1]
+            cur_row = score[i]
+            cur_back = back[i]
+            for j in range(1, cols):
+                nj = n_start + j - 1
+                _rtxt, rnorm, rbox, _rf = new_meta[nj]
+                if lnorm == rnorm:
+                    match_gain = 1.0
+                elif l_footer != new_footers[nj]:
+                    # 严禁把页脚页码与正文/表格数值强配为 replace（< -1.20 迫使拆为 delete + insert）
+                    match_gain = -1.35
                 else:
-                    min_sim = 0.45 if short_len < 6 else 0.35
-                    if (short_len / float(long_len)) < min_sim:
-                        match_gain = -1.35
-                    else:
-                        dist = Levenshtein.normalized_distance(
-                            lnorm, rnorm, score_cutoff=1.0 - min_sim + 1e-6
-                        )
+                    r_len = len(rnorm)
+                    short_len = l_len if l_len < r_len else r_len
+                    long_len = (r_len if l_len < r_len else l_len) or 1
+                    len_ratio = long_len / float(short_len or 1)
+                    colocated = is_one_to_one and _is_spatially_colocated(lbox, rbox, old_size, new_size)
+                    same_kv = bool(l_kv) and l_kv == new_kv_prefixes[nj]
+                    if (colocated and len_ratio <= 4.0) or same_kv:
+                        dist = Levenshtein.normalized_distance(lnorm, rnorm)
                         sim = 1.0 - dist
-                        if sim < min_sim:
+                        match_gain = max(-0.40, 0.15 + 0.45 * sim)
+                    else:
+                        min_sim = 0.45 if short_len < 6 else 0.35
+                        if (short_len / float(long_len)) < min_sim:
                             match_gain = -1.35
                         else:
-                            match_gain = 0.55 - dist
-            choices = [
-                (score[i - 1][j - 1] + match_gain, "match" if lnorm == rnorm else "replace"),
-                (score[i - 1][j] - 0.6, "delete"),
-                (score[i][j - 1] - 0.6, "insert"),
-            ]
-            best_score, best_op = max(choices, key=lambda item: item[0])
-            score[i][j] = best_score
-            back[i][j] = best_op
-    mid_ops = []
-    i, j = mid_old_len, mid_new_len
-    while i > 0 or j > 0:
-        op = back[i][j] or ("delete" if i else "insert")
-        if op in {"match", "replace"}:
-            mid_ops.append((op, prefix + i - 1, prefix + j - 1))
-            i -= 1
-            j -= 1
-        elif op == "delete":
-            mid_ops.append(("delete", prefix + i - 1, -1))
-            i -= 1
-        else:
-            mid_ops.append(("insert", -1, prefix + j - 1))
-            j -= 1
-    mid_ops.reverse()
+                            dist = Levenshtein.normalized_distance(
+                                lnorm, rnorm, score_cutoff=1.0 - min_sim + 1e-6
+                            )
+                            sim = 1.0 - dist
+                            if sim < min_sim:
+                                match_gain = -1.35
+                            else:
+                                match_gain = 0.55 - dist
+                diag_sc = prev_row[j - 1] + match_gain
+                del_sc = prev_row[j] - 0.6
+                ins_sc = cur_row[j - 1] - 0.6
+                if diag_sc >= del_sc and diag_sc >= ins_sc:
+                    cur_row[j] = diag_sc
+                    cur_back[j] = "match" if lnorm == rnorm else "replace"
+                elif del_sc >= ins_sc:
+                    cur_row[j] = del_sc
+                    cur_back[j] = "delete"
+                else:
+                    cur_row[j] = ins_sc
+                    cur_back[j] = "insert"
+        out_ops: list[tuple[str, int, int]] = []
+        i, j = sl_o, sl_n
+        while i > 0 or j > 0:
+            op = back[i][j] or ("delete" if i else "insert")
+            if op in {"match", "replace"}:
+                out_ops.append((op, o_start + i - 1, n_start + j - 1))
+                i -= 1
+                j -= 1
+            elif op == "delete":
+                out_ops.append(("delete", o_start + i - 1, -1))
+                i -= 1
+            else:
+                out_ops.append(("insert", -1, n_start + j - 1))
+                j -= 1
+        out_ops.reverse()
+        return out_ops
+
+    # 超大块（>2500 单元对）按单调唯一精确锚点无损分治，避免长条款页 O(N*M) 编辑距离爆炸
+    if mid_old_len * mid_new_len > 2500:
+        old_counts: dict[str, int] = {}
+        new_counts: dict[str, int] = {}
+        for oi in range(prefix, mid_old_end):
+            nm = old_norms[oi]
+            if len(nm) >= 10 and not old_footers[oi]:
+                old_counts[nm] = old_counts.get(nm, 0) + 1
+        for nj in range(prefix, mid_new_end):
+            nm = new_norms[nj]
+            if len(nm) >= 10 and not new_footers[nj]:
+                new_counts[nm] = new_counts.get(nm, 0) + 1
+        new_unique_pos = {
+            new_norms[nj]: nj
+            for nj in range(prefix, mid_new_end)
+            if not new_footers[nj]
+            and new_counts.get(new_norms[nj]) == 1
+            and old_counts.get(new_norms[nj]) == 1
+        }
+        raw_anchors = [
+            (oi, new_unique_pos[old_norms[oi]])
+            for oi in range(prefix, mid_old_end)
+            if not old_footers[oi] and old_norms[oi] in new_unique_pos
+        ]
+        # Patience / LIS on new index to keep strictly monotone exact anchors
+        if len(raw_anchors) >= 2:
+            import bisect
+
+            tails: list[int] = []
+            tail_idx: list[int] = []
+            prev_idx = [-1] * len(raw_anchors)
+            for k, (_oi, nj) in enumerate(raw_anchors):
+                pos = bisect.bisect_left(tails, nj)
+                if pos == len(tails):
+                    tails.append(nj)
+                    tail_idx.append(k)
+                else:
+                    tails[pos] = nj
+                    tail_idx[pos] = k
+                if pos > 0:
+                    prev_idx[k] = tail_idx[pos - 1]
+            lis_anchors: list[tuple[int, int]] = []
+            cur_k = tail_idx[-1]
+            while cur_k >= 0:
+                lis_anchors.append(raw_anchors[cur_k])
+                cur_k = prev_idx[cur_k]
+            lis_anchors.reverse()
+
+            # 仅当至少存在 2 个单调锚点且确实切分缩小了最大子问题规模时才分段对齐，否则回退全量 _align_slice
+            if len(lis_anchors) >= 2:
+                max_sub = 0
+                prev_o, prev_n = prefix, prefix
+                for a_o, a_n in lis_anchors:
+                    max_sub = max(max_sub, (a_o - prev_o) * (a_n - prev_n))
+                    prev_o, prev_n = a_o + 1, a_n + 1
+                max_sub = max(max_sub, (mid_old_end - prev_o) * (mid_new_end - prev_n))
+                if max_sub < (mid_old_len * mid_new_len):
+                    mid_ops: list[tuple[str, int, int]] = []
+                    cur_o, cur_n = prefix, prefix
+                    for a_o, a_n in lis_anchors:
+                        mid_ops.extend(_align_slice(cur_o, a_o, cur_n, a_n))
+                        mid_ops.append(("match", a_o, a_n))
+                        cur_o, cur_n = a_o + 1, a_n + 1
+                    mid_ops.extend(_align_slice(cur_o, mid_old_end, cur_n, mid_new_end))
+                    return prefix_ops + mid_ops + suffix_ops
+
+    mid_ops = _align_slice(prefix, mid_old_end, prefix, mid_new_end)
     return prefix_ops + mid_ops + suffix_ops
 
 
@@ -666,6 +765,7 @@ def diff_matched_pages(
     verified_new_table_boxes: dict[int, list[list[float]]] | None = None,
     matched_table_pairs: list[dict[str, Any]] | None = None,
     reflow_audit_out: list[dict[str, Any]] | None = None,
+    all_pairs: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     old_map = _page_by_number(old_pages)
     new_map = _page_by_number(new_pages)
@@ -736,6 +836,11 @@ def diff_matched_pages(
                 f"{old_lbl}（跨页合并源页）" if old_lbl else "",
                 f"{new_lbl}（跨页合并对应页）" if new_lbl else "",
             )
+        if relation_name == "nm_reflow_group":
+            return (
+                f"{old_lbl}（有界跨页重排源页组）" if old_lbl else "",
+                f"{new_lbl}（有界跨页重排对应页组）" if new_lbl else "",
+            )
         if relation_name == "unreadable":
             return (
                 f"{old_lbl}（页面不可读或解析异常）" if old_lbl else "",
@@ -748,7 +853,7 @@ def diff_matched_pages(
 
     for pair_idx, pair in enumerate(pairs):
         relation = pair["relation"]
-        if relation in {"uncertain", "split_candidate", "merge_candidate", "unreadable"}:
+        if relation in {"uncertain", "split_candidate", "merge_candidate", "nm_reflow_group", "unreadable"}:
             match_old_text, match_new_text = _describe_page_match(relation, pair)
             diffs.append(
                 _make(
@@ -1002,7 +1107,7 @@ def diff_matched_pages(
                     },
                 )
             )
-        elif relation in {"split_candidate", "merge_candidate"}:
+        elif relation in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
             # Fallback only when Global Reflow hit _MAX_REFLOW_DP_CELLS cap
             old_stream = [
                 (
@@ -1086,7 +1191,8 @@ def diff_matched_pages(
                         )
                     )
 
-    confident = [pair for pair in pairs if pair["relation"] == "one_to_one" and pair.get("confident")]
+    order_source_pairs = all_pairs if all_pairs is not None else pairs
+    confident = [pair for pair in order_source_pairs if pair["relation"] == "one_to_one" and pair.get("confident")]
     ordered = sorted(confident, key=lambda pair: pair["oldPage"] or 0)
     new_order = [pair["newPage"] for pair in ordered]
     # 插页或删页会改变页码，但保留的对应页仍然递增。只有对应新页不再按旧页顺序递增，才记顺序变化。

@@ -172,38 +172,13 @@ def _can_use_process_pool(
 
 
 def _batch_host_memory_gib() -> float:
-    """Best-effort total host RAM in GiB (Linux /proc/meminfo & Windows GlobalMemoryStatusEx)."""
+    """Best-effort effective host/cgroup RAM in GiB (cgroup v1/v2, Linux /proc/meminfo, Windows)."""
     try:
-        if sys.platform.startswith("linux"):
-            for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
-                if line.startswith("MemTotal:"):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        return int(parts[1]) / (1024.0 * 1024.0)
-        elif sys.platform == "win32":
-            import ctypes
-            from ctypes import wintypes
+        from app.services.execution_governance import detect_host_resources
 
-            class MemoryStatusEx(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", wintypes.DWORD),
-                    ("dwMemoryLoad", wintypes.DWORD),
-                    ("ullTotalPhys", ctypes.c_uint64),
-                    ("ullAvailPhys", ctypes.c_uint64),
-                    ("ullTotalPageFile", ctypes.c_uint64),
-                    ("ullAvailPageFile", ctypes.c_uint64),
-                    ("ullTotalVirtual", ctypes.c_uint64),
-                    ("ullAvailVirtual", ctypes.c_uint64),
-                    ("ullAvailExtendedVirtual", ctypes.c_uint64),
-                ]
-
-            stat = MemoryStatusEx()
-            stat.dwLength = ctypes.sizeof(stat)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                return float(stat.ullTotalPhys) / (1024.0**3)
+        return float(detect_host_resources().effective_memory_gib)
     except Exception:
-        pass
-    return 0.0
+        return 0.0
 
 
 def resolve_batch_concurrency(
@@ -212,15 +187,35 @@ def resolve_batch_concurrency(
     cpu_count: int | None = None,
     mem_gib: float | None = None,
 ) -> int:
-    """Resolve effective batch concurrency; 0=auto (<=4 cores or <=10GiB defaults to 1 slot)."""
+    """Resolve effective batch concurrency; 0=auto (<=4 effective cores or <=10GiB defaults to 1 slot)."""
     configured = int(getattr(settings, "batch_concurrency", 0) or 0)
     if configured > 0:
         return max(1, min(8, configured))
-    cpus = int(cpu_count) if cpu_count is not None else int(os.cpu_count() or 4)
-    mem = float(mem_gib) if mem_gib is not None else _batch_host_memory_gib()
-    if cpus <= 4 or (0.0 < mem <= 10.0):
-        return 1
-    return 2
+    from app.services.execution_governance import (
+        HostResourceSnapshot,
+        detect_host_resources,
+        resolve_dynamic_concurrency,
+    )
+
+    res = detect_host_resources()
+    if cpu_count is not None or mem_gib is not None:
+        eff_cpus = max(1, int(cpu_count)) if cpu_count is not None else res.effective_cpu_slots
+        eff_mem = float(mem_gib) if mem_gib is not None else res.effective_memory_gib
+        res = HostResourceSnapshot(
+            host_cpus=eff_cpus,
+            effective_cpus=float(eff_cpus),
+            effective_cpu_slots=eff_cpus,
+            host_memory_gib=eff_mem,
+            effective_memory_gib=eff_mem,
+            available_memory_gib=eff_mem if eff_mem > 0 else res.available_memory_gib,
+            swap_total_gib=res.swap_total_gib,
+            swap_free_gib=res.swap_free_gib,
+            cgroup_version=res.cgroup_version,
+            cpu_limited_by_cgroup=False,
+            memory_limited_by_cgroup=False,
+        )
+    conc, _reason = resolve_dynamic_concurrency(0, resources=res, max_cap=4)
+    return conc
 
 
 def compute_effective_batch_item_timeout(
@@ -262,14 +257,32 @@ def _format_timeout_diagnostics(
     elapsed_sec: float,
     progress_snap: dict[str, Any] | None,
     subprocess_mode: bool,
+    timeout_kind: str = "task_timeout",
+    timeout_reason: str = "",
 ) -> tuple[str, str]:
-    headline = (
-        f"单份合同比对子进程超时（超过 {effective_timeout} 秒），已强制终止隔离工作进程"
-        if subprocess_mode
-        else f"单份合同比对超时（超过 {effective_timeout} 秒）"
-    )
+    kind_label_map = {
+        "worker_startup_timeout": "子进程启动超时",
+        "progress_stall_timeout": "无有效进展停滞超时",
+        "stage_timeout": "单阶段执行超时",
+        "queue_timeout": "任务排队等待超时",
+        "task_timeout": "单份合同比对超时",
+    }
+    kind_label = kind_label_map.get(timeout_kind, "单份合同比对超时")
+    if timeout_reason:
+        headline = (
+            f"{kind_label}（{timeout_reason}），已强制终止隔离工作进程"
+            if subprocess_mode
+            else f"{kind_label}（{timeout_reason}）"
+        )
+    else:
+        headline = (
+            f"单份合同比对子进程超时（超过 {effective_timeout} 秒），已强制终止隔离工作进程"
+            if subprocess_mode
+            else f"单份合同比对超时（超过 {effective_timeout} 秒）"
+        )
     if not isinstance(progress_snap, dict) or not progress_snap:
         detail = (
+            f"timeoutKind={timeout_kind}\n"
             f"baseTimeoutSeconds={base_timeout}\n"
             f"effectiveTimeoutSeconds={effective_timeout}\n"
             f"elapsedSeconds={elapsed_sec:.1f}\n"
@@ -297,6 +310,7 @@ def _format_timeout_diagnostics(
         headline = f"{headline}；{'，'.join(suffix_parts)}"
 
     detail_lines = [
+        f"timeoutKind={timeout_kind}",
         f"baseTimeoutSeconds={base_timeout}",
         f"effectiveTimeoutSeconds={effective_timeout}",
         f"elapsedSeconds={elapsed_sec:.1f}",
@@ -879,6 +893,14 @@ def _execute_ready_bundles_unguarded(
     if ready and _can_use_process_pool(settings, storage, factory):
         from app.services import model_scene
         from app.services.batch_worker import run_policy_bundle_in_subprocess
+        from app.services.execution_governance import (
+            GLOBAL_RESOURCE_GOVERNOR,
+            ProgressStallTracker,
+            QueueTimeoutError,
+            SlotLease,
+            build_timeout_policy_from_settings,
+            terminate_process_tree,
+        )
 
         assert factory is not None
         storage_spec = _build_subprocess_storage_spec(storage)
@@ -887,7 +909,7 @@ def _execute_ready_bundles_unguarded(
         max_workers = max(1, effective_concurrency)
         max_tasks = max(1, int(getattr(settings, "batch_worker_max_tasks_per_child", 8) or 8))
         mp_ctx = multiprocessing.get_context("spawn")
-        s3_pfx = settings.s3_prefix if settings.s3_prefix.endswith("/") else f"{settings.s3_prefix}/"
+        timeout_policy = build_timeout_policy_from_settings(settings, task_kind="batch")
 
         def _make_slot_pool() -> ProcessPoolExecutor:
             return ProcessPoolExecutor(
@@ -903,6 +925,7 @@ def _execute_ready_bundles_unguarded(
             for proc in procs:
                 try:
                     if proc is not None and proc.is_alive():
+                        terminate_process_tree(getattr(proc, "pid", None), grace_seconds=0.15)
                         proc.kill()
                 except Exception:  # noqa: BLE001
                     pass
@@ -917,16 +940,46 @@ def _execute_ready_bundles_unguarded(
             except Exception:  # noqa: BLE001
                 pass
 
-        def _acquire_global_slot(limit: int) -> bool:
-            global _GLOBAL_ACTIVE_BATCH_SLOTS
-            with _GLOBAL_BATCH_SLOT_LOCK:
-                if _GLOBAL_ACTIVE_BATCH_SLOTS >= limit:
-                    return False
-                _GLOBAL_ACTIVE_BATCH_SLOTS += 1
-                return True
+        large_doc_threshold = max(20, int(getattr(settings, "compare_large_doc_page_threshold", 60) or 60))
 
-        def _release_global_slot() -> None:
+        def _estimate_bundle_pages(bnd: PolicyBundle) -> int:
+            local_p = str(getattr(bnd, "old_local_path", "") or "").strip()
+            if not local_p:
+                return 0
+            try:
+                import pymupdf
+
+                if not Path(local_p).is_file():
+                    return 0
+                doc = pymupdf.open(local_p)
+                try:
+                    return int(doc.page_count or 0)
+                finally:
+                    doc.close()
+            except Exception:
+                return 0
+
+        def _try_acquire_global_lease(limit: int, *, estimated_pages: int = 0) -> SlotLease | None:
             global _GLOBAL_ACTIVE_BATCH_SLOTS
+            initial_phase = "fetch" if int(estimated_pages or 0) <= 0 else "compute"
+            try:
+                lease = GLOBAL_RESOURCE_GOVERNOR.acquire(
+                    task_kind="batch",
+                    requested_max_slots=limit,
+                    estimated_pages=estimated_pages,
+                    large_doc_page_threshold=large_doc_threshold,
+                    queue_timeout_seconds=0.12,
+                    phase=initial_phase,
+                )
+            except QueueTimeoutError:
+                return None
+            with _GLOBAL_BATCH_SLOT_LOCK:
+                _GLOBAL_ACTIVE_BATCH_SLOTS += 1
+            return lease
+
+        def _release_global_lease(lease: SlotLease | None) -> None:
+            global _GLOBAL_ACTIVE_BATCH_SLOTS
+            GLOBAL_RESOURCE_GOVERNOR.release(lease)
             with _GLOBAL_BATCH_SLOT_LOCK:
                 _GLOBAL_ACTIVE_BATCH_SLOTS = max(0, _GLOBAL_ACTIVE_BATCH_SLOTS - 1)
 
@@ -936,6 +989,7 @@ def _execute_ready_bundles_unguarded(
             *,
             detail: str = "",
             last_progress: dict[str, Any] | None = None,
+            timeout_kind: str = "",
         ) -> None:
             result_prefix = build_verify_result_prefix(
                 settings.s3_prefix, bnd.yyyy, bnd.mm, bnd.dd, bnd.policy_no
@@ -948,6 +1002,8 @@ def _execute_ready_bundles_unguarded(
                     "newPdfKey": bnd.new_pdf_key,
                     "error": err_msg,
                 }
+                if timeout_kind:
+                    err_payload["timeoutKind"] = timeout_kind
                 if detail:
                     err_payload["detail"] = detail
                 if isinstance(last_progress, dict) and last_progress:
@@ -965,7 +1021,7 @@ def _execute_ready_bundles_unguarded(
         # Per-slot single-worker pools: timeout or crash kills ONLY that slot's PID without disrupting healthy siblings.
         slot_pools: list[ProcessPoolExecutor | None] = [None] * max_workers
         free_slots: deque[int] = deque(range(max_workers))
-        in_flight: dict[Future[str], tuple[int, str, PolicyBundle, float, Path]] = {}
+        in_flight: dict[Future[str], tuple[int, str, PolicyBundle, float, Path, SlotLease | None, ProgressStallTracker]] = {}
         poll_interval = (
             min(2.0, max(0.25, float(item_timeout) / 2.0)) if item_timeout > 0 else 2.0
         )
@@ -978,7 +1034,12 @@ def _execute_ready_bundles_unguarded(
                             cancel_id, _ = queue.popleft()
                             _skip_cancelled(cancel_id)
                         break
-                    if not _acquire_global_slot(max_workers):
+                    peek_bundle = queue[0][1]
+                    lease = _try_acquire_global_lease(
+                        max_workers,
+                        estimated_pages=_estimate_bundle_pages(peek_bundle),
+                    )
+                    if lease is None:
                         if not in_flight:
                             time.sleep(0.25)
                             now_slot = time.monotonic()
@@ -1006,14 +1067,25 @@ def _execute_ready_bundles_unguarded(
                             asdict(next_bundle),
                             str(prog_path),
                             max_workers,
+                            lease.lease_id if lease is not None else "",
+                            GLOBAL_RESOURCE_GOVERNOR.lease_file_path_str(),
                         )
                     except Exception:
                         cleanup_batch_item_progress(prog_path)
-                        _release_global_slot()
+                        _release_global_lease(lease)
                         free_slots.appendleft(slot_idx)
                         queue.appendleft((next_id, next_bundle))
                         raise
-                    in_flight[fut] = (slot_idx, next_id, next_bundle, time.monotonic(), prog_path)
+                    submit_now = time.monotonic()
+                    in_flight[fut] = (
+                        slot_idx,
+                        next_id,
+                        next_bundle,
+                        submit_now,
+                        prog_path,
+                        lease,
+                        ProgressStallTracker(started_mono=submit_now),
+                    )
 
                 if not in_flight:
                     if queue:
@@ -1026,8 +1098,8 @@ def _execute_ready_bundles_unguarded(
                     return_when=FIRST_COMPLETED,
                 )
                 for fut in done:
-                    slot_idx, item_id, bundle, _submit_ts, prog_path = in_flight.pop(fut)
-                    _release_global_slot()
+                    slot_idx, item_id, bundle, _submit_ts, prog_path, lease, _tracker = in_flight.pop(fut)
+                    _release_global_lease(lease)
                     done_snap = read_batch_item_progress(prog_path)
                     cleanup_batch_item_progress(prog_path)
                     try:
@@ -1080,17 +1152,37 @@ def _execute_ready_bundles_unguarded(
 
                 if item_timeout > 0 and in_flight:
                     now_mono = time.monotonic()
-                    expired_futs: list[tuple[Future[str], int, float, dict[str, Any] | None]] = []
-                    for fut, (_sidx, _iid, _bnd, submit_ts, prog_path) in in_flight.items():
+                    expired_futs: list[tuple[Future[str], int, float, dict[str, Any] | None, str, str]] = []
+                    for fut, (_sidx, _iid, _bnd, submit_ts, prog_path, lease, tracker) in in_flight.items():
                         elapsed_sec = now_mono - submit_ts
-                        if elapsed_sec <= item_timeout:
-                            continue
+                        if lease is not None:
+                            GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease)
                         eff_timeout, snap = _effective_timeout_for(prog_path)
-                        if eff_timeout > 0 and elapsed_sec > eff_timeout:
-                            expired_futs.append((fut, eff_timeout, elapsed_sec, snap))
-                    for fut, eff_timeout, elapsed_sec, snap in expired_futs:
-                        slot_idx, iid, bnd, _submit_ts, prog_path = in_flight.pop(fut)
-                        _release_global_slot()
+                        if isinstance(snap, dict):
+                            tracker.observe(snap, now_mono=now_mono)
+                            if (
+                                lease is not None
+                                and lease.phase == "compute"
+                                and not lease.is_large_doc
+                                and tracker.max_pages >= large_doc_threshold
+                            ):
+                                GLOBAL_RESOURCE_GOVERNOR.upgrade_lease_pages(
+                                    lease,
+                                    tracker.max_pages,
+                                    large_doc_page_threshold=large_doc_threshold,
+                                )
+                        # Check granular timeouts (startup / progress stall / stage) when base timeout >= 30s
+                        granular_hit: tuple[str, str, float] | None = None
+                        if item_timeout >= 30:
+                            granular_hit = tracker.check_timeout(timeout_policy, now_mono=now_mono)
+                        if granular_hit is not None:
+                            t_kind, t_reason, t_limit = granular_hit
+                            expired_futs.append((fut, int(round(t_limit)), elapsed_sec, snap, t_kind, t_reason))
+                        elif eff_timeout > 0 and elapsed_sec > eff_timeout:
+                            expired_futs.append((fut, eff_timeout, elapsed_sec, snap, "task_timeout", ""))
+                    for fut, eff_timeout, elapsed_sec, snap, t_kind, t_reason in expired_futs:
+                        slot_idx, iid, bnd, _submit_ts, prog_path, lease, _tracker = in_flight.pop(fut)
+                        _release_global_lease(lease)
                         if slot_pools[slot_idx] is not None:
                             _kill_process_pool(slot_pools[slot_idx])  # type: ignore[arg-type]
                             slot_pools[slot_idx] = None
@@ -1106,12 +1198,15 @@ def _execute_ready_bundles_unguarded(
                                     elapsed_sec=elapsed_sec,
                                     progress_snap=latest_snap,
                                     subprocess_mode=True,
+                                    timeout_kind=t_kind,
+                                    timeout_reason=t_reason,
                                 )
                                 _upload_crash_error_json(
                                     bnd,
                                     timeout_msg,
                                     detail=timeout_detail,
                                     last_progress=latest_snap,
+                                    timeout_kind=t_kind,
                                 )
                                 _mark_unhandled_failure(
                                     rec_session,
@@ -1126,7 +1221,7 @@ def _execute_ready_bundles_unguarded(
                 popped = in_flight.pop(fut, None)
                 if popped is not None:
                     cleanup_batch_item_progress(popped[4])
-                _release_global_slot()
+                    _release_global_lease(popped[5])
             for idx, sp in enumerate(slot_pools):
                 if sp is not None:
                     if had_in_flight:

@@ -11,9 +11,11 @@ Extracts tables directly from PyMuPDF `page.get_drawings()` primitives + text sp
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left, bisect_right
 from typing import Any
 
+from app.services.pdf_compare.formula_ir import parse_cell_formula_ir
 from app.services.pdf_compare.normalize import normalize_text
 from app.services.pdf_compare.session import transform_bbox
 
@@ -258,6 +260,47 @@ def _spans_from_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _sort_cell_spans_visual_order(sps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order spans inside a table cell top-to-bottom by visual line, then left-to-right.
+
+    Uses vertical overlap / center-band clustering instead of fixed `round(y0 / 4.0)` quantization
+    so superscripts (e.g. `(1+2.5%)^(n-1)`) and subscripts remain on their parent visual line in
+    strict left-to-right reading order regardless of sub-point baseline jitter across PDF exporters.
+    """
+    if len(sps) <= 1:
+        return list(sps)
+    ordered_y = sorted(sps, key=lambda s: ((float(s["bbox"][1]) + float(s["bbox"][3])) * 0.5, float(s["bbox"][0])))
+    lines: list[dict[str, Any]] = []
+    for sp in ordered_y:
+        y0, y1 = float(sp["bbox"][1]), float(sp["bbox"][3])
+        h = max(1.0, y1 - y0)
+        cy = (y0 + y1) * 0.5
+        best_line = None
+        for ln in lines:
+            ov = min(y1, ln["y1"]) - max(y0, ln["y0"])
+            max_h = max(h, ln["h"])
+            # Superscripts/subscripts typically overlap or sit within 0.55x base line height of center
+            if ov > 0.0 or abs(cy - ln["cy"]) <= 0.55 * max_h:
+                best_line = ln
+                break
+        if best_line is not None:
+            best_line["spans"].append(sp)
+            # Track primary (tallest) span bounds so small superscripts don't drift the line band upward
+            if h >= best_line["h"]:
+                best_line["y0"] = min(best_line["y0"], y0)
+                best_line["y1"] = max(best_line["y1"], y1)
+                best_line["h"] = h
+                best_line["cy"] = cy
+        else:
+            lines.append({"y0": y0, "y1": y1, "h": h, "cy": cy, "spans": [sp]})
+    lines.sort(key=lambda ln: ln["cy"])
+    out: list[dict[str, Any]] = []
+    for ln in lines:
+        ln["spans"].sort(key=lambda s: float(s["bbox"][0]))
+        out.extend(ln["spans"])
+    return out
+
+
 def _cluster_grid_components(
     h_segs: list[tuple[float, float, float]],
     v_segs: list[tuple[float, float, float]],
@@ -437,38 +480,68 @@ def extract_vector_topology_tables(
                 captured_count += 1
 
         cell_texts: dict[int, str] = {}
+        cell_formula_map: dict[int, dict[str, Any] | None] = {}
         for root, sps in cell_spans.items():
-            sps_sorted = sorted(sps, key=lambda s: (round(float(s["bbox"][1]) / 4.0), float(s["bbox"][0])))
+            sps_sorted = _sort_cell_spans_visual_order(sps)
             cell_texts[root] = "".join(str(s.get("text") or "").strip() for s in sps_sorted)
+            r0, c0, r1, c1 = merged_bounds[root]
+            cx0, cy0, cx1, cy1 = xs[c0], ys[r0], xs[c1 + 1], ys[r1 + 1]
+            # Collect any interior horizontal rules strictly inside this cell (for fraction bars)
+            inner_h = [
+                (hy, hx0, hx1)
+                for hy, hx0, hx1 in hs_sorted
+                if cy0 + 3.0 < hy < cy1 - 3.0 and hx0 >= cx0 - 2.0 and hx1 <= cx1 + 2.0
+            ]
+            f_ir = parse_cell_formula_ir(sps_sorted, horizontal_rules=inner_h or None)
+            cell_formula_map[root] = f_ir if f_ir.get("hasFormula") else None
 
         # Build canonical dense grid propagating arbitrary-column rowspan/colspan cleanly
         raw_rows: list[list[str | None]] = []
         cell_boxes: list[list[list[float] | None]] = []
+        raw_formulas: list[list[dict[str, Any] | None]] = []
+        raw_spans_meta: list[list[dict[str, int]]] = []
         has_merged = any((b[2] > b[0] or b[3] > b[1]) for b in merged_bounds.values())
         for r in range(n_rows):
             row_vals: list[str | None] = []
             row_boxes: list[list[float] | None] = []
+            row_fms: list[dict[str, Any] | None] = []
+            row_meta: list[dict[str, int]] = []
             row_off = r * n_cols
             for c in range(n_cols):
                 root = _uf_find(row_off + c)
                 r0, c0, r1, c1 = merged_bounds[root]
                 txt = cell_texts.get(root, "")
+                f_ir = cell_formula_map.get(root)
                 # Propagate vertical rowspan text into all spanned body rows (every column, not only col 0!)
                 if r == r0 and c == c0:
                     row_vals.append(txt)
+                    row_fms.append(f_ir)
                 elif r > r0 and c == c0:
                     row_vals.append(txt)
+                    row_fms.append(f_ir)
                 elif c > c0:
                     # Horizontal colspan: preserve None on first rows so multi-row header folding works,
                     # and empty string on body rows to avoid duplicating amounts horizontally.
                     row_vals.append(None if r <= 2 else "")
+                    row_fms.append(None)
                 else:
                     row_vals.append("")
+                    row_fms.append(None)
                 row_boxes.append([xs[c0], ys[r0], xs[c1 + 1], ys[r1 + 1]])
+                row_meta.append({"rowspan": r1 - r0 + 1, "colspan": c1 - c0 + 1})
             raw_rows.append(row_vals)
             cell_boxes.append(row_boxes)
+            raw_formulas.append(row_fms)
+            raw_spans_meta.append(row_meta)
 
-        item = _as_table(raw_rows, tbl_bbox, cell_boxes, "vector-topology")
+        item = _as_table(
+            raw_rows,
+            tbl_bbox,
+            cell_boxes,
+            "vector-topology",
+            cell_formulas=raw_formulas,
+            cell_spans_meta=raw_spans_meta,
+        )
         if item:
             item["hasMergedCells"] = bool(item.get("hasMergedCells") or has_merged)
             # Fail-Closed text conservation check: if any text inside bbox was missed, mark boundaryUncertain
@@ -583,7 +656,196 @@ def _extract_zebra_band_tables(
                 cell_boxes.append(rboxes)
 
         if len(raw_rows) >= 3:
+            # Strict tabular structure validation: reject grey-shaded prose paragraphs where most rows
+            # only occupy 1 column or span full-width narrative sentences with an accidental inline gap.
+            multi_col_rows = sum(1 for r in raw_rows if sum(1 for v in r if normalize_text(v)) >= 2)
+            if multi_col_rows < max(2, int(0.60 * len(raw_rows))):
+                continue
+
+            # AUD-P1-05 / AUD-P2-02: Preserve genuine 2-column key-description zebra tables whose
+            # left and right columns are strictly X-aligned across >= 3 rows with a clean gutter!
+            strict_two_col_aligned = False
+            if len(col_anchors) == 2 and len(cell_boxes) >= 3:
+                c0_x0 = [float(rb[0][0]) for rb in cell_boxes if rb[0] is not None]
+                c0_x1 = [float(rb[0][2]) for rb in cell_boxes if rb[0] is not None]
+                c1_x0 = [float(rb[1][0]) for rb in cell_boxes if rb[1] is not None]
+                if (
+                    len(c0_x0) >= 3
+                    and len(c1_x0) >= 3
+                    and (max(c0_x0) - min(c0_x0)) <= 12.0
+                    and (max(c1_x0) - min(c1_x0)) <= 12.0
+                    and (min(c1_x0) - max(c0_x1)) >= 8.0
+                ):
+                    strict_two_col_aligned = True
+
+            if not strict_two_col_aligned:
+                band_w = max(1.0, x1 - x0)
+                prose_like_rows = 0
+                for row_sps, rvals in zip(visual_rows, raw_rows):
+                    joined = "".join(normalize_text(v) for v in rvals)
+                    non_empty_cols = sum(1 for v in rvals if normalize_text(v))
+                    if non_empty_cols == 1 and len(joined) >= 18:
+                        prose_like_rows += 1
+                    elif len(joined) >= 24 and any(joined.endswith(ch) for ch in ("。", "；", "：", ";", ":")) and non_empty_cols <= 2:
+                        max_col_span = max((float(sp["bbox"][2]) - float(sp["bbox"][0])) for sp in row_sps)
+                        if max_col_span >= 0.65 * band_w:
+                            prose_like_rows += 1
+                if prose_like_rows >= max(2, int(0.50 * len(raw_rows))):
+                    continue
             item = _as_table(raw_rows, tbl_bbox, cell_boxes, "vector-zebra")
             if item:
                 out.append(item)
+    return out
+
+
+_NUMERIC_CELL_RE = re.compile(r"^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?%?$")
+
+
+def _extract_borderless_aligned_tables(
+    all_spans: list[dict[str, Any]],
+    existing_tables: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Conservative unshaded borderless column-aligned numeric table discovery (AUD-P2-02).
+
+    Only promotes a block of spans when ALL strict structural invariants hold:
+    - Outside all existing bordered/zebra tables.
+    - >= 4 consecutive visual rows with consistent vertical spacing (<= 26pt).
+    - >= 3 cleanly separated, X-aligned columns (gutter >= 10pt between adjacent column bounds).
+    - >= 75% of rows populate >= 3 columns.
+    - At least 1 column is predominantly numeric/percentage/year (>= 60% of body rows),
+      ensuring ordinary multi-column prose is NEVER misclassified as a table.
+    """
+    from app.services.pdf_compare.tables import _as_table, _same_table_region
+
+    if len(all_spans) < 12:
+        return []
+
+    def _inside_existing(sp: dict[str, Any]) -> bool:
+        bb = sp["bbox"]
+        cx = (float(bb[0]) + float(bb[2])) * 0.5
+        cy = (float(bb[1]) + float(bb[3])) * 0.5
+        for tbl in existing_tables:
+            tb = tbl.get("bbox")
+            if tb and len(tb) >= 4 and (tb[0] - 3.0 <= cx <= tb[2] + 3.0 and tb[1] - 3.0 <= cy <= tb[3] + 3.0):
+                return True
+        return False
+
+    free_spans = [sp for sp in all_spans if not _inside_existing(sp)]
+    if len(free_spans) < 12:
+        return []
+
+    # Group free spans into visual rows
+    v_rows: list[list[dict[str, Any]]] = []
+    for sp in sorted(free_spans, key=lambda s: (float(s["bbox"][1]), float(s["bbox"][0]))):
+        sy = float(sp["bbox"][1])
+        if v_rows and abs(float(v_rows[-1][0]["bbox"][1]) - sy) <= 4.5:
+            v_rows[-1].append(sp)
+        else:
+            v_rows.append([sp])
+
+    # Split into vertically contiguous candidate runs of multi-fragment rows (>= 3 spans separated by >= 10pt gaps)
+    runs: list[list[list[dict[str, Any]]]] = []
+    cur_run: list[list[dict[str, Any]]] = []
+    for row in v_rows:
+        row.sort(key=lambda s: float(s["bbox"][0]))
+        # Count gap-separated cells on this row
+        cells_on_row = 1
+        for k in range(len(row) - 1):
+            if float(row[k + 1]["bbox"][0]) - float(row[k]["bbox"][2]) >= 10.0:
+                cells_on_row += 1
+        if cells_on_row < 3:
+            if len(cur_run) >= 4:
+                runs.append(cur_run)
+            cur_run = []
+            continue
+        if cur_run:
+            prev_y1 = max(float(s["bbox"][3]) for s in cur_run[-1])
+            cur_y0 = min(float(s["bbox"][1]) for s in row)
+            if cur_y0 - prev_y1 > 26.0:
+                if len(cur_run) >= 4:
+                    runs.append(cur_run)
+                cur_run = [row]
+                continue
+        cur_run.append(row)
+    if len(cur_run) >= 4:
+        runs.append(cur_run)
+
+    out: list[dict[str, Any]] = []
+    for run in runs:
+        # Discover strictly separated X-column intervals
+        col_anchors: list[tuple[float, float]] = []
+        for row in run:
+            for sp in row:
+                sx0, sx1 = float(sp["bbox"][0]), float(sp["bbox"][2])
+                hit = next(
+                    (i for i, (ax0, ax1) in enumerate(col_anchors) if min(sx1, ax1) - max(sx0, ax0) >= -6.0),
+                    -1,
+                )
+                if hit >= 0:
+                    ax0, ax1 = col_anchors[hit]
+                    col_anchors[hit] = (min(ax0, sx0), max(ax1, sx1))
+                else:
+                    col_anchors.append((sx0, sx1))
+        col_anchors.sort(key=lambda a: a[0])
+        if len(col_anchors) < 3 or len(col_anchors) > 14:
+            continue
+        # Require clean >= 8pt whitespace gutter between every adjacent column anchor
+        if any(col_anchors[c + 1][0] - col_anchors[c][1] < 8.0 for c in range(len(col_anchors) - 1)):
+            continue
+
+        raw_rows: list[list[str]] = []
+        cell_boxes: list[list[list[float] | None]] = []
+        for row in run:
+            rvals = ["" for _ in col_anchors]
+            rboxes: list[list[float] | None] = [None for _ in col_anchors]
+            for sp in row:
+                cx = (float(sp["bbox"][0]) + float(sp["bbox"][2])) * 0.5
+                c_idx = min(
+                    range(len(col_anchors)),
+                    key=lambda i: abs(cx - (col_anchors[i][0] + col_anchors[i][1]) * 0.5),
+                )
+                txt = str(sp.get("text") or "").strip()
+                rvals[c_idx] = (rvals[c_idx] + " " + txt).strip() if rvals[c_idx] else txt
+                sb = list(sp["bbox"])
+                if rboxes[c_idx] is None:
+                    rboxes[c_idx] = sb
+                else:
+                    prev = rboxes[c_idx]
+                    assert prev is not None
+                    rboxes[c_idx] = [min(prev[0], sb[0]), min(prev[1], sb[1]), max(prev[2], sb[2]), max(prev[3], sb[3])]
+            if any(normalize_text(v) for v in rvals):
+                raw_rows.append(rvals)
+                cell_boxes.append(rboxes)
+
+        if len(raw_rows) < 4:
+            continue
+        dense_rows = sum(1 for r in raw_rows if sum(1 for v in r if normalize_text(v)) >= 3)
+        if dense_rows / float(len(raw_rows)) < 0.75:
+            continue
+        # Require at least one predominantly numeric/percent/year data column (excluding row 0 header)
+        body_part = raw_rows[1:]
+        has_numeric_col = False
+        for c in range(len(col_anchors)):
+            num_hits = sum(
+                1
+                for r in body_part
+                if _NUMERIC_CELL_RE.fullmatch(normalize_text(r[c]))
+            )
+            if num_hits >= max(2, int(0.60 * len(body_part))):
+                has_numeric_col = True
+                break
+        if not has_numeric_col:
+            continue
+
+        x0 = min(float(sp["bbox"][0]) for row in run for sp in row)
+        y0 = min(float(sp["bbox"][1]) for row in run for sp in row)
+        x1 = max(float(sp["bbox"][2]) for row in run for sp in row)
+        y1 = max(float(sp["bbox"][3]) for row in run for sp in row)
+        tbl_bbox = [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)]
+        if any(_same_table_region(tbl_bbox, t["bbox"]) for t in existing_tables + out):
+            continue
+        item = _as_table(raw_rows, tbl_bbox, cell_boxes, "borderless-aligned")
+        if item:
+            item["extractionConfidence"] = 0.85
+            out.append(item)
     return out

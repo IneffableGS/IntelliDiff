@@ -335,6 +335,8 @@ def _register_with_audit(
     *,
     policy: str = "conservative",
     ssim_before: float | None = None,
+    gray_left: np.ndarray | None = None,
+    gray_right: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float, float, float, float, dict[str, Any]]:
     """
     分级配准并返回：(对齐图, final_mat(right->left 2x3), dx, dy, rot_deg, scale_ratio, registrationAudit)。
@@ -359,11 +361,14 @@ def _register_with_audit(
         }
         return right, identity_mat, 0.0, 0.0, 0.0, 1.0, audit
 
-    if left.shape != right.shape:
+    resized = left.shape != right.shape
+    if resized:
         right = cv2.resize(right, (left.shape[1], left.shape[0]), interpolation=cv2.INTER_AREA)
     h, w = left.shape[:2]
-    gray_left = cv2.cvtColor(left, cv2.COLOR_BGR2GRAY)
-    gray_right = cv2.cvtColor(right, cv2.COLOR_BGR2GRAY)
+    if gray_left is None or gray_left.shape[:2] != (h, w):
+        gray_left = cv2.cvtColor(left, cv2.COLOR_BGR2GRAY)
+    if resized or gray_right is None or gray_right.shape[:2] != (h, w):
+        gray_right = cv2.cvtColor(right, cv2.COLOR_BGR2GRAY)
     ssim_id = (
         float(ssim_before)
         if ssim_before is not None
@@ -1910,55 +1915,68 @@ def _resolve_visual_max_workers(item_count: int) -> int:
     return max(1, min(budget, item_count))
 
 
-def _is_healthy_native_pair(
+def _evaluate_healthy_native_pair(
     old_page: dict[str, Any],
     new_page: dict[str, Any],
     pair_diffs: list[dict[str, Any]],
-) -> bool:
-    """Fail-Closed predicate for native_roi_fast: returns True ONLY when both pages are clean
-    healthy native vector pages with no OCR, no garbled fonts, no uncovered/uninspected images,
-    no vector-over-text occlusion, no dense non-table vectors, and no graphic/QR/layout diff."""
+) -> tuple[bool, str]:
+    """Fail-Closed predicate for native_roi_fast with explicit diagnostic reason.
+
+    Returns `(True, "healthy_native_page_fast_path")` ONLY when both pages are clean healthy
+    native vector pages with no OCR, no garbled fonts, no uncovered/uninspected images,
+    no vector-over-text occlusion, no dense non-table vectors, and no graphic/QR/layout diff.
+    """
     ow = float(old_page.get("width") or 0.0)
     oh = float(old_page.get("height") or 0.0)
     nw = float(new_page.get("width") or 0.0)
     nh = float(new_page.get("height") or 0.0)
     if abs(ow - nw) > 2.0 or abs(oh - nh) > 2.0:
-        return False
+        return False, "geometry_mismatch"
     if int(old_page.get("rotation") or 0) != int(new_page.get("rotation") or 0):
-        return False
+        return False, "rotation_mismatch"
 
     for page in (old_page, new_page):
         if not bool(page.get("textExtractable")):
-            return False
+            return False, "non_extractable_text"
         if int(page.get("charCount") or 0) < 20:
-            return False
+            return False, "low_char_count"
         if bool(page.get("garbledNativeText")):
-            return False
+            return False, "garbled_native_text"
         if page.get("error") or page.get("tableError") or page.get("ocrError") or page.get("qrError"):
-            return False
+            return False, "page_extract_error"
         if page.get("ocrBlocks") or bool(page.get("needsHybridOcr")):
-            return False
+            return False, "ocr_or_hybrid_page"
         if float(page.get("uncoveredImageRatio") or 0.0) >= 0.05:
-            return False
+            return False, "uncovered_image_ratio"
         if page.get("uncoveredImageBoxes") or page.get("smallUncoveredImageBoxes"):
-            return False
+            return False, "uncovered_image_boxes"
         if page.get("deferredLargeImageAudits"):
-            return False
+            return False, "deferred_large_image"
         if any(bool(t.get("boundaryUncertain")) for t in (page.get("tables") or [])):
-            return False
+            return False, "table_boundary_uncertain"
         if _count_non_table_drawings(page) > _NON_TABLE_DRAWING_LIMIT:
-            return False
+            return False, "dense_non_table_drawings"
         if _has_vector_over_text_occlusion(page):
-            return False
+            return False, "vector_over_text_occlusion"
 
     for diff in pair_diffs:
         dtype = str(diff.get("diffType") or "")
         if dtype in _NATIVE_FAST_ESCALATE_TYPES:
-            return False
+            return False, f"structural_diff_{dtype}"
         if dtype == "table_structure" and str(diff.get("risk") or "") == "high":
-            return False
+            return False, "structural_diff_table_structure_high"
 
-    return True
+    return True, "healthy_native_page_fast_path"
+
+
+def _is_healthy_native_pair(
+    old_page: dict[str, Any],
+    new_page: dict[str, Any],
+    pair_diffs: list[dict[str, Any]],
+) -> bool:
+    """Backward-compatible boolean wrapper around `_evaluate_healthy_native_pair`."""
+    ok, _reason = _evaluate_healthy_native_pair(old_page, new_page, pair_diffs)
+    return ok
 
 
 def compare_visual(
@@ -1986,7 +2004,7 @@ def compare_visual(
     non_one_to_one = [
         pair
         for pair in pairs
-        if pair.get("relation") in {"split_candidate", "merge_candidate", "uncertain", "unreadable"}
+        if pair.get("relation") in {"split_candidate", "merge_candidate", "nm_reflow_group", "uncertain", "unreadable"}
     ]
     if not confident:
         return [], [], ("skipped_by_mode" if non_one_to_one else "not_present")
@@ -2072,39 +2090,43 @@ def compare_visual(
             )
 
         pair_diffs = diffs_by_pair.get((old_no, new_no), [])
-        if allow_native_fast and _is_healthy_native_pair(old_page, new_page, pair_diffs):
-            return (
-                {
-                    "oldPage": old_no,
-                    "newPage": new_no,
-                    "visualStatus": "verified",
-                    "visualMode": "native_roi_fast",
-                    "nativeFastPath": True,
-                    "degradedReason": "",
-                    "ssimBefore": None,
-                    "ssimAfter": None,
-                    "meanAbsDiffBefore": None,
-                    "meanAbsDiffAfter": None,
-                    "shiftDx": 0.0,
-                    "shiftDy": 0.0,
-                    "rotationDeg": 0.0,
-                    "scaleRatio": 1.0,
-                    "heatmapBefore": "",
-                    "heatmapAfter": "",
-                    "registrationAudit": {
-                        "policy": "native_roi_fast",
-                        "transformType": "skipped_healthy_native",
-                        "transformMatrix": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                        "inlierRatio": None,
-                        "quadrantCoverage": None,
-                        "correlationBefore": None,
-                        "correlationAfter": None,
-                        "accepted": False,
-                        "fallbackReason": "healthy_native_page_fast_path",
+        fast_path_reason = "visual_mode_full" if not allow_native_fast else ""
+        if allow_native_fast:
+            fast_ok, fast_path_reason = _evaluate_healthy_native_pair(old_page, new_page, pair_diffs)
+            if fast_ok:
+                return (
+                    {
+                        "oldPage": old_no,
+                        "newPage": new_no,
+                        "visualStatus": "verified",
+                        "visualMode": "native_roi_fast",
+                        "nativeFastPath": True,
+                        "fastPathReason": fast_path_reason,
+                        "degradedReason": "",
+                        "ssimBefore": None,
+                        "ssimAfter": None,
+                        "meanAbsDiffBefore": None,
+                        "meanAbsDiffAfter": None,
+                        "shiftDx": 0.0,
+                        "shiftDy": 0.0,
+                        "rotationDeg": 0.0,
+                        "scaleRatio": 1.0,
+                        "heatmapBefore": "",
+                        "heatmapAfter": "",
+                        "registrationAudit": {
+                            "policy": "native_roi_fast",
+                            "transformType": "skipped_healthy_native",
+                            "transformMatrix": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                            "inlierRatio": None,
+                            "quadrantCoverage": None,
+                            "correlationBefore": None,
+                            "correlationAfter": None,
+                            "accepted": False,
+                            "fallbackReason": fast_path_reason,
+                        },
                     },
-                },
-                local_diffs,
-            )
+                    local_diffs,
+                )
 
         # 传入 cache=False, copy=False 以防百页长文档反复污染渲染缓存与复制大图矩阵
         try:
@@ -2207,8 +2229,23 @@ def compare_visual(
                 else:
                     aligned = right_rs_96
             else:
-                ssim_before = _ssim(left, right)
-                mad_before = _mean_abs(left, right)
+                gray_l = (
+                    cv2.cvtColor(left, cv2.COLOR_BGR2GRAY)
+                    if (left.ndim == 3 and hasattr(cv2, "cvtColor"))
+                    else None
+                )
+                right_for_gray = (
+                    cv2.resize(right, (left.shape[1], left.shape[0]), interpolation=cv2.INTER_AREA)
+                    if right.shape != left.shape
+                    else right
+                )
+                gray_r = (
+                    cv2.cvtColor(right_for_gray, cv2.COLOR_BGR2GRAY)
+                    if (right_for_gray.ndim == 3 and hasattr(cv2, "cvtColor"))
+                    else None
+                )
+                ssim_before = _ssim(left, right_for_gray, gray_left=gray_l, gray_right=gray_r)
+                mad_before = _mean_abs(left, right_for_gray)
                 strict_shifted_ssim = ssim_before
 
                 # 高相关性像素近一致直接跳过昂贵特征配准，仍执行完整残差局部扫描
@@ -2236,6 +2273,8 @@ def compare_visual(
                         right,
                         policy=page_policy,
                         ssim_before=ssim_before,
+                        gray_left=gray_l,
+                        gray_right=gray_r,
                     )
                     ssim_after = float(audit["correlationAfter"]) if audit["accepted"] else ssim_before
                     mad_after = _mean_abs(left, aligned) if audit["accepted"] else mad_before
@@ -2398,6 +2437,9 @@ def compare_visual(
             "oldPage": old_no,
             "newPage": new_no,
             "visualStatus": "degraded" if visual_degraded else "verified",
+            "visualMode": visual_mode,
+            "nativeFastPath": False,
+            "fastPathReason": fast_path_reason,
             "degradedReason": (fb_reason or "registration_failed_low_ssim") if visual_degraded else "",
             "ssimBefore": round(ssim_before, 4),
             "ssimAfter": round(ssim_after, 4),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import time
@@ -57,6 +58,16 @@ class BatchLlmClient(Protocol):
         ...
 
 
+def _env_ai_timeout_cap() -> float:
+    raw = (os.environ.get("COMPARE_AI_REQUEST_TIMEOUT_SECONDS") or "").strip()
+    if raw:
+        try:
+            return max(1.0, min(60.0, float(raw)))
+        except ValueError:
+            pass
+    return 15.0
+
+
 def normalize_llm_assist_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
     cfg: dict[str, Any] = {
@@ -72,10 +83,12 @@ def normalize_llm_assist_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         cfg["maxConcurrency"] = max(1, min(8, int(cfg.get("maxConcurrency") or 2)))
     except (TypeError, ValueError):
         cfg["maxConcurrency"] = 2
+    env_cap = _env_ai_timeout_cap()
     try:
-        cfg["timeoutSeconds"] = max(1.0, min(60.0, float(cfg.get("timeoutSeconds") or 8.0)))
+        requested_timeout = float(cfg.get("timeoutSeconds") or 8.0)
+        cfg["timeoutSeconds"] = max(1.0, min(env_cap if "timeoutSeconds" not in src else 60.0, requested_timeout))
     except (TypeError, ValueError):
-        cfg["timeoutSeconds"] = 8.0
+        cfg["timeoutSeconds"] = min(8.0, env_cap)
     try:
         cfg["maxRetries"] = max(0, min(3, int(cfg.get("maxRetries") if cfg.get("maxRetries") is not None else 1)))
     except (TypeError, ValueError):

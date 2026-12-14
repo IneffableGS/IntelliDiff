@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any
 
 from rapidfuzz import fuzz
@@ -174,8 +175,8 @@ def select_reflow_windows(
                 df_map[un] = df_map.get(un, 0) + 1
         repeated_norms.update(un for un, cnt in df_map.items() if cnt >= 3)
 
-    # Seed split/merge candidates first
-    in_window = [p.get("relation") in {"split_candidate", "merge_candidate"} for p in pairs]
+    # Seed split/merge/N:M reflow candidates first
+    in_window = [p.get("relation") in {"split_candidate", "merge_candidate", "nm_reflow_group"} for p in pairs]
 
     # Seed N:M overflow added/missing pages that share significant prose with neighboring opposite-side pages
     for idx, pair in enumerate(pairs):
@@ -325,6 +326,8 @@ def _finalize_window(pair_indices: list[int], pairs: list[dict[str, Any]]) -> di
             split_merge_kind = "split_candidate"
         elif rel == "merge_candidate" and split_merge_kind is None:
             split_merge_kind = "merge_candidate"
+        elif rel == "nm_reflow_group" and split_merge_kind is None:
+            split_merge_kind = "nm_reflow_group"
         for p in pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []):
             old_set.add(int(p))
         for p in pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []):
@@ -441,7 +444,31 @@ def _stitch_cross_page_units(
                 and nxt_txt[0].isascii()
                 and nxt_txt[0].isalnum()
             )
+            # Track exact character-offset origin segments so edits localize to the precise source page & bbox
+            segments = list(cur.get("segments") or [])
+            if not segments:
+                segments.append(
+                    {
+                        "start": 0,
+                        "end": len(cur_txt),
+                        "pageNumber": int(cur["pageNumber"]),
+                        "bbox": cur.get("bbox"),
+                        "pageSize": cur.get("pageSize"),
+                    }
+                )
+            sep_len = 1 if need_space else 0
+            nxt_start = len(cur_txt) + sep_len
             combined_text = cur_txt + (" " if need_space else "") + nxt_txt
+            segments.append(
+                {
+                    "start": nxt_start,
+                    "end": len(combined_text),
+                    "pageNumber": int(nxt_page),
+                    "bbox": nxt.get("bbox"),
+                    "pageSize": nxt.get("pageSize"),
+                }
+            )
+            cur["segments"] = segments
             fonts = []
             if cur.get("font"):
                 fonts.append(str(cur["font"]))
@@ -475,6 +502,217 @@ def _stitch_cross_page_units(
     return out, stitches
 
 
+def _detect_page_column_gutters(page_units: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """Detect persistent vertical column whitespace gutters spanning >= 3 visual rows on a page (AUD-P1-06).
+
+    Prevents `_merge_same_line_units` from concatenating left-column and right-column text across
+    tight multi-column gutters (e.g. 10-16pt) while preserving genuine single-row inline merges.
+    """
+    boxed = [u for u in page_units if u.get("bbox") and len(u["bbox"]) >= 4]
+    if len(boxed) < 6:
+        return []
+    # Cluster units into visual rows by vertical overlap
+    rows: list[list[dict[str, Any]]] = []
+    for u in sorted(boxed, key=lambda item: (float(item["bbox"][1]), float(item["bbox"][0]))):
+        ub = u["bbox"]
+        uy0, uy1 = float(ub[1]), float(ub[3])
+        uh = max(1.0, uy1 - uy0)
+        placed = False
+        for row in reversed(rows):
+            rb = row[0]["bbox"]
+            ry0, ry1 = float(rb[1]), float(rb[3])
+            rh = max(1.0, ry1 - ry0)
+            ov = min(uy1, ry1) - max(uy0, ry0)
+            if ov >= 0.40 * min(uh, rh):
+                row.append(u)
+                placed = True
+                break
+        if not placed:
+            rows.append([u])
+
+    # Collect horizontal gap intervals between substantial adjacent fragments on each multi-fragment row
+    row_gaps: list[tuple[float, float]] = []
+    for row in rows:
+        if len(row) < 2:
+            continue
+        row.sort(key=lambda item: float(item["bbox"][0]))
+        for idx_r in range(len(row) - 1):
+            lb = row[idx_r]["bbox"]
+            rb = row[idx_r + 1]["bbox"]
+            l_w = float(lb[2]) - float(lb[0])
+            r_w = float(rb[2]) - float(rb[0])
+            gap = float(rb[0]) - float(lb[2])
+            if gap >= 8.0 and l_w >= 24.0 and r_w >= 24.0:
+                row_gaps.append((float(lb[2]), float(rb[0])))
+
+    if len(row_gaps) < 3:
+        return []
+
+    # Cluster overlapping gap intervals; any vertical river supported by >= 3 rows with width >= 6pt is a gutter
+    row_gaps.sort(key=lambda g: (g[0], g[1]))
+    gutters: list[tuple[float, float]] = []
+    used = [False] * len(row_gaps)
+    for i_g, (g_l, g_r) in enumerate(row_gaps):
+        if used[i_g]:
+            continue
+        inter_l, inter_r = g_l, g_r
+        members = [i_g]
+        for j_g in range(i_g + 1, len(row_gaps)):
+            if used[j_g]:
+                continue
+            cand_l = max(inter_l, row_gaps[j_g][0])
+            cand_r = min(inter_r, row_gaps[j_g][1])
+            if cand_r - cand_l >= 6.0:
+                inter_l, inter_r = cand_l, cand_r
+                members.append(j_g)
+        if len(members) >= 3 and (inter_r - inter_l) >= 6.0:
+            for m_idx in members:
+                used[m_idx] = True
+            gutters.append((inter_l, inter_r))
+    return gutters
+
+
+def _crosses_column_gutter(box_a: list[float], box_b: list[float], gutters: list[tuple[float, float]]) -> bool:
+    if not gutters:
+        return False
+    left_box, right_box = (box_a, box_b) if float(box_a[0]) <= float(box_b[0]) else (box_b, box_a)
+    a_x1 = float(left_box[2])
+    b_x0 = float(right_box[0])
+    if b_x0 <= a_x1:
+        return False
+    for g_l, g_r in gutters:
+        # Both sides lie on opposite sides of the detected vertical whitespace river
+        if a_x1 <= g_r + 2.0 and b_x0 >= g_l - 2.0:
+            return True
+    return False
+
+
+def _merge_same_line_units(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge horizontally adjacent units on the exact same visual line (e.g. inline bold/edited/superscript spans),
+    strictly respecting detected multi-row vertical column gutters (AUD-P1-06).
+    """
+    if len(units) < 2:
+        return units
+    # Precompute persistent column gutters per page
+    page_units_map: dict[int, list[dict[str, Any]]] = {}
+    for u in units:
+        page_units_map.setdefault(int(u["pageNumber"]), []).append(u)
+    page_gutters: dict[int, list[tuple[float, float]]] = {
+        pno: _detect_page_column_gutters(p_units) for pno, p_units in page_units_map.items()
+    }
+
+    out: list[dict[str, Any]] = []
+    consumed: set[int] = set()
+    n = len(units)
+    for idx in range(n):
+        if idx in consumed:
+            continue
+        cur = dict(units[idx])
+        cur_pno = int(cur["pageNumber"])
+        cur_gutters = page_gutters.get(cur_pno) or []
+        cur_box = cur.get("bbox")
+        if not cur_box or len(cur_box) < 4:
+            consumed.add(idx)
+            out.append(cur)
+            continue
+        consumed.add(idx)
+        line_group: list[dict[str, Any]] = [cur]
+        cy0, cy1 = float(cur_box[1]), float(cur_box[3])
+        ch = max(1.0, cy1 - cy0)
+        # Scan remaining units on the same page for same-visual-line horizontally adjacent spans
+        # (handles incremental PDF edits appended later in the content stream without crossing column gutters).
+        changed = True
+        while changed:
+            changed = False
+            for scan in range(idx + 1, n):
+                if scan in consumed:
+                    continue
+                cand = units[scan]
+                if int(cand["pageNumber"]) != cur_pno:
+                    break
+                cbox = cand.get("bbox")
+                if not cbox or len(cbox) < 4:
+                    continue
+                ny0, ny1 = float(cbox[1]), float(cbox[3])
+                nh = max(1.0, ny1 - ny0)
+                ov = min(cy1, ny1) - max(cy0, ny0)
+                same_line = ov >= 0.35 * min(ch, nh) and abs(((cy0 + cy1) * 0.5) - ((ny0 + ny1) * 0.5)) <= 0.55 * max(ch, nh)
+                if not same_line:
+                    continue
+                # Must be horizontally close to at least one existing fragment on this visual line
+                # AND must never straddle a detected multi-row vertical column gutter.
+                c_sz = float(cand.get("size") or 0.0)
+                near_x = False
+                for existing in line_group:
+                    ebox = existing["bbox"]
+                    if _crosses_column_gutter(ebox, cbox, cur_gutters):
+                        continue
+                    e_sz = max(float(existing.get("size") or 0.0), c_sz, 10.0)
+                    max_gap = min(18.0, max(12.0, 1.6 * e_sz))
+                    gap_right = float(cbox[0]) - float(ebox[2])
+                    gap_left = float(ebox[0]) - float(cbox[2])
+                    if (-3.0 <= gap_right <= max_gap) or (-3.0 <= gap_left <= max_gap):
+                        near_x = True
+                        break
+                if not near_x:
+                    continue
+                line_group.append(dict(cand))
+                consumed.add(scan)
+                cy0 = min(cy0, ny0)
+                cy1 = max(cy1, ny1)
+                ch = max(ch, nh)
+                changed = True
+
+        if len(line_group) == 1:
+            out.append(cur)
+            continue
+
+        # Sort left-to-right and merge fragments separated by small inline gaps without crossing column gutters
+        line_group.sort(key=lambda u: float(u["bbox"][0]))
+        merged_line: list[dict[str, Any]] = [line_group[0]]
+        for frag in line_group[1:]:
+            prev = merged_line[-1]
+            pbox = prev["bbox"]
+            fbox = frag["bbox"]
+            h_gap = float(fbox[0]) - float(pbox[2])
+            p_sz = max(float(prev.get("size") or 0.0), float(frag.get("size") or 0.0), 10.0)
+            if (
+                not _crosses_column_gutter(pbox, fbox, cur_gutters)
+                and -3.0 <= h_gap <= min(18.0, max(12.0, 1.6 * p_sz))
+            ):
+                ptxt = str(prev.get("text") or "").rstrip("\r\n")
+                ftxt = str(frag.get("text") or "").lstrip("\r\n")
+                need_sp = (
+                    bool(ptxt)
+                    and bool(ftxt)
+                    and ptxt[-1].isascii()
+                    and ptxt[-1].isalnum()
+                    and ftxt[0].isascii()
+                    and ftxt[0].isalnum()
+                    and h_gap > 1.5
+                )
+                comb_txt = ptxt + (" " if need_sp else "") + ftxt
+                fonts = [str(f) for f in (prev.get("font"), frag.get("font")) if f]
+                for m in list(prev.get("puaMappings") or []) + list(frag.get("puaMappings") or []):
+                    if m.get("font"):
+                        fonts.append(str(m["font"]))
+                comb_norm, comb_pua = normalize_text_with_pua(comb_txt, fonts=fonts)
+                prev["text"] = comb_txt
+                prev["norm"] = comb_norm
+                if comb_pua:
+                    prev["puaMappings"] = comb_pua
+                prev["bbox"] = [
+                    min(float(pbox[0]), float(fbox[0])),
+                    min(float(pbox[1]), float(fbox[1])),
+                    max(float(pbox[2]), float(fbox[2])),
+                    max(float(pbox[3]), float(fbox[3])),
+                ]
+            else:
+                merged_line.append(frag)
+        out.extend(merged_line)
+    return out
+
+
 def build_reflow_stream(
     pages_map: dict[int, dict[str, Any]],
     page_numbers: list[int],
@@ -506,6 +744,7 @@ def build_reflow_stream(
             else:
                 raw_body.append(item)
 
+    raw_body = _merge_same_line_units(raw_body)
     body, stitches = _stitch_cross_page_units(raw_body, opposite_norms=opposite_norms)
     return body, footers, stitches
 
@@ -586,6 +825,220 @@ def _collapse_exact_split_ops(
     return out
 
 
+def _combine_unit_slice(body: list[dict[str, Any]], idxs: list[int]) -> dict[str, Any]:
+    first = dict(body[idxs[0]])
+    if len(idxs) == 1:
+        return first
+    texts = [str(body[k].get("text") or "").rstrip("\r\n") for k in idxs]
+    comb_txt = "".join(texts)
+    segments: list[dict[str, Any]] = []
+    offset = 0
+    for k, seg_txt in zip(idxs, texts):
+        u_k = body[k]
+        existing_segs = u_k.get("segments")
+        if existing_segs:
+            for es in existing_segs:
+                seg_len = int(es["end"]) - int(es["start"])
+                segments.append(
+                    {
+                        "start": offset + int(es["start"]),
+                        "end": offset + int(es["end"]),
+                        "pageNumber": int(es["pageNumber"]),
+                        "bbox": es.get("bbox"),
+                        "pageSize": es.get("pageSize"),
+                    }
+                )
+        else:
+            segments.append(
+                {
+                    "start": offset,
+                    "end": offset + len(seg_txt),
+                    "pageNumber": int(u_k["pageNumber"]),
+                    "bbox": u_k.get("bbox"),
+                    "pageSize": u_k.get("pageSize"),
+                }
+            )
+        offset += len(seg_txt)
+    first["segments"] = segments
+    fonts: list[str] = []
+    for k in idxs:
+        if body[k].get("font"):
+            fonts.append(str(body[k]["font"]))
+        for m in body[k].get("puaMappings") or []:
+            if m.get("font"):
+                fonts.append(str(m["font"]))
+    comb_norm, comb_pua = normalize_text_with_pua(comb_txt, fonts=fonts)
+    first["text"] = comb_txt
+    first["norm"] = comb_norm
+    if comb_pua:
+        first["puaMappings"] = comb_pua
+    same_page_boxes = [
+        body[k]["bbox"]
+        for k in idxs
+        if body[k].get("bbox") and len(body[k]["bbox"]) >= 4 and int(body[k]["pageNumber"]) == int(first["pageNumber"])
+    ]
+    if same_page_boxes:
+        first["bbox"] = [
+            min(float(b[0]) for b in same_page_boxes),
+            min(float(b[1]) for b in same_page_boxes),
+            max(float(b[2]) for b in same_page_boxes),
+            max(float(b[3]) for b in same_page_boxes),
+        ]
+    pages_list = sorted({int(body[k]["pageNumber"]) for k in idxs})
+    first["pages"] = pages_list
+    first["endPageNumber"] = pages_list[-1]
+    if len(pages_list) > 1:
+        first["crossPageStitched"] = True
+    return first
+
+
+def _resolve_edited_origin(
+    unit: dict[str, Any],
+    other_text: str,
+) -> tuple[dict[str, Any], int, tuple[float, float]]:
+    """Resolve exact source page & bbox for a stitched/combined multi-segment unit based on where
+    the character difference actually occurs against `other_text` (AUD-P1-06).
+    """
+    segments = unit.get("segments")
+    if not segments or len(segments) < 2:
+        return unit, int(unit["pageNumber"]), unit["pageSize"]
+    own_text = str(unit.get("text") or "")
+    if not own_text or not other_text:
+        return unit, int(unit["pageNumber"]), unit["pageSize"]
+    sm = SequenceMatcher(None, own_text, other_text, autojunk=False)
+    changed_spans: list[tuple[int, int]] = []
+    for tag, i1, i2, _j1, _j2 in sm.get_opcodes():
+        if tag != "equal":
+            changed_spans.append((i1, max(i2, i1 + 1)))
+    if not changed_spans:
+        return unit, int(unit["pageNumber"]), unit["pageSize"]
+    # Find which segments intersect the edited character spans
+    hit_segs: list[dict[str, Any]] = []
+    for seg in segments:
+        s0, s1 = int(seg["start"]), int(seg["end"])
+        for c0, c1 in changed_spans:
+            if max(s0, c0) < min(s1, c1) or (c0 == s0 and c0 <= s1):
+                hit_segs.append(seg)
+                break
+    if not hit_segs:
+        return unit, int(unit["pageNumber"]), unit["pageSize"]
+    # Prefer the specific page owning the edited span; if multiple segments on that same page, union their bboxes
+    target_page = int(hit_segs[0]["pageNumber"])
+    same_page_hits = [s for s in hit_segs if int(s["pageNumber"]) == target_page]
+    boxes = [s["bbox"] for s in same_page_hits if s.get("bbox") and len(s["bbox"]) >= 4]
+    resolved_bbox = (
+        [
+            min(float(b[0]) for b in boxes),
+            min(float(b[1]) for b in boxes),
+            max(float(b[2]) for b in boxes),
+            max(float(b[3]) for b in boxes),
+        ]
+        if boxes
+        else unit.get("bbox")
+    )
+    resolved_size = same_page_hits[0].get("pageSize") or unit["pageSize"]
+    if target_page == int(unit["pageNumber"]) and resolved_bbox == unit.get("bbox"):
+        return unit, target_page, resolved_size
+    localized = dict(unit)
+    localized["pageNumber"] = target_page
+    localized["bbox"] = resolved_bbox
+    localized["pageSize"] = resolved_size
+    return localized, target_page, resolved_size
+
+
+def _consolidate_edited_split_ops(
+    ops: list[tuple[str, int, int]],
+    old_body: list[dict[str, Any]],
+    new_body: list[dict[str, Any]],
+) -> tuple[list[tuple[str, int, int]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Consolidate contiguous 1-to-N / N-to-1 edited non-match runs into one cohesive replace diff.
+
+    Never drops or suppresses any difference: when a single clause is split across 2-4 fragments on
+    one side AND edited (e.g. `10 日` -> `15 日` across wrapped lines), combining the fragments into
+    one replace op preserves 100% of the edit while eliminating shattered delete/insert fragments.
+    """
+    old_ext = list(old_body)
+    new_ext = list(new_body)
+    out: list[tuple[str, int, int]] = []
+    i = 0
+    n = len(ops)
+    while i < n:
+        if ops[i][0] == "match":
+            out.append(ops[i])
+            i += 1
+            continue
+        j = i
+        while j < n and ops[j][0] != "match":
+            j += 1
+        run = ops[i:j]
+        k = 0
+        m = len(run)
+        while k < m:
+            merged_span = 0
+            # Try spans 2..4 (preferring smaller exact-clause spans with highest concatenated similarity)
+            best_choice: tuple[float, int, list[int], list[int]] | None = None
+            for span in (2, 3, 4):
+                if k + span > m:
+                    break
+                sub = run[k : k + span]
+                o_idxs = [oi for op, oi, _nj in sub if op in ("delete", "replace") and oi >= 0]
+                n_idxs = [nj for op, _oi, nj in sub if op in ("insert", "replace") and nj >= 0]
+                if not o_idxs or not n_idxs or (len(o_idxs) == 1 and len(n_idxs) == 1):
+                    continue
+                if len(o_idxs) > 4 or len(n_idxs) > 4:
+                    continue
+                o_pages_span = sorted({int(old_body[oi]["pageNumber"]) for oi in o_idxs})
+                n_pages_span = sorted({int(new_body[nj]["pageNumber"]) for nj in n_idxs})
+                if len(o_pages_span) > 2 or (len(o_pages_span) == 2 and o_pages_span[1] - o_pages_span[0] > 1):
+                    continue
+                if len(n_pages_span) > 2 or (len(n_pages_span) == 2 and n_pages_span[1] - n_pages_span[0] > 1):
+                    continue
+                o_cat = "".join(str(old_body[oi].get("norm") or "") for oi in o_idxs)
+                n_cat = "".join(str(new_body[nj].get("norm") or "") for nj in n_idxs)
+                if not o_cat or not n_cat:
+                    continue
+                sim = fuzz.ratio(o_cat, n_cat)
+                # Ensure concatenating strictly improves similarity over the best individual pair in the run
+                indiv_best = max(
+                    (
+                        fuzz.ratio(str(old_body[oi].get("norm") or ""), str(new_body[nj].get("norm") or ""))
+                        for oi in o_idxs
+                        for nj in n_idxs
+                    ),
+                    default=0.0,
+                )
+                min_frag_len = min(
+                    [len(str(old_body[oi].get("norm") or "")) for oi in o_idxs]
+                    + [len(str(new_body[nj].get("norm") or "")) for nj in n_idxs]
+                )
+                min_gain = 1.0 if min_frag_len <= 6 else 4.0
+                if sim >= 72.0 and sim >= indiv_best + min_gain:
+                    if best_choice is None or sim > best_choice[0]:
+                        best_choice = (sim, span, o_idxs, n_idxs)
+            if best_choice is not None:
+                _sim, span, o_idxs, n_idxs = best_choice
+                o_unit = _combine_unit_slice(old_body, o_idxs)
+                n_unit = _combine_unit_slice(new_body, n_idxs)
+                new_o_idx = len(old_ext)
+                old_ext.append(o_unit)
+                new_n_idx = len(new_ext)
+                new_ext.append(n_unit)
+                if o_unit.get("norm") == n_unit.get("norm") and not tokens_differ(
+                    str(o_unit.get("text") or ""), str(n_unit.get("text") or "")
+                ):
+                    out.append(("match", new_o_idx, new_n_idx))
+                else:
+                    out.append(("replace", new_o_idx, new_n_idx))
+                merged_span = span
+            if merged_span:
+                k += merged_span
+            else:
+                out.append(run[k])
+                k += 1
+        i = j
+    return out, old_ext, new_ext
+
+
 def diff_reflow_window(
     old_pages_map: dict[int, dict[str, Any]],
     new_pages_map: dict[int, dict[str, Any]],
@@ -626,6 +1079,7 @@ def diff_reflow_window(
 
     ops = _align(old_body, new_body, is_one_to_one=False)
     ops = _collapse_exact_split_ops(ops, old_body, new_body)
+    ops, old_body, new_body = _consolidate_edited_split_ops(ops, old_body, new_body)
 
     # Identify exact/near-exact relocated deletes+inserts across page/clause order swaps.
     # For exact matches, pick the nearest relative-position insert rather than greedily binding to the first
@@ -726,14 +1180,16 @@ def diff_reflow_window(
             right = new_body[j]
             if left["norm"] == right["norm"]:
                 continue
+            loc_left, loc_old_p, loc_old_sz = _resolve_edited_origin(left, str(right.get("text") or ""))
+            loc_right, loc_new_p, loc_new_sz = _resolve_edited_origin(right, str(left.get("text") or ""))
             d = _build_text_op_diff(
                 "replace",
-                left,
-                right,
-                left["pageNumber"],
-                right["pageNumber"],
-                left["pageSize"],
-                right["pageSize"],
+                loc_left,
+                loc_right,
+                loc_old_p,
+                loc_new_p,
+                loc_old_sz,
+                loc_new_sz,
                 method,
             )
             diffs.append(_enrich_stitched_evidence(d, left, right))
@@ -744,14 +1200,16 @@ def diff_reflow_window(
         right = new_body[nj]
         is_inv = d_idx in inverted_indices
         if left["norm"] != right["norm"]:
+            loc_left, loc_old_p, loc_old_sz = _resolve_edited_origin(left, str(right.get("text") or ""))
+            loc_right, loc_new_p, loc_new_sz = _resolve_edited_origin(right, str(left.get("text") or ""))
             d = _build_text_op_diff(
                 "replace",
-                left,
-                right,
-                left["pageNumber"],
-                right["pageNumber"],
-                left["pageSize"],
-                right["pageSize"],
+                loc_left,
+                loc_right,
+                loc_old_p,
+                loc_new_p,
+                loc_old_sz,
+                loc_new_sz,
                 method,
             )
             if is_inv:

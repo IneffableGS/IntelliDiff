@@ -287,6 +287,12 @@ def write_batch_item_progress(
     new_page_count: int = 0,
     elapsed_sec: float | None = None,
     rss_mb: float | None = None,
+    progress_seq: int | None = None,
+    completed_pages: int | None = None,
+    ocr_pages_total: int | None = None,
+    proc_metrics: dict[str, Any] | None = None,
+    resource_wait_seconds: float | None = None,
+    download_ms: float | None = None,
 ) -> None:
     if progress_path is None:
         return
@@ -298,6 +304,8 @@ def write_batch_item_progress(
             "percent": int(percent),
             "oldPageCount": max(0, int(old_page_count or 0)),
             "newPageCount": max(0, int(new_page_count or 0)),
+            "oldPages": max(0, int(old_page_count or 0)),
+            "newPages": max(0, int(new_page_count or 0)),
             "updatedAt": _now().isoformat(),
             "pid": os.getpid(),
         }
@@ -305,6 +313,18 @@ def write_batch_item_progress(
             payload["elapsedSec"] = round(max(0.0, float(elapsed_sec)), 2)
         if rss_mb is not None:
             payload["rssMb"] = round(max(0.0, float(rss_mb)), 1)
+        if progress_seq is not None:
+            payload["progressSeq"] = max(0, int(progress_seq))
+        if completed_pages is not None:
+            payload["completedPages"] = max(0, int(completed_pages))
+        if ocr_pages_total is not None:
+            payload["ocrPagesTotal"] = max(0, int(ocr_pages_total))
+        if isinstance(proc_metrics, dict) and proc_metrics:
+            payload["procMetrics"] = proc_metrics
+        if resource_wait_seconds is not None:
+            payload["resourceWaitSeconds"] = round(max(0.0, float(resource_wait_seconds)), 2)
+        if download_ms is not None:
+            payload["downloadMs"] = round(max(0.0, float(download_ms)), 1)
         tmp_path = progress_path.with_name(f".{progress_path.name}.{os.getpid()}.tmp")
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp_path, progress_path)
@@ -394,13 +414,39 @@ def process_policy_bundle(
     item_id: str,
     bundle: PolicyBundle,
     progress_path: Path | None = None,
+    parent_lease_id: str = "",
+    lease_file_path: str = "",
 ) -> str:
     """Process one ready policy bundle. Returns SUCCESS, FAILED, or SKIPPED."""
     t_item_start = time.monotonic()
     observed_old_pages = 0
     observed_new_pages = 0
+    progress_seq = 0
+    download_elapsed_ms: float | None = None
+    resource_wait_elapsed_sec: float = 0.0
 
-    def _emit_progress(stage: str, message: str, percent: int, *, include_rss: bool = False) -> None:
+    def _emit_progress(
+        stage: str,
+        message: str,
+        percent: int,
+        *,
+        include_rss: bool = False,
+        resource_wait_sec: float | None = None,
+    ) -> None:
+        nonlocal progress_seq, resource_wait_elapsed_sec
+        progress_seq += 1
+        if resource_wait_sec is not None and resource_wait_sec > resource_wait_elapsed_sec:
+            resource_wait_elapsed_sec = float(resource_wait_sec)
+        proc_metrics = None
+        rss_val = None
+        if include_rss:
+            try:
+                from app.services.execution_governance import collect_process_metrics
+
+                proc_metrics = collect_process_metrics()
+                rss_val = float(proc_metrics.get("rssMb") or 0.0) or _safe_rss_mb()
+            except Exception:
+                rss_val = _safe_rss_mb()
         write_batch_item_progress(
             progress_path,
             stage=stage,
@@ -409,7 +455,11 @@ def process_policy_bundle(
             old_page_count=observed_old_pages,
             new_page_count=observed_new_pages,
             elapsed_sec=time.monotonic() - t_item_start,
-            rss_mb=_safe_rss_mb() if include_rss else None,
+            rss_mb=rss_val,
+            progress_seq=progress_seq,
+            proc_metrics=proc_metrics,
+            resource_wait_seconds=resource_wait_elapsed_sec if resource_wait_elapsed_sec > 0 else None,
+            download_ms=download_elapsed_ms,
         )
 
     _emit_progress("init", "准备开始单份合同比对...", 1)
@@ -652,9 +702,14 @@ def process_policy_bundle(
             observed_old_pages = _probe_pdf_page_count(old_path)
         if observed_new_pages <= 0:
             observed_new_pages = _probe_pdf_page_count(actual_new_path)
+        download_elapsed_ms = round((time.monotonic() - t_item_start) * 1000.0, 1)
+        probed_total_bytes = (
+            (old_path.stat().st_size if old_path.is_file() else 0)
+            + (actual_new_path.stat().st_size if actual_new_path.is_file() else 0)
+        )
         _emit_progress(
             "compare_start",
-            f"准备送入 PDF 比对引擎（基准 {observed_old_pages} 页 / 目标 {observed_new_pages} 页）",
+            f"下载完成（基准 {observed_old_pages} 页 / 目标 {observed_new_pages} 页），申请重计算资源许可...",
             4,
             include_rss=True,
         )
@@ -716,23 +771,73 @@ def process_policy_bundle(
                 )
             _commit_with_retry(session)
 
-        heatmap_root = Path(settings.pdf_compare_dir) if settings.pdf_compare_dir else None
-        payload = build_verification_payload_from_files(
-            policy_no=bundle.policy_no,
-            xml_path=None,
-            old_pdf_path=old_path,
-            new_pdf_path=actual_new_path,
-            batch_item_id=item_id,
-            focus_fields=focus_fields,
-            heatmap_root=heatmap_root,
-            ignore_rules=active_rules,
-            llm_assist_config=llm_assist_cfg,
-            progress_callback=(
-                lambda stage, msg, pct: _emit_progress(stage, msg, pct, include_rss=True)
-            )
-            if progress_path is not None
-            else None,
+        # Two-stage secondary heavy-compute admission gate: strictly enforces maxLargeDocs & memory
+        # budget AFTER real page count & byte size are known, BEFORE entering heavy PDF comparison.
+        from app.services.execution_governance import GLOBAL_RESOURCE_GOVERNOR, GlobalResourceGovernor
+
+        compute_governor = (
+            GlobalResourceGovernor(lease_file_path=lease_file_path)
+            if lease_file_path
+            else GLOBAL_RESOURCE_GOVERNOR
         )
+        max_observed_pages = max(observed_old_pages, observed_new_pages)
+        large_doc_threshold = max(20, int(getattr(settings, "compare_large_doc_page_threshold", 60) or 60))
+        compute_queue_timeout = float(getattr(settings, "batch_queue_timeout_seconds", 300) or 300)
+        requested_slots = int(getattr(settings, "batch_concurrency", 0) or 0)
+
+        def _on_compute_wait(waited_s: float) -> None:
+            _emit_progress(
+                "resource_wait",
+                f"等待重计算资源许可（{max_observed_pages} 页，已等待 {waited_s:.1f}s）...",
+                5,
+                include_rss=True,
+                resource_wait_sec=waited_s,
+            )
+
+        compute_permit = compute_governor.acquire_compute_permit(
+            parent_lease_id=parent_lease_id or None,
+            task_kind="batch",
+            requested_max_slots=requested_slots,
+            estimated_pages=max_observed_pages,
+            total_bytes=probed_total_bytes,
+            large_doc_page_threshold=large_doc_threshold,
+            queue_timeout_seconds=compute_queue_timeout,
+            on_wait_heartbeat=_on_compute_wait,
+        )
+        resource_wait_ms = float(compute_permit.resource_wait_ms or 0.0)
+        if resource_wait_ms > 0:
+            resource_wait_elapsed_sec = max(resource_wait_elapsed_sec, resource_wait_ms / 1000.0)
+
+        heatmap_root = Path(settings.pdf_compare_dir) if settings.pdf_compare_dir else None
+        t_engine_start = time.monotonic()
+
+        def _compare_progress_cb(stage: str, msg: str, pct: int) -> None:
+            compute_governor.renew_lease(compute_permit)
+            _emit_progress(stage, msg, pct, include_rss=True)
+
+        try:
+            payload = build_verification_payload_from_files(
+                policy_no=bundle.policy_no,
+                xml_path=None,
+                old_pdf_path=old_path,
+                new_pdf_path=actual_new_path,
+                batch_item_id=item_id,
+                focus_fields=focus_fields,
+                heatmap_root=heatmap_root,
+                ignore_rules=active_rules,
+                llm_assist_config=llm_assist_cfg,
+                progress_callback=_compare_progress_cb if progress_path is not None else None,
+            )
+        finally:
+            compute_governor.release_compute_permit(compute_permit)
+        engine_compute_ms = round((time.monotonic() - t_engine_start) * 1000.0, 1)
+        if isinstance(payload, dict):
+            payload["executionTimings"] = {
+                "downloadMs": round(download_elapsed_ms or 0.0, 1),
+                "resourceWaitMs": round(resource_wait_ms, 1),
+                "engineComputeMs": engine_compute_ms,
+                "isLargeDoc": bool(compute_permit.is_large_doc),
+            }
         _emit_progress("persist", "比对完成，正在裁剪缺陷截图并写入结果...", 98, include_rss=True)
         compare_result_for_hash = payload.get("compareResult") if isinstance(payload.get("compareResult"), dict) else {}
         old_sha256 = (
@@ -747,7 +852,9 @@ def process_policy_bundle(
         new_size = actual_new_path.stat().st_size if actual_new_path.is_file() else 0
         computed_fp = _compute_bundle_fingerprint(storage, bundle, old_sha256)
 
-        # Commit the comparison, findings and terminal item status together.
+        # Phase 1/2 DB lock optimization: create the base verification record first,
+        # then release the SQLite write guard BEFORE running CPU/IO-heavy PDF evidence
+        # cropping + WebP encoding, then update the record & finalize status cleanly.
         with _sqlite_write_guard(session):
             item = session.get(BatchJobItemRow, item_id)
             assert item is not None
@@ -780,14 +887,25 @@ def process_policy_bundle(
             item.new_page_count = int(payload.get("newPdfPageCount") or 0)
 
             record = create_record(session, normalize_create(payload))
-            updated_checks, updated_diffs, _ = crop_record_evidence(
-                settings, record_id=record["id"], old_pdf=old_path, new_pdf=actual_new_path,
-                checks_snapshot=record.get("checksSnapshot"),
-                compare_diffs=record.get("compareDiffsSnapshot"),
-            )
+            record_id = record["id"]
+            checks_for_crop = record.get("checksSnapshot")
+            diffs_for_crop = record.get("compareDiffsSnapshot")
+            _commit_with_retry(session)
+
+        # Render & encode evidence crops OUTSIDE the DB write lock to avoid stalling concurrent writers.
+        updated_checks, updated_diffs, _ = crop_record_evidence(
+            settings,
+            record_id=record_id,
+            old_pdf=old_path,
+            new_pdf=actual_new_path,
+            checks_snapshot=checks_for_crop,
+            compare_diffs=diffs_for_crop,
+        )
+
+        with _sqlite_write_guard(session):
             updated_rec = update_record_evidence(
                 session,
-                record["id"],
+                record_id,
                 checks_snapshot=updated_checks,
                 compare_diffs_snapshot=updated_diffs,
             )
