@@ -47,6 +47,8 @@ _FEATURE_FLAG_SETTINGS_TO_ENV: tuple[tuple[str, str], ...] = (
     ("pdf_compare_layout_health", "PDF_COMPARE_LAYOUT_HEALTH"),
     ("pdf_compare_llm_semantic_fold", "PDF_COMPARE_LLM_SEMANTIC_FOLD"),
     ("batch_worker_rss_recycle_mb", "BATCH_WORKER_RSS_RECYCLE_MB"),
+    ("ocr_det_max_side_len", "OCR_DET_MAX_SIDE_LEN"),
+    ("pdf_compare_mode", "PDF_COMPARE_MODE"),
 )
 
 
@@ -56,11 +58,35 @@ def _sync_worker_runtime_env(
     effective_concurrency: int,
     cpu_count: int | None = None,
 ) -> dict[str, str]:
-    """Propagate OCR/engine settings and enforce non-oversubscribed CPU thread budgets."""
+    """Propagate OCR/engine settings and enforce non-oversubscribed CPU/BLAS/OpenCV thread budgets."""
+    from app.services.execution_governance import (
+        HostResourceSnapshot,
+        apply_worker_runtime_env,
+        compute_worker_thread_budget,
+        detect_host_resources,
+    )
+
     applied: dict[str, str] = {}
-    cpus = max(1, int(cpu_count) if cpu_count is not None else int(os.cpu_count() or 4))
+    res = detect_host_resources()
+    if cpu_count is not None:
+        cpus = max(1, int(cpu_count))
+        res = HostResourceSnapshot(
+            host_cpus=cpus,
+            effective_cpus=float(cpus),
+            effective_cpu_slots=cpus,
+            host_memory_gib=res.host_memory_gib,
+            effective_memory_gib=res.effective_memory_gib,
+            available_memory_gib=res.available_memory_gib,
+            swap_total_gib=res.swap_total_gib,
+            swap_free_gib=res.swap_free_gib,
+            cgroup_version=res.cgroup_version,
+            cpu_limited_by_cgroup=False,
+            memory_limited_by_cgroup=res.memory_limited_by_cgroup,
+        )
     conc = max(1, int(effective_concurrency or 1))
-    per_worker_cpus = max(1, cpus // conc)
+    existing_ocr_raw = (os.environ.get("PADDLE_OCR_CPU_THREADS") or "").strip()
+    explicit_ocr = int(existing_ocr_raw) if existing_ocr_raw.isdigit() and int(existing_ocr_raw) >= 1 else None
+    budget = compute_worker_thread_budget(conc, resources=res, explicit_ocr_threads=explicit_ocr)
 
     # 1. Propagate OCR_ENGINE_PREFERENCE from parent Settings (so .env-only configs work in spawn).
     pref = str(compact_settings.get("ocr_engine_preference") or "").strip()
@@ -68,7 +94,7 @@ def _sync_worker_runtime_env(
         os.environ["OCR_ENGINE_PREFERENCE"] = pref
         applied["OCR_ENGINE_PREFERENCE"] = pref
 
-    # 2. Propagate Engine v3 feature flags from parent Settings into spawned child env.
+    # 2. Propagate Engine v3 feature flags & OCR/mode settings from parent Settings into spawned child env.
     for field_name, env_name in _FEATURE_FLAG_SETTINGS_TO_ENV:
         if field_name not in compact_settings or (os.environ.get(env_name) or "").strip():
             continue
@@ -82,21 +108,23 @@ def _sync_worker_runtime_env(
         os.environ[env_name] = encoded
         applied[env_name] = encoded
 
-    # 3. Allocate balanced OCR threads per worker without letting OMP_NUM_THREADS=1 choke OCR,
-    #    and clamp when multiple batch workers run concurrently so 2x4 never oversubscribes 4 cores.
-    max_ocr_per_worker = max(2, min(6, per_worker_cpus))
-    existing_ocr = (os.environ.get("PADDLE_OCR_CPU_THREADS") or "").strip()
-    if not existing_ocr:
-        os.environ["PADDLE_OCR_CPU_THREADS"] = str(max_ocr_per_worker)
-        applied["PADDLE_OCR_CPU_THREADS"] = str(max_ocr_per_worker)
-    elif conc > 1 and existing_ocr.isdigit() and int(existing_ocr) > max_ocr_per_worker:
-        os.environ["PADDLE_OCR_CPU_THREADS"] = str(max_ocr_per_worker)
-        applied["PADDLE_OCR_CPU_THREADS"] = str(max_ocr_per_worker)
-
-    # 4. Cap internal extract/visual ThreadPoolExecutor workers per batch slot to prevent thrashing.
-    worker_threads = max(1, min(4, per_worker_cpus))
-    os.environ["PDF_COMPARE_WORKER_THREADS"] = str(worker_threads)
-    applied["PDF_COMPARE_WORKER_THREADS"] = str(worker_threads)
+    # 3. Apply unified thread budget across OCR, extract, visual, BLAS/OpenMP, and OpenCV.
+    thread_env = {
+        "PADDLE_OCR_CPU_THREADS": str(budget.ocr_cpu_threads),
+        "PDF_COMPARE_WORKER_THREADS": str(budget.visual_worker_threads),
+        "PDF_COMPARE_EXTRACT_THREADS": str(budget.pdf_extract_threads),
+        "OMP_NUM_THREADS": str(budget.blas_omp_threads),
+        "OPENBLAS_NUM_THREADS": str(budget.blas_omp_threads),
+        "MKL_NUM_THREADS": str(budget.blas_omp_threads),
+        "VECLIB_MAXIMUM_THREADS": str(budget.blas_omp_threads),
+        "NUMEXPR_NUM_THREADS": str(budget.blas_omp_threads),
+        "OPENCV_FOR_THREADS_NUM": str(budget.opencv_threads),
+    }
+    # Preserve existing explicit PADDLE_OCR_CPU_THREADS if it doesn't exceed budget in multi-worker mode
+    if existing_ocr_raw and existing_ocr_raw.isdigit() and conc == 1 and int(existing_ocr_raw) <= budget.per_worker_cpus:
+        thread_env.pop("PADDLE_OCR_CPU_THREADS", None)
+    apply_worker_runtime_env(thread_env)
+    applied.update(thread_env)
     return applied
 
 
@@ -147,6 +175,8 @@ def run_policy_bundle_in_subprocess(
     bundle_data: dict[str, Any],
     progress_path_str: str = "",
     effective_concurrency: int | None = None,
+    parent_lease_id: str = "",
+    lease_file_path: str = "",
 ) -> str:
     """Execute one contract comparison inside an isolated OS worker process.
 
@@ -154,6 +184,8 @@ def run_policy_bundle_in_subprocess(
     its engine on exit, preventing connection fan-out while isolating C++/OCR/PDF
     memory arenas and enabling hard OS process termination on timeout.
     """
+    if lease_file_path:
+        os.environ["RESOURCE_GOVERNOR_LEASE_FILE"] = str(lease_file_path)
     compact_settings = dict(settings_data)
     compact_settings["database_pool_size"] = 2
     compact_settings["database_max_overflow"] = 2
@@ -229,6 +261,8 @@ def run_policy_bundle_in_subprocess(
                 item_id=item_id,
                 bundle=bundle,
                 progress_path=progress_path,
+                parent_lease_id=parent_lease_id,
+                lease_file_path=lease_file_path,
             )
             _commit_with_retry(worker_session)
             return status

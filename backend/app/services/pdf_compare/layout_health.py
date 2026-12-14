@@ -81,7 +81,10 @@ def inspect_page_layout_health(page: dict[str, Any]) -> list[dict[str, Any]]:
     if pw <= 0 or ph <= 0:
         return findings
 
-    spans: list[dict[str, Any]] = []
+    # Precompute span geometry tuples once to avoid repeated dict/float/strip/rect math in pair loops
+    # Tuple layout: (x0, y0, x1, y1, cx0, cy0, cx1, cy1, core_area, char_w, txt, flags, size, bkey, y_mid)
+    span_recs: list[tuple[float, float, float, float, float, float, float, float, float, float, str, int, float, int, float]] = []
+    buckets: dict[int, list[int]] = {}
     for blk in page.get("blocks") or []:
         if blk.get("isChrome"):
             continue
@@ -90,28 +93,30 @@ def inspect_page_layout_health(page: dict[str, Any]) -> list[dict[str, Any]]:
             bb = sp.get("bbox")
             if not txt or not bb or len(bb) < 4:
                 continue
-            w = float(bb[2]) - float(bb[0])
-            h = float(bb[3]) - float(bb[1])
+            x0, y0, x1, y1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+            w = x1 - x0
+            h = y1 - y0
             if w <= 0.5 or h <= 0.5:
                 continue
-            spans.append(sp)
+            pad = 0.18 * h
+            cy0 = y0 + pad
+            cy1 = max(cy0, y1 - pad)
+            core_area = max(0.1, w * (cy1 - cy0))
+            char_w = max(2.0, w / max(1, len(txt)))
+            flags = int(sp.get("flags") or 0)
+            size = float(sp.get("size") or 0.0)
+            y_mid = (y0 + y1) * 0.5
+            bkey = int(y_mid // 10.0)
+            idx = len(span_recs)
+            span_recs.append((x0, y0, x1, y1, x0, cy0, x1, cy1, core_area, char_w, txt, flags, size, bkey, y_mid))
+            buckets.setdefault(bkey, []).append(idx)
 
     # 1. Text Overlap / Collision detection (O(S) row-bucketed)
-    buckets: dict[int, list[int]] = {}
-    for idx, sp in enumerate(spans):
-        y_mid = (float(sp["bbox"][1]) + float(sp["bbox"][3])) * 0.5
-        buckets.setdefault(int(y_mid // 10.0), []).append(idx)
-
     seen_pairs: set[tuple[int, int]] = set()
-    for idx, sp_a in enumerate(spans):
-        if int(sp_a.get("flags") or 0) & 1:  # superscript
+    for idx, rec_a in enumerate(span_recs):
+        ax0, ay0, ax1, ay1, acx0, acy0, acx1, acy1, area_a, char_w_a, txt_a, flags_a, sa, bkey, _ym = rec_a
+        if flags_a & 1:  # superscript
             continue
-        y_mid = (float(sp_a["bbox"][1]) + float(sp_a["bbox"][3])) * 0.5
-        bkey = int(y_mid // 10.0)
-        ca = _core_body_rect(sp_a["bbox"])
-        area_a = max(0.1, (ca[2] - ca[0]) * (ca[3] - ca[1]))
-        txt_a = str(sp_a.get("text") or "").strip()
-        char_w_a = max(2.0, (ca[2] - ca[0]) / max(1, len(txt_a)))
 
         for dk in (-1, 0, 1):
             for j in buckets.get(bkey + dk) or ():
@@ -121,37 +126,31 @@ def inspect_page_layout_health(page: dict[str, Any]) -> list[dict[str, Any]]:
                 if pair_k in seen_pairs:
                     continue
                 seen_pairs.add(pair_k)
-                sp_b = spans[j]
-                if int(sp_b.get("flags") or 0) & 1:
+                bx0, by0, bx1, by1, bcx0, bcy0, bcx1, bcy1, area_b, char_w_b, txt_b, flags_b, sb, _bk2, _ym2 = span_recs[j]
+                if flags_b & 1:
                     continue
-                txt_b = str(sp_b.get("text") or "").strip()
+                # Fast X-interval reject before string/size checks
+                ox = (ax1 if ax1 < bx1 else bx1) - (ax0 if ax0 > bx0 else bx0)
+                if ox <= 0.0:
+                    continue
+                oy = (acy1 if acy1 < bcy1 else bcy1) - (acy0 if acy0 > bcy0 else bcy0)
+                if oy <= 0.0:
+                    continue
                 # Exclude legitimate pseudo-bold residual (identical text at <=2.5pt offset)
-                if (
-                    txt_a == txt_b
-                    and abs(float(sp_a["bbox"][0]) - float(sp_b["bbox"][0])) <= 2.5
-                    and abs(float(sp_a["bbox"][1]) - float(sp_b["bbox"][1])) <= 2.5
-                ):
+                if txt_a == txt_b and abs(ax0 - bx0) <= 2.5 and abs(ay0 - by0) <= 2.5:
                     continue
                 # Exclude tiny sub/superscript size differential
-                sa, sb = float(sp_a.get("size") or 0.0), float(sp_b.get("size") or 0.0)
-                if sa > 0 and sb > 0 and min(sa, sb) / max(sa, sb) < 0.65:
+                if sa > 0.0 and sb > 0.0 and (min(sa, sb) / max(sa, sb)) < 0.65:
                     continue
 
-                cb = _core_body_rect(sp_b["bbox"])
-                ox = min(ca[2], cb[2]) - max(ca[0], cb[0])
-                oy = min(ca[3], cb[3]) - max(ca[1], cb[1])
-                if ox <= 0 or oy <= 0:
-                    continue
-                area_b = max(0.1, (cb[2] - cb[0]) * (cb[3] - cb[1]))
-                overlap_ratio = (ox * oy) / min(area_a, area_b)
-                char_w_b = max(2.0, (cb[2] - cb[0]) / max(1, len(txt_b)))
-                min_char_w = min(char_w_a, char_w_b)
+                overlap_ratio = (ox * oy) / (area_a if area_a < area_b else area_b)
+                min_char_w = char_w_a if char_w_a < char_w_b else char_w_b
                 if overlap_ratio >= 0.22 and ox >= 0.45 * min_char_w:
                     ubox = [
-                        round(min(float(sp_a["bbox"][0]), float(sp_b["bbox"][0])), 2),
-                        round(min(float(sp_a["bbox"][1]), float(sp_b["bbox"][1])), 2),
-                        round(max(float(sp_a["bbox"][2]), float(sp_b["bbox"][2])), 2),
-                        round(max(float(sp_a["bbox"][3]), float(sp_b["bbox"][3])), 2),
+                        round(ax0 if ax0 < bx0 else bx0, 2),
+                        round(ay0 if ay0 < by0 else by0, 2),
+                        round(ax1 if ax1 > bx1 else bx1, 2),
+                        round(ay1 if ay1 > by1 else by1, 2),
                     ]
                     findings.append(
                         {
@@ -163,12 +162,28 @@ def inspect_page_layout_health(page: dict[str, Any]) -> list[dict[str, Any]]:
                         }
                     )
 
-    # 2. Page Margin / CropBox Overflow & Table Cell Overflow detection
-    tables = list(page.get("tables") or [])
-    for sp in spans:
-        bb = sp["bbox"]
-        x0, y0, x1, y1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
-        txt = str(sp.get("text") or "").strip()
+    # 2. Page Margin / CropBox Overflow & Table Cell Overflow detection (Y-bucketed cells)
+    table_indices: list[tuple[float, float, float, float, dict[int, list[tuple[float, float, float, float]]]]] = []
+    for tbl in page.get("tables") or []:
+        tbox = tbl.get("bbox")
+        if not tbox or len(tbox) < 4:
+            continue
+        cell_buckets: dict[int, list[tuple[float, float, float, float]]] = {}
+        for rboxes in tbl.get("cellBoxes") or []:
+            for cbox in rboxes or []:
+                if not cbox or len(cbox) < 4:
+                    continue
+                cx0, cy0, cx1, cy1 = float(cbox[0]), float(cbox[1]), float(cbox[2]), float(cbox[3])
+                rec_c = (cx0, cy0, cx1, cy1)
+                k0 = int((cy0 - 1.0) // 16.0)
+                k1 = int((cy1 + 1.0) // 16.0)
+                for ck in range(k0, k1 + 1):
+                    cell_buckets.setdefault(ck, []).append(rec_c)
+        if cell_buckets:
+            table_indices.append((float(tbox[0]), float(tbox[1]), float(tbox[2]), float(tbox[3]), cell_buckets))
+
+    for rec in span_recs:
+        x0, y0, x1, y1, _cx0, _cy0, _cx1, _cy1, _ca, _cw, txt, _fl, _sz, _bk, y_mid = rec
         # Page edge hard overflow
         if x0 < -1.0 or x1 > pw + 1.0 or y0 < -1.0 or y1 > ph + 1.0:
             findings.append(
@@ -183,34 +198,32 @@ def inspect_page_layout_health(page: dict[str, Any]) -> list[dict[str, Any]]:
             )
             continue
 
-        # Table cell right-edge overflow (text starts inside a cell but protrudes >4pt past cell right edge)
-        for tbl in tables:
-            tbox = tbl.get("bbox")
-            if not tbox or len(tbox) < 4:
+        if not table_indices:
+            continue
+        ckey = int(y_mid // 16.0)
+        span_w = max(1.0, x1 - x0)
+        # Table cell right-edge overflow (text starts inside a cell but protrudes >4.5pt past cell right edge)
+        for tx0, ty0, tx1, ty1, cell_buckets in table_indices:
+            if not (tx0 - 2.0 <= x0 <= tx1 + 2.0 and ty0 - 2.0 <= y_mid <= ty1 + 2.0):
                 continue
-            if not (tbox[0] - 2.0 <= x0 <= tbox[2] + 2.0 and tbox[1] - 2.0 <= (y0 + y1) * 0.5 <= tbox[3] + 2.0):
-                continue
-            for rboxes in tbl.get("cellBoxes") or []:
-                for cbox in rboxes or []:
-                    if not cbox or len(cbox) < 4:
-                        continue
-                    if (
-                        cbox[0] - 1.0 <= x0 <= cbox[2] - 2.0
-                        and cbox[1] - 1.0 <= (y0 + y1) * 0.5 <= cbox[3] + 1.0
-                        and x1 > cbox[2] + 4.5
-                        and (x1 - cbox[2]) / max(1.0, x1 - x0) >= 0.15
-                    ):
-                        findings.append(
-                            {
-                                "kind": "text_clipping_overflow",
-                                "subkind": "cell_overflow",
-                                "page": pno,
-                                "bbox": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
-                                "text": txt[:60],
-                                "overflowPt": round(x1 - cbox[2], 2),
-                            }
-                        )
-                        break
+            for cx0, cy0, cx1, cy1 in cell_buckets.get(ckey) or ():
+                if (
+                    cx0 - 1.0 <= x0 <= cx1 - 2.0
+                    and cy0 - 1.0 <= y_mid <= cy1 + 1.0
+                    and x1 > cx1 + 4.5
+                    and (x1 - cx1) / span_w >= 0.15
+                ):
+                    findings.append(
+                        {
+                            "kind": "text_clipping_overflow",
+                            "subkind": "cell_overflow",
+                            "page": pno,
+                            "bbox": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
+                            "text": txt[:60],
+                            "overflowPt": round(x1 - cx1, 2),
+                        }
+                    )
+                    break
 
     return findings
 
@@ -238,16 +251,23 @@ def run_layout_health_audit(
 
     new_diffs: list[dict[str, Any]] = []
     # Emit high-risk layout-health diffs only for NEW accidents introduced on the new print platform
-    paired_new_pages: dict[int, int | None] = {}
+    paired_new_to_olds: dict[int, list[int]] = {}
     for pair in pairs:
-        if pair.get("newPage") is not None:
-            paired_new_pages[int(pair["newPage"])] = int(pair["oldPage"]) if pair.get("oldPage") is not None else None
+        o_pnos = [int(p) for p in (pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []))]
+        n_pnos = [int(p) for p in (pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []))]
+        for np_i in n_pnos:
+            existing = paired_new_to_olds.setdefault(np_i, [])
+            for op_i in o_pnos:
+                if op_i not in existing:
+                    existing.append(op_i)
 
     for npno, nfs in new_findings_by_page.items():
-        opno = paired_new_pages.get(npno)
+        old_pnos = paired_new_to_olds.get(npno) or []
+        opno = old_pnos[0] if old_pnos else None
         old_sigs = {
             (f["kind"], f["text"][:20])
-            for f in (old_findings_by_page.get(opno) or [] if opno is not None else [])
+            for op_i in old_pnos
+            for f in (old_findings_by_page.get(op_i) or [])
         }
         new_pg = new_map[npno]
         new_size = (float(new_pg["width"]), float(new_pg["height"]))

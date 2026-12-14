@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 from typing import Any
 
 from rapidfuzz import fuzz
@@ -61,6 +62,114 @@ def _shorter_containment(left: str, right: str) -> float:
     if len(short) < 40 or (len(short) / float(len(long))) > 0.72:
         return 0.0
     return round(fuzz.partial_ratio(short, long) / 100.0, 4)
+
+
+def _residual_unmatched_text(consumed: str, target: str) -> str:
+    """Return characters of `target` not consumed by matching blocks from `consumed` (min block >= 4 chars)."""
+    if not target:
+        return ""
+    if not consumed:
+        return target
+    sm = SequenceMatcher(None, consumed, target, autojunk=False)
+    covered = [False] * len(target)
+    for block in sm.get_matching_blocks():
+        if block.size >= 4:
+            for pos in range(block.b, block.b + block.size):
+                covered[pos] = True
+    return "".join(ch for pos, ch in enumerate(target) if not covered[pos])
+
+
+def _check_group_content_conservation(
+    old_group_norms: list[str],
+    new_group_norms: list[str],
+    *,
+    min_comb: float = DP_SPLIT_MERGE_MIN_SCORE,
+) -> tuple[bool, float, float]:
+    """Verify bounded N:M content consumption conservation (AUD-P1-03).
+
+    Guarantees that:
+    1. Total text lengths on both sides are conserved within bounded ratio.
+    2. Concatenated group similarity meets `min_comb`.
+    3. No redundant duplicate page is absorbed into a multi-page group.
+    4. Every page on any multi-page side contributes genuine unique marginal coverage
+       against the residual unconsumed text of the opposite side (rejecting unrelated
+       inserted/deleted pages and duplicate tail excerpts).
+
+    Returns `(passed, combined_score, conservation_score)`.
+    """
+    a = len(old_group_norms)
+    b = len(new_group_norms)
+    if a == 0 or b == 0:
+        return False, 0.0, 0.0
+    old_cat = "".join(old_group_norms)
+    new_cat = "".join(new_group_norms)
+    if not old_cat or not new_cat:
+        return False, 0.0, 0.0
+    len_o = len(old_cat)
+    len_n = len(new_cat)
+    len_ratio = min(len_o, len_n) / float(max(len_o, len_n))
+    min_len_ratio = 0.50 if (a + b) <= 3 else 0.56
+    if len_ratio < min_len_ratio:
+        return False, 0.0, 0.0
+
+    comb = _page_score(old_cat, new_cat) or 0.0
+    if comb < min_comb:
+        return False, comb, 0.0
+
+    min_marginal_score = 1.0
+
+    def _validate_multi_side(side_norms: list[str], opp_cat: str) -> tuple[bool, float]:
+        nonlocal min_marginal_score
+        k_len = len(side_norms)
+        if k_len <= 1:
+            return True, 1.0
+        # 1) Anti-duplicate guard: reject absorbing near-duplicate sibling pages unless dropping
+        # one clearly drops combined fit against the opposite side.
+        for idx_p in range(k_len):
+            for idx_q in range(idx_p + 1, k_len):
+                dup_sim = _page_score(side_norms[idx_p], side_norms[idx_q]) or 0.0
+                if dup_sim >= 0.78:
+                    without_q = "".join(side_norms[t] for t in range(k_len) if t != idx_q)
+                    sim_no_q = _page_score(without_q, opp_cat) or 0.0
+                    if sim_no_q >= comb - 0.03:
+                        return False, 0.0
+
+        # 2) Unique marginal contribution check for every member page in the group.
+        worst_m = 1.0
+        for idx_k, page_norm in enumerate(side_norms):
+            without_k = "".join(side_norms[t] for t in range(k_len) if t != idx_k)
+            sim_without_k = _page_score(without_k, opp_cat) or 0.0
+            # Adding page_norm must genuinely improve overall group fit (not ride along or dilute)
+            if comb < sim_without_k + 0.012:
+                return False, 0.0
+            residual_opp = _residual_unmatched_text(without_k, opp_cat)
+            if not residual_opp:
+                return False, 0.0
+            short_len = min(len(page_norm), len(residual_opp))
+            if short_len < min(len(page_norm), 6):
+                return False, 0.0
+            # Measure how much of page_norm (or residual_opp) aligns with the unconsumed opposite text
+            if len(page_norm) <= len(residual_opp):
+                m_ratio = fuzz.partial_ratio(page_norm, residual_opp) / 100.0
+            else:
+                m_ratio = fuzz.partial_ratio(residual_opp, page_norm) / 100.0
+            # Guard against huge unrelated page matching only a tiny residual sliver
+            coverage_of_page = (m_ratio * short_len) / float(max(1, len(page_norm)))
+            if m_ratio < 0.50 or coverage_of_page < 0.42:
+                return False, 0.0
+            worst_m = min(worst_m, coverage_of_page)
+        min_marginal_score = min(min_marginal_score, worst_m)
+        return True, worst_m
+
+    ok_old, _ = _validate_multi_side(old_group_norms, new_cat)
+    if not ok_old:
+        return False, comb, 0.0
+    ok_new, _ = _validate_multi_side(new_group_norms, old_cat)
+    if not ok_new:
+        return False, comb, 0.0
+
+    conservation_score = round(min(comb, len_ratio + 0.15, min_marginal_score + 0.20, 1.0), 4)
+    return True, comb, conservation_score
 
 
 
@@ -161,6 +270,7 @@ def _pair(
     reordered: bool = False,
     top_candidates: list[dict[str, Any]] | None = None,
     reflow_spillover: bool = False,
+    conservation_score: float | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "relation": relation,
@@ -183,6 +293,8 @@ def _pair(
         out["topCandidates"] = top_candidates
     if reflow_spillover:
         out["reflowSpillover"] = True
+    if conservation_score is not None:
+        out["conservationScore"] = conservation_score
     return out
 
 
@@ -383,34 +495,114 @@ def match_pages(old_pages: list[dict[str, Any]], new_pages: list[dict[str, Any]]
     old_ngrams = [set((pf.get("text") or {}).get("ngrams") or []) for pf in old_feats]
     new_ngrams = [set((pf.get("text") or {}).get("ngrams") or []) for pf in new_feats]
 
-    # 长文档采用快速 3-gram Dice + 锚点 + 视觉哈希初筛，仅对 Top-K 候选运行精算 rapidfuzz
+    # 长文档采用精确文本指纹 + 稀疏倒排索引（去高频页眉 3-gram 与稀有锚点）+ 对角带初筛，
+    # 避免 100+ 页 O(N*M) 全矩阵集合交集与冗余 rapidfuzz 调用，同时保留空白页与无字资产页全覆盖。
     eval_mask: list[list[bool]] | None = None
     if n * m > _LONG_DOC_MATRIX_THRESHOLD:
-        coarse: list[list[float]] = [[0.0] * m for _ in range(n)]
         eval_mask = [[False] * m for _ in range(n)]
-        for i in range(n):
-            for j in range(m):
-                if old_blanks[i] and new_blanks[j]:
-                    c_val = 0.45
-                elif old_blanks[i] != new_blanks[j]:
-                    c_val = 0.0
-                else:
-                    dice = _dice_similarity(old_ngrams[i], new_ngrams[j])
-                    vis = _visual_score(old_pages[i], new_pages[j]) or 0.0
-                    anc_hit = 1.0 if (old_rare[i] & new_rare[j]) else 0.0
-                    c_val = 0.65 * dice + 0.25 * vis + 0.15 * anc_hit
-                coarse[i][j] = c_val
-                if abs(i - j) <= 2 or c_val >= 0.62:
-                    eval_mask[i][j] = True
-            top_js = sorted(range(m), key=lambda jj: coarse[i][jj], reverse=True)[:_SHORTLIST_TOP_K]
-            for jj in top_js:
-                if coarse[i][jj] > 0.05:
-                    eval_mask[i][jj] = True
+        diag_band = min(8, max(2, abs(n - m) + 2))
+        max_ngram_df = max(4, int(m * 0.45))
+
+        new_exact_map: dict[str, list[int]] = {}
+        new_ngram_postings: dict[str, list[int]] = {}
+        new_anchor_postings: dict[str, list[int]] = {}
+        new_no_text_js: list[int] = []
+
         for j in range(m):
-            top_is = sorted(range(n), key=lambda ii: coarse[ii][j], reverse=True)[:_SHORTLIST_TOP_K]
-            for ii in top_is:
-                if coarse[ii][j] > 0.05:
-                    eval_mask[ii][j] = True
+            if new_norms[j]:
+                new_exact_map.setdefault(new_norms[j], []).append(j)
+            elif not new_blanks[j]:
+                new_no_text_js.append(j)
+            for ng in new_ngrams[j]:
+                new_ngram_postings.setdefault(ng, []).append(j)
+            for anc in new_rare[j]:
+                new_anchor_postings.setdefault(anc, []).append(j)
+
+        # 过滤跨 >45% 页面的页眉/页脚高频模板 3-gram，保持倒排表稀疏高效
+        filtered_postings = {
+            ng: js for ng, js in new_ngram_postings.items() if len(js) <= max_ngram_df
+        }
+        new_ngram_lens = [len(s) for s in new_ngrams]
+
+        col_candidates: list[list[tuple[float, int]]] = [[] for _ in range(m)]
+        for i in range(n):
+            if old_blanks[i]:
+                for j in range(max(0, i - diag_band), min(m, i + diag_band + 1)):
+                    eval_mask[i][j] = True
+                continue
+            if not old_norms[i]:
+                # 无字资产页：与所有无字资产页及对角带候选对齐，保证图像页匹配不漏
+                for j in new_no_text_js:
+                    eval_mask[i][j] = True
+                for j in range(max(0, i - diag_band), min(m, i + diag_band + 1)):
+                    eval_mask[i][j] = True
+                continue
+
+            # 1. 精确文本相同页直接入围
+            exact_js = new_exact_map.get(old_norms[i]) or []
+            for j in exact_js:
+                eval_mask[i][j] = True
+                col_candidates[j].append((1.0, i))
+
+            # 2. 对角带直接入围
+            band_lo = max(0, i - diag_band)
+            band_hi = min(m, i + diag_band + 1)
+            for j in range(band_lo, band_hi):
+                eval_mask[i][j] = True
+
+            # 3. 稀疏倒排索引累计共享 3-gram 与稀有锚点
+            overlap_counts: dict[int, int] = {}
+            for ng in old_ngrams[i]:
+                postings = filtered_postings.get(ng)
+                if postings:
+                    for j in postings:
+                        overlap_counts[j] = overlap_counts.get(j, 0) + 1
+            anchor_hits: set[int] = set()
+            for anc in old_rare[i]:
+                postings = new_anchor_postings.get(anc)
+                if postings:
+                    anchor_hits.update(postings)
+                    # Truly rare/unique anchors (<=3 target pages) enter eval_mask directly
+                    # so row_limit cannot drop a displaced rare-anchor candidate.
+                    if len(postings) <= 3:
+                        for j_hit in postings:
+                            eval_mask[i][j_hit] = True
+            for j in anchor_hits:
+                overlap_counts.setdefault(j, 0)
+
+            o_len = len(old_ngrams[i])
+            scored_row: list[tuple[float, int]] = []
+            for j, inter in overlap_counts.items():
+                if new_blanks[j]:
+                    continue
+                denom = o_len + new_ngram_lens[j]
+                dice = (2.0 * inter / float(denom)) if denom > 0 else 0.0
+                anc_hit = 1.0 if j in anchor_hits else 0.0
+                c_val = 0.78 * dice + 0.22 * anc_hit
+                if c_val > 0.05:
+                    scored_row.append((c_val, j))
+                    if c_val >= 0.62:
+                        eval_mask[i][j] = True
+                    col_candidates[j].append((c_val, i))
+
+            # 若已存在唯一精确相同页且正文充足，仅需保留 Top-4 竞争对手用于 RIVAL_GAP 校验；否则保留 Top-K
+            row_limit = 4 if (len(exact_js) == 1 and len(old_norms[i]) >= 40) else _SHORTLIST_TOP_K
+            if len(scored_row) > row_limit:
+                scored_row.sort(key=lambda item: item[0], reverse=True)
+                scored_row = scored_row[:row_limit]
+            for _c_val, j in scored_row:
+                eval_mask[i][j] = True
+
+        for j in range(m):
+            cands = col_candidates[j]
+            if not cands:
+                continue
+            col_limit = 4 if (len(new_exact_map.get(new_norms[j]) or []) == 1 and len(new_norms[j]) >= 40) else _SHORTLIST_TOP_K
+            if len(cands) > col_limit:
+                cands.sort(key=lambda item: item[0], reverse=True)
+                cands = cands[:col_limit]
+            for _c_val, i in cands:
+                eval_mask[i][j] = True
 
     pair_info: list[list[dict[str, Any]]] = [[{} for _ in range(m)] for _ in range(n)]
     scores: list[list[float]] = [[0.0] * m for _ in range(n)]
@@ -453,163 +645,375 @@ def match_pages(old_pages: list[dict[str, Any]], new_pages: list[dict[str, Any]]
             scores[i][j] = float(info["combinedScore"])
 
     # -----------------------------------------------------------------------
-    # 阶段 A：全局序列对齐 DP（1:1, 1:0, 0:1, 1:2, 2:1）
+    # 阶段 A：有界 N:M 全局序列对齐 DP（1:1, 1:0, 0:1, 1:2, 2:1, 1:3, 3:1, 2:2, 2:3, 3:2）
+    # 所有多页分组均受内容消费守恒（Content Conservation）与唯一边际贡献约束（AUD-P1-03）。
     # -----------------------------------------------------------------------
-    dp: list[list[float]] = [[-1e9] * (m + 1) for _ in range(n + 1)]
-    back: list[list[str]] = [[""] * (m + 1) for _ in range(n + 1)]
-    dp[0][0] = 0.0
-    for i in range(1, n + 1):
-        dp[i][0] = dp[i - 1][0] - DP_GAP_PENALTY
-        back[i][0] = "delete"
-    for j in range(1, m + 1):
-        dp[0][j] = dp[0][j - 1] - DP_GAP_PENALTY
-        back[0][j] = "insert"
-
     max_dim = float(max(n, m, 1))
-    split_cache: dict[tuple[int, int], float] = {}
-    merge_cache: dict[tuple[int, int], float] = {}
+    # Cache key: (old_start, a, new_start, b) -> (passed, comb_score, conservation_score)
+    nm_group_cache: dict[tuple[int, int, int, int], tuple[bool, float, float]] = {}
+    _HIGHER_NM_SHAPES: tuple[tuple[int, int], ...] = ((1, 3), (3, 1), (2, 2), (2, 3), (3, 2))
 
-    for i in range(1, n + 1):
+    def _run_dp() -> tuple[
+        list[tuple[int, int]],
+        list[tuple[tuple[int, ...], tuple[int, ...], float, float]],
+        set[int],
+        set[int],
+    ]:
+        dp: list[list[float]] = [[-1e9] * (m + 1) for _ in range(n + 1)]
+        back: list[list[tuple[str, int, int]]] = [[("", 0, 0)] * (m + 1) for _ in range(n + 1)]
+        dp[0][0] = 0.0
+        for i in range(1, n + 1):
+            dp[i][0] = dp[i - 1][0] - DP_GAP_PENALTY
+            back[i][0] = ("delete", 1, 0)
         for j in range(1, m + 1):
-            sim = scores[i - 1][j - 1]
-            # 1:0（旧侧多余/删页）
-            best_val = dp[i - 1][j] - DP_GAP_PENALTY
-            best_op = "delete"
+            dp[0][j] = dp[0][j - 1] - DP_GAP_PENALTY
+            back[0][j] = ("insert", 0, 1)
 
-            # 0:1（新侧插入/增页）
-            ins_val = dp[i][j - 1] - DP_GAP_PENALTY
-            if ins_val > best_val:
-                best_val = ins_val
-                best_op = "insert"
+        for i in range(1, n + 1):
+            for j in range(1, m + 1):
+                sim = scores[i - 1][j - 1]
+                # 1:0（旧侧多余/删页）
+                best_val = dp[i - 1][j] - DP_GAP_PENALTY
+                best_op: tuple[str, int, int] = ("delete", 1, 0)
 
-            # 1:1 匹配（无线性跨页距离惩罚，仅 1e-4 打破完全并列）
-            if sim >= DP_MIN_MATCH_SCORE:
-                tie = DP_TIE_ORDER_BONUS * (1.0 - abs((i - 1) - (j - 1)) / max_dim)
-                m_val = dp[i - 1][j - 1] + sim + tie
-                if m_val > best_val:
-                    best_val = m_val
-                    best_op = "match"
+                # 0:1（新侧插入/增页）
+                ins_val = dp[i][j - 1] - DP_GAP_PENALTY
+                if ins_val > best_val:
+                    best_val = ins_val
+                    best_op = ("insert", 0, 1)
 
-            # 1:2 拆页（old[i-1] <-> new[j-2..j-1]），先用确定性分值与长度上界剪枝，避免无意义的拼接 rapidfuzz
-            if (
-                j >= 2
-                and len(old_norms[i - 1]) >= 24
-                and len(new_norms[j - 2]) >= 6
-                and len(new_norms[j - 1]) >= 6
-                and (eval_mask is None or eval_mask[i - 1][j - 2] or eval_mask[i - 1][j - 1])
-            ):
-                s_a = scores[i - 1][j - 2]
-                s_b = scores[i - 1][j - 1]
-                max_s = s_a if s_a >= s_b else s_b
-                min_s = s_b if s_a >= s_b else s_a
-                len_o = len(old_norms[i - 1])
-                len_n = len(new_norms[j - 2]) + len(new_norms[j - 1])
+                # 1:1 匹配（无线性跨页距离惩罚，仅 1e-4 打破完全并列）
+                if sim >= DP_MIN_MATCH_SCORE:
+                    tie = DP_TIE_ORDER_BONUS * (1.0 - abs((i - 1) - (j - 1)) / max_dim)
+                    m_val = dp[i - 1][j - 1] + sim + tie
+                    if m_val > best_val:
+                        best_val = m_val
+                        best_op = ("match", 1, 1)
+
+                # 1:2 拆页（old[i-1] <-> new[j-2..j-1]），严格执行内容消费守恒
                 if (
-                    max_s <= 0.95
-                    and (max_s < 0.84 or min_s >= 0.25)
-                    and (min(len_o, len_n) / float(max(len_o, len_n))) >= 0.50
+                    j >= 2
+                    and len(old_norms[i - 1]) >= 24
+                    and len(new_norms[j - 2]) >= 6
+                    and len(new_norms[j - 1]) >= 6
+                    and (eval_mask is None or eval_mask[i - 1][j - 2] or eval_mask[i - 1][j - 1])
                 ):
-                    s_key = (i - 1, j - 2)
-                    comb = split_cache.get(s_key)
-                    if comb is None:
-                        comb = _page_score(old_norms[i - 1], new_norms[j - 2] + new_norms[j - 1]) or 0.0
-                        split_cache[s_key] = comb
-                    if comb >= DP_SPLIT_MERGE_MIN_SCORE:
-                        t_a = float((pair_info[i - 1][j - 2] or {}).get("textScore") or 0.0)
-                        t_b = float((pair_info[i - 1][j - 1] or {}).get("textScore") or 0.0)
-                        significant_gain = comb >= max_s + 0.05 and (
-                            comb >= max(t_a, t_b) + 0.04 or max_s < 0.84
+                    s_a = scores[i - 1][j - 2]
+                    s_b = scores[i - 1][j - 1]
+                    max_s = s_a if s_a >= s_b else s_b
+                    min_s = s_b if s_a >= s_b else s_a
+                    t_a = float((pair_info[i - 1][j - 2] or {}).get("textScore") or 0.0)
+                    t_b = float((pair_info[i - 1][j - 1] or {}).get("textScore") or 0.0)
+                    max_t = t_a if t_a >= t_b else t_b
+                    len_o = len(old_norms[i - 1])
+                    len_n = len(new_norms[j - 2]) + len(new_norms[j - 1])
+                    len_ratio = min(len_o, len_n) / float(max(len_o, len_n))
+                    tail_norm = new_norms[j - 1] if t_a >= t_b else new_norms[j - 2]
+                    tail_contain_score = _shorter_containment(tail_norm, old_norms[i - 1])
+                    tail_contained = (
+                        len_ratio >= 0.50
+                        and (
+                            (max_t <= 0.94 and tail_contain_score >= 0.72)
+                            or (max_t <= 0.975 and tail_contain_score >= 0.85)
                         )
-                        if significant_gain:
-                            sp_val = dp[i - 1][j - 2] + (2.0 * comb - DP_SPLIT_MERGE_PENALTY)
-                            if sp_val > best_val:
-                                best_val = sp_val
-                                best_op = "split"
+                    )
+                    if len_ratio >= 0.50 and (
+                        (max_s <= 0.95 and (max_s < 0.84 or min_s >= 0.25))
+                        or tail_contained
+                    ):
+                        g_key = (i - 1, 1, j - 2, 2)
+                        cached = nm_group_cache.get(g_key)
+                        if cached is None:
+                            cached = _check_group_content_conservation(
+                                [old_norms[i - 1]],
+                                [new_norms[j - 2], new_norms[j - 1]],
+                                min_comb=DP_SPLIT_MERGE_MIN_SCORE,
+                            )
+                            nm_group_cache[g_key] = cached
+                        ok_cons, comb, _cons_sc = cached
+                        if ok_cons and comb >= DP_SPLIT_MERGE_MIN_SCORE:
+                            min_tail_gain = 0.04 if max_t <= 0.94 else 0.02
+                            significant_gain = (
+                                comb >= max_s + 0.05 and (comb >= max_t + 0.04 or max_s < 0.84)
+                            ) or (
+                                tail_contained and comb >= 0.90 and comb >= max_t + min_tail_gain
+                            )
+                            if significant_gain:
+                                sp_val = dp[i - 1][j - 2] + (2.0 * comb - DP_SPLIT_MERGE_PENALTY)
+                                if sp_val > best_val:
+                                    best_val = sp_val
+                                    best_op = ("group", 1, 2)
 
-            # 2:1 合页（old[i-2..i-1] <-> new[j-1]），先用确定性分值与长度上界剪枝
-            if (
-                i >= 2
-                and len(new_norms[j - 1]) >= 24
-                and len(old_norms[i - 2]) >= 6
-                and len(old_norms[i - 1]) >= 6
-                and (eval_mask is None or eval_mask[i - 2][j - 1] or eval_mask[i - 1][j - 1])
-            ):
-                s_a = scores[i - 2][j - 1]
-                s_b = scores[i - 1][j - 1]
-                max_s = s_a if s_a >= s_b else s_b
-                min_s = s_b if s_a >= s_b else s_a
-                len_o = len(old_norms[i - 2]) + len(old_norms[i - 1])
-                len_n = len(new_norms[j - 1])
+                # 2:1 合页（old[i-2..i-1] <-> new[j-1]），严格执行内容消费守恒
                 if (
-                    max_s <= 0.95
-                    and (max_s < 0.84 or min_s >= 0.25)
-                    and (min(len_o, len_n) / float(max(len_o, len_n))) >= 0.50
+                    i >= 2
+                    and len(new_norms[j - 1]) >= 24
+                    and len(old_norms[i - 2]) >= 6
+                    and len(old_norms[i - 1]) >= 6
+                    and (eval_mask is None or eval_mask[i - 2][j - 1] or eval_mask[i - 1][j - 1])
                 ):
-                    mg_key = (i - 2, j - 1)
-                    comb = merge_cache.get(mg_key)
-                    if comb is None:
-                        comb = _page_score(old_norms[i - 2] + old_norms[i - 1], new_norms[j - 1]) or 0.0
-                        merge_cache[mg_key] = comb
-                    if comb >= DP_SPLIT_MERGE_MIN_SCORE:
-                        t_a = float((pair_info[i - 2][j - 1] or {}).get("textScore") or 0.0)
-                        t_b = float((pair_info[i - 1][j - 1] or {}).get("textScore") or 0.0)
-                        significant_gain = comb >= max_s + 0.05 and (
-                            comb >= max(t_a, t_b) + 0.04 or max_s < 0.84
+                    s_a = scores[i - 2][j - 1]
+                    s_b = scores[i - 1][j - 1]
+                    max_s = s_a if s_a >= s_b else s_b
+                    min_s = s_b if s_a >= s_b else s_a
+                    t_a = float((pair_info[i - 2][j - 1] or {}).get("textScore") or 0.0)
+                    t_b = float((pair_info[i - 1][j - 1] or {}).get("textScore") or 0.0)
+                    max_t = t_a if t_a >= t_b else t_b
+                    len_o = len(old_norms[i - 2]) + len(old_norms[i - 1])
+                    len_n = len(new_norms[j - 1])
+                    len_ratio = min(len_o, len_n) / float(max(len_o, len_n))
+                    tail_norm = old_norms[i - 1] if t_a >= t_b else old_norms[i - 2]
+                    tail_contain_score = _shorter_containment(tail_norm, new_norms[j - 1])
+                    tail_contained = (
+                        len_ratio >= 0.50
+                        and (
+                            (max_t <= 0.94 and tail_contain_score >= 0.72)
+                            or (max_t <= 0.975 and tail_contain_score >= 0.85)
                         )
-                        if significant_gain:
-                            mg_val = dp[i - 2][j - 1] + (2.0 * comb - DP_SPLIT_MERGE_PENALTY)
-                            if mg_val > best_val:
-                                best_val = mg_val
-                                best_op = "merge"
+                    )
+                    if len_ratio >= 0.50 and (
+                        (max_s <= 0.95 and (max_s < 0.84 or min_s >= 0.25))
+                        or tail_contained
+                    ):
+                        g_key = (i - 2, 2, j - 1, 1)
+                        cached = nm_group_cache.get(g_key)
+                        if cached is None:
+                            cached = _check_group_content_conservation(
+                                [old_norms[i - 2], old_norms[i - 1]],
+                                [new_norms[j - 1]],
+                                min_comb=DP_SPLIT_MERGE_MIN_SCORE,
+                            )
+                            nm_group_cache[g_key] = cached
+                        ok_cons, comb, _cons_sc = cached
+                        if ok_cons and comb >= DP_SPLIT_MERGE_MIN_SCORE:
+                            min_tail_gain = 0.04 if max_t <= 0.94 else 0.02
+                            significant_gain = (
+                                comb >= max_s + 0.05 and (comb >= max_t + 0.04 or max_s < 0.84)
+                            ) or (
+                                tail_contained and comb >= 0.90 and comb >= max_t + min_tail_gain
+                            )
+                            if significant_gain:
+                                mg_val = dp[i - 2][j - 1] + (2.0 * comb - DP_SPLIT_MERGE_PENALTY)
+                                if mg_val > best_val:
+                                    best_val = mg_val
+                                    best_op = ("group", 2, 1)
 
-            dp[i][j] = best_val
-            back[i][j] = best_op
+                # 有界高阶 N:M 转移（1:3, 3:1, 2:2, 2:3, 3:2）：严格受长度守恒、1:1 非主宰剪枝与内容消费守恒约束
+                for a, b in _HIGHER_NM_SHAPES:
+                    if i < a or j < b:
+                        continue
+                    o_slice = old_norms[i - a : i]
+                    n_slice = new_norms[j - b : j]
+                    if any(len(s) < 6 for s in o_slice) or any(len(s) < 6 for s in n_slice):
+                        continue
+                    if eval_mask is not None:
+                        if not any(
+                            eval_mask[oi][nj]
+                            for oi in range(i - a, i)
+                            for nj in range(j - b, j)
+                        ):
+                            continue
+                    len_o = sum(len(s) for s in o_slice)
+                    len_n = sum(len(s) for s in n_slice)
+                    if len_o < 24 or len_n < 24:
+                        continue
+                    if min(len_o, len_n) / float(max(len_o, len_n)) < 0.56:
+                        continue
+                    # Fast 1:1 dominance pruning: skip higher N:M when an exact 1:1 page match sits inside the rectangle
+                    max_cell = 0.0
+                    active_cells = 0
+                    for oi in range(i - a, i):
+                        for nj in range(j - b, j):
+                            c_sc = scores[oi][nj]
+                            if c_sc > max_cell:
+                                max_cell = c_sc
+                            if c_sc >= 0.12:
+                                active_cells += 1
+                    if max_cell >= 0.92 or active_cells < 2:
+                        continue
+                    # For symmetric N:N (e.g., 2:2), do not collapse clean 1:1 or boundary-spillover pairs
+                    # that already preserve 1:1 page correspondence and full visual/object coverage.
+                    if a == b:
+                        diag_scores = [scores[i - a + k][j - b + k] for k in range(a)]
+                        if min(diag_scores) >= DP_MIN_MATCH_SCORE:
+                            continue
+                        if max(diag_scores) >= 0.65 and all(
+                            diag_scores[k] >= DP_MIN_MATCH_SCORE
+                            or _shorter_containment(old_norms[i - a + k], new_norms[j - b + k]) >= 0.72
+                            for k in range(a)
+                        ):
+                            continue
+                    g_key = (i - a, a, j - b, b)
+                    cached = nm_group_cache.get(g_key)
+                    if cached is None:
+                        cached = _check_group_content_conservation(
+                            o_slice,
+                            n_slice,
+                            min_comb=max(DP_SPLIT_MERGE_MIN_SCORE, 0.78),
+                        )
+                        nm_group_cache[g_key] = cached
+                    ok_cons, comb, _cons_sc = cached
+                    if ok_cons and comb >= max_cell + 0.06:
+                        nm_gain = float(max(a, b)) * comb - DP_SPLIT_MERGE_PENALTY * float(a + b - 2)
+                        nm_val = dp[i - a][j - b] + nm_gain
+                        if nm_val > best_val:
+                            best_val = nm_val
+                            best_op = ("group", a, b)
 
-    # 回溯最优对齐序列
-    dp_matches: list[tuple[int, int]] = []
-    dp_splits: list[tuple[int, int, int, float]] = []
-    dp_merges: list[tuple[int, int, int, float]] = []
-    unmatched_old: set[int] = set()
-    unmatched_new: set[int] = set()
+                dp[i][j] = best_val
+                back[i][j] = best_op
 
-    ci, cj = n, m
-    while ci > 0 or cj > 0:
-        op = back[ci][cj]
-        if op == "match":
-            dp_matches.append((ci - 1, cj - 1))
-            ci -= 1
-            cj -= 1
-        elif op == "split":
-            dp_splits.append((ci - 1, cj - 2, cj - 1, split_cache[(ci - 1, cj - 2)]))
-            ci -= 1
-            cj -= 2
-        elif op == "merge":
-            dp_merges.append((i0 := ci - 2, ci - 1, cj - 1, merge_cache[(i0, cj - 1)]))
-            ci -= 2
-            cj -= 1
-        elif op == "delete":
-            unmatched_old.add(ci - 1)
-            ci -= 1
-        else:
-            unmatched_new.add(cj - 1)
-            cj -= 1
+        res_matches: list[tuple[int, int]] = []
+        res_groups: list[tuple[tuple[int, ...], tuple[int, ...], float, float]] = []
+        res_unm_old: set[int] = set()
+        res_unm_new: set[int] = set()
+        ci, cj = n, m
+        while ci > 0 or cj > 0:
+            op, da, db = back[ci][cj]
+            if op == "match":
+                res_matches.append((ci - 1, cj - 1))
+                ci -= 1
+                cj -= 1
+            elif op == "group":
+                o_start = ci - da
+                n_start = cj - db
+                _ok, comb, cons_sc = nm_group_cache[(o_start, da, n_start, db)]
+                res_groups.append(
+                    (
+                        tuple(range(o_start, ci)),
+                        tuple(range(n_start, cj)),
+                        comb,
+                        cons_sc,
+                    )
+                )
+                ci -= da
+                cj -= db
+            elif op == "delete":
+                res_unm_old.add(ci - 1)
+                ci -= 1
+            else:
+                res_unm_new.add(cj - 1)
+                cj -= 1
+        res_matches.reverse()
+        res_groups.reverse()
+        return res_matches, res_groups, res_unm_old, res_unm_new
 
-    dp_matches.reverse()
-    dp_splits.reverse()
-    dp_merges.reverse()
+    dp_matches, dp_groups, unmatched_old, unmatched_new = _run_dp()
+
+    # Phase 7A: 当启用候选剪枝时，对所有未匹配、低置信度或低区分度页面执行全行/全列扩展兜底，
+    # 消除高频模板页 3-gram 过滤或大幅重排越界导致的候选漏召回。
+    if eval_mask is not None:
+        old_exact_counts: dict[str, int] = {}
+        for _norm in old_norms:
+            if _norm:
+                old_exact_counts[_norm] = old_exact_counts.get(_norm, 0) + 1
+        expand_rows: set[int] = set(unmatched_old)
+        expand_cols: set[int] = set(unmatched_new)
+        for i, j in dp_matches:
+            sc = scores[i][j]
+            if sc < CONFIDENT_SCORE:
+                expand_rows.add(i)
+                expand_cols.add(j)
+                continue
+            # 1) Clear match already backed by a shared unique anchor (all rare-anchor
+            # postings <= 3 were guaranteed to enter eval_mask in Pass 1, and line 924
+            # marks `separated=True` whenever sharedUniqueAnchors is non-empty).
+            # Require sc >= 0.95 so `sc + 0.05 >= 1.0`, making any un-evaluated
+            # `stronger_cross` rival (`best_rival > sc + 0.05`) mathematically impossible.
+            has_unique_anchor = len(pair_info[i][j].get("sharedUniqueAnchors") or []) >= 1
+            if sc >= 0.95 and has_unique_anchor:
+                continue
+            # 检查竞争分差：若当前已知竞争对手接近，也扩展整行整列以保证 RIVAL_GAP 严格无遗漏
+            best_known_rival = 0.0
+            for jj in range(m):
+                if jj != j and scores[i][jj] > best_known_rival:
+                    best_known_rival = scores[i][jj]
+            for ii in range(n):
+                if ii != i and scores[ii][j] > best_known_rival:
+                    best_known_rival = scores[ii][j]
+            # 2) Unique 1:1 exact match whose known rival already falls inside the strict
+            # 0.03 margin: no un-evaluated page can beat sc=1.0 or widen (sc - best_rival).
+            norm_i = old_norms[i]
+            if (
+                sc >= 0.995
+                and len(norm_i) >= 40
+                and norm_i == new_norms[j]
+                and old_exact_counts.get(norm_i, 0) == 1
+                and len(new_exact_map.get(norm_i) or []) == 1
+                and (sc - best_known_rival) < 0.03
+            ):
+                continue
+            if sc - best_known_rival < RIVAL_GAP:
+                expand_rows.add(i)
+                expand_cols.add(j)
+        if expand_rows or expand_cols:
+            found_new_candidate = False
+            for i in sorted(expand_rows):
+                for j in range(m):
+                    if eval_mask[i][j]:
+                        continue
+                    eval_mask[i][j] = True
+                    info = score_page_pair(
+                        old_pages[i],
+                        new_pages[j],
+                        old_features=old_feats[i],
+                        new_features=new_feats[j],
+                        rare_old_anchors=old_rare[i],
+                        rare_new_anchors=new_rare[j],
+                    )
+                    pair_info[i][j] = info
+                    sc = float(info["combinedScore"])
+                    scores[i][j] = sc
+                    if sc >= DP_MIN_MATCH_SCORE:
+                        found_new_candidate = True
+            for j in sorted(expand_cols):
+                for i in range(n):
+                    if eval_mask[i][j]:
+                        continue
+                    eval_mask[i][j] = True
+                    info = score_page_pair(
+                        old_pages[i],
+                        new_pages[j],
+                        old_features=old_feats[i],
+                        new_features=new_feats[j],
+                        rare_old_anchors=old_rare[i],
+                        rare_new_anchors=new_rare[j],
+                    )
+                    pair_info[i][j] = info
+                    sc = float(info["combinedScore"])
+                    scores[i][j] = sc
+                    if sc >= DP_MIN_MATCH_SCORE:
+                        found_new_candidate = True
+            if found_new_candidate:
+                dp_matches, dp_groups, unmatched_old, unmatched_new = _run_dp()
+
+    # 预计算每行/每列的 Top-4 候选索引，消除 _build_top_candidates 多次调用的 O(N log N) 重复排序
+    row_top_ranked: list[list[int]] = []
+    for i in range(n):
+        nz = [jj for jj in range(m) if scores[i][jj] > 0.0]
+        nz.sort(key=lambda jj: scores[i][jj], reverse=True)
+        row_top_ranked.append(nz[:4])
+    col_top_ranked: list[list[int]] = []
+    for j in range(m):
+        nz = [ii for ii in range(n) if scores[ii][j] > 0.0]
+        nz.sort(key=lambda ii: scores[ii][j], reverse=True)
+        col_top_ranked.append(nz[:4])
 
     def _build_top_candidates(i: int, j: int) -> tuple[float, list[dict[str, Any]]]:
-        row_ranked = sorted(range(m), key=lambda jj: scores[i][jj], reverse=True)
-        col_ranked = sorted(range(n), key=lambda ii: scores[ii][j], reverse=True)
-        rival_scores = [scores[i][jj] for jj in row_ranked if jj != j] + [
-            scores[ii][j] for ii in col_ranked if ii != i
-        ]
-        best_rival = max(rival_scores) if rival_scores else 0.0
+        row_ranked = row_top_ranked[i]
+        col_ranked = col_top_ranked[j]
+        best_rival = 0.0
+        for jj in row_ranked:
+            if jj != j:
+                best_rival = max(best_rival, scores[i][jj])
+                break
+        for ii in col_ranked:
+            if ii != i:
+                best_rival = max(best_rival, scores[ii][j])
+                break
         top_list: list[dict[str, Any]] = []
         seen_cands: set[tuple[int, int]] = set()
         for jj in row_ranked[:3]:
-            if scores[i][jj] <= 0.0:
-                continue
             seen_cands.add((i, jj))
             inf = pair_info[i][jj]
             top_list.append(
@@ -623,7 +1027,7 @@ def match_pages(old_pages: list[dict[str, Any]], new_pages: list[dict[str, Any]]
                 }
             )
         for ii in col_ranked[:2]:
-            if (ii, j) not in seen_cands and scores[ii][j] > 0.0 and len(top_list) < 4:
+            if (ii, j) not in seen_cands and len(top_list) < 4:
                 inf = pair_info[ii][j]
                 top_list.append(
                     {
@@ -656,12 +1060,10 @@ def match_pages(old_pages: list[dict[str, Any]], new_pages: list[dict[str, Any]]
 
     prelim_confident_set: set[tuple[int, int]] = set(prelim_confident)
     boundary_anchor_set: set[tuple[int, int]] = set(prelim_confident_set)
-    for oi, nj0, nj1, _comb in dp_splits:
-        boundary_anchor_set.add((oi, nj0))
-        boundary_anchor_set.add((oi, nj1))
-    for oi0, oi1, nj, _comb in dp_merges:
-        boundary_anchor_set.add((oi0, nj))
-        boundary_anchor_set.add((oi1, nj))
+    for o_idxs, n_idxs, _comb, _cons_sc in dp_groups:
+        for oi in o_idxs:
+            for nj in n_idxs:
+                boundary_anchor_set.add((oi, nj))
 
     def _is_monotone_compatible(i: int, j: int) -> bool:
         for ai, aj in prelim_confident:
@@ -1025,29 +1427,30 @@ def match_pages(old_pages: list[dict[str, Any]], new_pages: list[dict[str, Any]]
             )
         )
 
-    for oi, nj0, nj1, comb in dp_splits:
+    for o_idxs, n_idxs, comb, cons_sc in dp_groups:
+        o_pnos = [old_numbers[oi] for oi in o_idxs]
+        n_pnos = [new_numbers[nj] for nj in n_idxs]
+        a_cnt = len(o_pnos)
+        b_cnt = len(n_pnos)
+        if a_cnt == 1 and b_cnt >= 2:
+            rel_name = "split_candidate"
+            rel_reason = f"全局 DP 对齐识别：单旧页与连续 {b_cnt} 新页拼接满足内容守恒（1:{b_cnt} 拆页候选），需人工复核"
+        elif a_cnt >= 2 and b_cnt == 1:
+            rel_name = "merge_candidate"
+            rel_reason = f"全局 DP 对齐识别：连续 {a_cnt} 旧页拼接与单新页满足内容守恒（{a_cnt}:1 合页候选），需人工复核"
+        else:
+            rel_name = "nm_reflow_group"
+            rel_reason = f"全局 DP 对齐识别：连续 {a_cnt} 旧页与连续 {b_cnt} 新页满足内容守恒（{a_cnt}:{b_cnt} 有界跨页重排组），需人工复核"
         pairs.append(
             _pair(
-                "split_candidate",
-                [old_numbers[oi]],
-                [new_numbers[nj0], new_numbers[nj1]],
+                rel_name,
+                o_pnos,
+                n_pnos,
                 comb,
                 False,
                 True,
-                "全局 DP 对齐识别：单旧页与连续两新页拼接高度一致（1:2 拆页候选），需人工复核",
-            )
-        )
-
-    for oi0, oi1, nj, comb in dp_merges:
-        pairs.append(
-            _pair(
-                "merge_candidate",
-                [old_numbers[oi0], old_numbers[oi1]],
-                [new_numbers[nj]],
-                comb,
-                False,
-                True,
-                "全局 DP 对齐识别：连续两旧页拼接与单新页高度一致（2:1 合页候选），需人工复核",
+                rel_reason,
+                conservation_score=cons_sc,
             )
         )
 

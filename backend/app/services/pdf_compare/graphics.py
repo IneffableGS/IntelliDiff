@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import difflib
 import hashlib
+import re
 from typing import Any
 
 import cv2
@@ -8,6 +10,7 @@ import numpy as np
 import pymupdf
 
 from app.services.pdf_compare.anchors import compute_page_anchor_bands, lookup_anchor_shift
+from app.services.pdf_compare.normalize import normalize_text
 from app.services.pdf_compare.session import norm_iou, raw_iou, transform_bbox
 from app.services.pdf_compare.text_diff import _make
 
@@ -224,14 +227,22 @@ def extract_drawings(
         bbox = transform_bbox((rect.x0, rect.y0, rect.x1, rect.y1), rot_mat)
         if bbox[2] - bbox[0] < 0.5 and bbox[3] - bbox[1] < 0.5:
             continue
+        fill_op = drawing.get("fill_opacity")
+        stroke_op = drawing.get("stroke_opacity")
+        dtype = str(drawing.get("type") or "")
         items.append(
             {
                 "bbox": bbox,
                 "stroke": _color_key(drawing.get("color")),
                 "fill": _color_key(drawing.get("fill")),
                 "width": round(float(drawing.get("width") or 0), 3),
-                "type": str(drawing.get("type") or ""),
+                "type": dtype,
                 "items": len(drawing.get("items") or []),
+                "fillOpacity": round(float(fill_op), 3) if fill_op is not None else 1.0,
+                "strokeOpacity": round(float(stroke_op), 3) if stroke_op is not None else 1.0,
+                "seqno": int(drawing.get("seqno") or 0),
+                "dashes": str(drawing.get("dashes") or ""),
+                "isClip": dtype == "clip" or bool(drawing.get("clip")),
             }
         )
     return items
@@ -358,12 +369,14 @@ def extract_images(
                     "maskOnly": mask_only,
                     "decodeFailed": decode_failed,
                 }
+        smask_xref = int(info[1] or 0) if len(info) > 1 else 0
         for rect in rects:
             bbox = transform_bbox((rect.x0, rect.y0, rect.x1, rect.y1), rot_mat)
             items.append(
                 {
                     "bbox": bbox,
                     "xref": xref,
+                    "smask": smask_xref,
                     "sha256": digest,
                     "dhash": dhash,
                     "thumb": thumb,
@@ -714,7 +727,11 @@ def _diff_page_stamps(old_page: dict[str, Any], new_page: dict[str, Any]) -> lis
         for index, new_item in enumerate(new_stamps):
             if index in used_new:
                 continue
-            if raw_iou(old_item["bbox"], new_item["bbox"]) >= 0.3:
+            score = max(
+                raw_iou(old_item["bbox"], new_item["bbox"]),
+                norm_iou(old_item["bbox"], new_item["bbox"], old_size, new_size),
+            )
+            if score >= 0.3:
                 match = index
                 break
         if match is None:
@@ -738,7 +755,1386 @@ def _diff_page_stamps(old_page: dict[str, Any], new_page: dict[str, Any]) -> lis
             )
         else:
             used_new.add(match)
+    for index, new_item in enumerate(new_stamps):
+        if index in used_new:
+            continue
+        diffs.append(
+            _make(
+                "graphic",
+                "high",
+                0.9,
+                True,
+                old_page.get("pageNumber"),
+                new_page.get("pageNumber"),
+                "",
+                "红色印章",
+                None,
+                new_item["bbox"],
+                old_size,
+                new_size,
+                "pymupdf-stamp",
+                {"kind": "stamp_added", "stampColor": "red"},
+            )
+        )
     return diffs
+
+
+def _parse_color_channels(color_str: str) -> list[float]:
+    raw = str(color_str or "").strip()
+    if not raw:
+        return []
+    try:
+        return [float(piece) for piece in raw.split(",") if piece]
+    except ValueError:
+        return []
+
+
+def _quantize_color(color_str: str, step: float = 0.05) -> str:
+    channels = _parse_color_channels(color_str)
+    if not channels:
+        return ""
+    inv = 1.0 / step
+    return ",".join(f"{round(ch * inv) / inv:.2f}" for ch in channels[:3])
+
+
+def _is_white_or_invisible_fill(item: dict[str, Any]) -> bool:
+    """Detect fill-only pure-white or zero-opacity background rectangles (e.g. Word/Acrobat table cell fills)."""
+    dtype = str(item.get("type") or "").strip().lower()
+    if dtype not in {"", "f", "re"}:
+        return False
+    stroke_str = str(item.get("stroke") or "").strip()
+    stroke_op = float(item.get("strokeOpacity", 1.0))
+    if stroke_str and stroke_op > 0.01:
+        return False
+    fill_op = float(item.get("fillOpacity", 1.0))
+    if fill_op <= 0.01:
+        return True
+    fill_str = str(item.get("fill") or "").strip()
+    if not fill_str:
+        return True
+    channels = _parse_color_channels(fill_str)
+    if not channels:
+        return False
+    return all(ch >= 0.97 for ch in channels[:3])
+
+
+def _compact_norm(text: str) -> str:
+    return re.sub(r"\s+", "", normalize_text(text or ""))
+
+
+def _detect_page_vector_occlusions(page: dict[str, Any]) -> tuple[list[dict[str, Any]], set[int]]:
+    """AUD-P0-01: Detect opaque filled vector shapes drawn AFTER text (seqno > text.seqno) that visually occlude text."""
+    drawings = list(page.get("drawings") or [])
+    z_spans = list(page.get("textZOrderSpans") or [])
+    if not drawings or not z_spans:
+        return [], set()
+
+    page_size = _page_size(page)
+    occlusions: list[dict[str, Any]] = []
+    occluding_indices: set[int] = set()
+
+    for idx, item in enumerate(drawings):
+        fill_str = str(item.get("fill") or "").strip()
+        fill_op = float(item.get("fillOpacity", 1.0))
+        d_seq = int(item.get("seqno") or 0)
+        if not fill_str or fill_op < 0.70 or d_seq <= 0:
+            continue
+        bb = item.get("bbox")
+        if not bb or len(bb) < 4:
+            continue
+        rx0, ry0, rx1, ry1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+        if (rx1 - rx0) < 4.0 or (ry1 - ry0) < 4.0:
+            continue
+        # Ignore full-page background/overlay (> 75% page area) handled by visual channel
+        if _box_area_ratio(bb, page_size) >= 0.75:
+            continue
+
+        covered_pieces: list[str] = []
+        for sp in z_spans:
+            t_seq = int(sp.get("seqno") or 0)
+            if t_seq >= d_seq:
+                continue
+            sb = sp.get("bbox")
+            if not sb or len(sb) < 4:
+                continue
+            if sb[2] <= rx0 or sb[0] >= rx1 or sb[3] <= ry0 or sb[1] >= ry1:
+                continue
+            cboxes = sp.get("charBoxes") or []
+            stext = str(sp.get("text") or "")
+            if cboxes and len(cboxes) == len(stext):
+                hit_chars = []
+                for ch, cb in zip(stext, cboxes):
+                    if not ch.strip():
+                        continue
+                    cx = (float(cb[0]) + float(cb[2])) * 0.5
+                    cy = (float(cb[1]) + float(cb[3])) * 0.5
+                    if rx0 <= cx <= rx1 and ry0 <= cy <= ry1:
+                        hit_chars.append(ch)
+                if hit_chars:
+                    covered_pieces.append("".join(hit_chars))
+            else:
+                ov_x = max(0.0, min(rx1, float(sb[2])) - max(rx0, float(sb[0])))
+                ov_y = max(0.0, min(ry1, float(sb[3])) - max(ry0, float(sb[1])))
+                area = max(1.0, (float(sb[2]) - float(sb[0])) * (float(sb[3]) - float(sb[1])))
+                if (ov_x * ov_y) / area >= 0.35 and stext.strip():
+                    covered_pieces.append(stext.strip())
+
+        occluded_text = "".join(covered_pieces).strip()
+        compact = _compact_norm(occluded_text)
+        if len(compact) >= 2:
+            occluding_indices.add(idx)
+            occlusions.append(
+                {
+                    "pageNumber": int(page["pageNumber"]),
+                    "pageSize": page_size,
+                    "bbox": [round(rx0, 2), round(ry0, 2), round(rx1, 2), round(ry1, 2)],
+                    "text": occluded_text,
+                    "compact": compact,
+                    "fill": fill_str,
+                    "seqno": d_seq,
+                }
+            )
+    return occlusions, occluding_indices
+
+
+def _diff_group_vector_occlusions(
+    old_group: list[dict[str, Any]],
+    new_group: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compare rendering-order text occlusions across 1:1 or reflow groups."""
+    old_occs = [occ for pg in old_group for occ in _detect_page_vector_occlusions(pg)[0]]
+    new_occs = [occ for pg in new_group for occ in _detect_page_vector_occlusions(pg)[0]]
+    if not old_occs and not new_occs:
+        return []
+
+    used_new: set[int] = set()
+    diffs: list[dict[str, Any]] = []
+    default_old = old_group[0]
+    default_new = new_group[0]
+
+    for o_occ in old_occs:
+        match_j = None
+        for j, n_occ in enumerate(new_occs):
+            if j in used_new:
+                continue
+            if o_occ["compact"] == n_occ["compact"] or (
+                difflib.SequenceMatcher(None, o_occ["compact"], n_occ["compact"], autojunk=False).ratio() >= 0.85
+            ):
+                match_j = j
+                break
+        if match_j is not None:
+            used_new.add(match_j)
+            continue
+        diffs.append(
+            _make(
+                "graphic",
+                "high",
+                0.94,
+                True,
+                o_occ["pageNumber"],
+                default_new["pageNumber"],
+                f"矢量遮挡文字（基准）：{o_occ['text'][:48]}",
+                "无遮挡",
+                o_occ["bbox"],
+                None,
+                o_occ["pageSize"],
+                _page_size(default_new),
+                "pymupdf-zorder-occlusion",
+                {
+                    "kind": "vector_occlusion",
+                    "side": "old",
+                    "occludedText": o_occ["text"],
+                    "fill": o_occ["fill"],
+                    "seqno": o_occ["seqno"],
+                },
+            )
+        )
+
+    for j, n_occ in enumerate(new_occs):
+        if j in used_new:
+            continue
+        diffs.append(
+            _make(
+                "graphic",
+                "high",
+                0.94,
+                True,
+                default_old["pageNumber"],
+                n_occ["pageNumber"],
+                "无遮挡",
+                f"矢量遮挡文字（候选）：{n_occ['text'][:48]}",
+                None,
+                n_occ["bbox"],
+                _page_size(default_old),
+                n_occ["pageSize"],
+                "pymupdf-zorder-occlusion",
+                {
+                    "kind": "vector_occlusion",
+                    "side": "new",
+                    "occludedText": n_occ["text"],
+                    "fill": n_occ["fill"],
+                    "seqno": n_occ["seqno"],
+                },
+            )
+        )
+    return diffs
+
+
+def _extract_covered_text(page: dict[str, Any], rect: list[float]) -> str:
+    rx0, ry0, rx1, ry1 = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
+
+    # Exact character-level extraction using texttrace charBoxes when available (eliminates proportional slicing drift)
+    z_spans = page.get("textZOrderSpans") or []
+    if z_spans:
+        z_hits: list[tuple[float, float, str]] = []
+        for sp in z_spans:
+            sb = sp.get("bbox")
+            cboxes = sp.get("charBoxes") or []
+            stext = str(sp.get("text") or "")
+            if not sb or len(sb) < 4 or not stext.strip():
+                continue
+            if float(sb[2]) < rx0 - 1.5 or float(sb[0]) > rx1 + 1.5 or float(sb[3]) < ry0 - 2.5 or float(sb[1]) > ry1 + 2.5:
+                continue
+            if cboxes and len(cboxes) == len(stext):
+                piece_chars: list[str] = []
+                first_x: float | None = None
+                first_y: float | None = None
+                for ch, cb in zip(stext, cboxes):
+                    cx = (float(cb[0]) + float(cb[2])) * 0.5
+                    cy = (float(cb[1]) + float(cb[3])) * 0.5
+                    if (rx0 - 1.5) <= cx <= (rx1 + 1.5) and (ry0 - 2.5) <= cy <= (ry1 + 2.5):
+                        piece_chars.append(ch)
+                        if first_x is None:
+                            first_x = float(cb[0])
+                            first_y = float(cb[1])
+                piece = "".join(piece_chars)
+                if piece.strip() and first_x is not None and first_y is not None:
+                    z_hits.append((first_y, first_x, piece))
+        if z_hits:
+            z_hits.sort(key=lambda item: (round(item[0] / 4.0), item[1]))
+            return "".join(item[2] for item in z_hits)
+
+    hits: list[tuple[float, float, str]] = []
+    for blk in page.get("blocks") or []:
+        spans = blk.get("spans") or []
+        if spans:
+            for sp in spans:
+                sb = sp.get("bbox")
+                txt = str(sp.get("text") or "")
+                if not sb or len(sb) < 4 or not txt.strip():
+                    continue
+                sx0, sy0, sx1, sy1 = float(sb[0]), float(sb[1]), float(sb[2]), float(sb[3])
+                sw = max(0.5, sx1 - sx0)
+                sh = max(0.5, sy1 - sy0)
+                ov_y = min(ry1 + 2.5, sy1) - max(ry0 - 2.5, sy0)
+                if ov_y < 0.45 * min(sh, max(1.0, ry1 - ry0)):
+                    continue
+                ov_x = min(rx1 + 1.5, sx1) - max(rx0 - 1.5, sx0)
+                if ov_x <= 0.0:
+                    continue
+                if ov_x >= 0.82 * sw:
+                    hits.append((sy0, sx0, txt))
+                elif ov_x >= max(4.0, 0.2 * min(sw, max(1.0, rx1 - rx0))):
+                    start_f = max(0.0, min(1.0, (rx0 - 1.5 - sx0) / sw))
+                    end_f = max(start_f, min(1.0, (rx1 + 1.5 - sx0) / sw))
+                    n = len(txt)
+                    i0 = max(0, min(n, int(round(start_f * n))))
+                    i1 = max(i0, min(n, int(round(end_f * n))))
+                    piece = txt[i0:i1]
+                    if piece.strip():
+                        hits.append((sy0, max(rx0, sx0), piece))
+        else:
+            bb = blk.get("bbox")
+            txt = str(blk.get("text") or "")
+            if not bb or len(bb) < 4 or not txt.strip():
+                continue
+            bx0, by0, bx1, by1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+            ov_y = min(ry1 + 2.5, by1) - max(ry0 - 2.5, by0)
+            ov_x = min(rx1 + 1.5, bx1) - max(rx0 - 1.5, bx0)
+            if ov_y > 0 and ov_x > 0:
+                ba = max(1.0, (bx1 - bx0) * (by1 - by0))
+                if (ov_x * ov_y) >= 0.4 * min(ba, max(1.0, (rx1 - rx0) * (ry1 - ry0))):
+                    hits.append((by0, bx0, txt))
+    if not hits:
+        return ""
+    hits.sort(key=lambda item: (round(item[0] / 4.0), item[1]))
+    return "".join(item[2] for item in hits)
+
+
+_SHORT_HIGH_RISK_SHADING_RE = re.compile(
+    r"(?:\d|%|不承担|免除|除外|免责|等待期|犹豫期|终止|无|否|禁止|NO|NOT|PAY|VOID|LOSS)",
+    re.IGNORECASE,
+)
+
+
+def _extract_text_highlight_shadings(
+    page: dict[str, Any],
+    border_regions: list[dict[str, Any]],
+    *,
+    occluding_indices: set[int] | None = None,
+) -> tuple[list[dict[str, Any]], set[int]]:
+    """Identify non-white fill-only text-highlight shading rects (including tall multi-line warning boxes) outside tables."""
+    drawings = list(page.get("drawings") or [])
+    if not drawings or not (page.get("blocks") or []):
+        return [], set()
+    page_size = _page_size(page)
+    occ_idx = occluding_indices or set()
+    shadings: list[dict[str, Any]] = []
+    used_indices: set[int] = set()
+    for idx, item in enumerate(drawings):
+        if idx in occ_idx:
+            continue
+        dtype = str(item.get("type") or "").strip().lower()
+        if dtype not in {"", "f", "re"}:
+            continue
+        stroke_str = str(item.get("stroke") or "").strip()
+        if stroke_str and float(item.get("strokeOpacity", 1.0)) > 0.01:
+            continue
+        fill_str = str(item.get("fill") or "").strip()
+        if not fill_str or float(item.get("fillOpacity", 1.0)) <= 0.01:
+            continue
+        if _is_white_or_invisible_fill(item) or _is_stamp_red(fill_str):
+            continue
+        bbox = item.get("bbox")
+        if not bbox or len(bbox) < 4:
+            continue
+        bw = float(bbox[2]) - float(bbox[0])
+        bh = float(bbox[3]) - float(bbox[1])
+        # AUD-P1-02: Allow tall multi-line shaded warning callout boxes up to 240pt height
+        if bw < 8.0 or bh < 6.0 or bh > 240.0:
+            continue
+        if _box_area_ratio(bbox, page_size) >= 0.45:
+            continue
+        if _inside_tables(bbox, border_regions):
+            continue
+        raw_text = _extract_covered_text(page, bbox)
+        compact = _compact_norm(raw_text)
+        if len(compact) < 2:
+            continue
+        used_indices.add(idx)
+        shadings.append(
+            {
+                "pageNumber": int(page["pageNumber"]),
+                "pageSize": page_size,
+                "bbox": [float(v) for v in bbox[:4]],
+                "colorKey": _quantize_color(fill_str),
+                "rawFill": fill_str,
+                "text": raw_text.strip(),
+                "compact": compact,
+            }
+        )
+    shadings.sort(key=lambda s: (s["pageNumber"], round(s["bbox"][1] / 4.0), s["bbox"][0]))
+    return shadings, used_indices
+
+
+def _diff_text_highlight_shadings(
+    old_group: list[dict[str, Any]],
+    new_group: list[dict[str, Any]],
+    old_shadings: list[dict[str, Any]],
+    new_shadings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compare semantic text-highlight shading across 1:1 or split/merge page groups."""
+    if not old_shadings and not new_shadings:
+        return []
+    old_all_compact = _compact_norm(
+        "".join(str(b.get("text") or "") for p in old_group for b in (p.get("blocks") or []))
+    )
+    new_all_compact = _compact_norm(
+        "".join(str(b.get("text") or "") for p in new_group for b in (p.get("blocks") or []))
+    )
+
+    def _build_color_stream(items: list[dict[str, Any]], color: str) -> tuple[str, list[dict[str, Any]]]:
+        filtered = [s for s in items if s["colorKey"] == color]
+        parts: list[str] = []
+        char_owners: list[dict[str, Any]] = []
+        for s in filtered:
+            c = s["compact"]
+            parts.append(c)
+            char_owners.extend([s] * len(c))
+        return "".join(parts), char_owners
+
+    def _span_meta(owners: list[dict[str, Any]], i0: int, i1: int) -> tuple[int, tuple[float, float], list[float] | None, bool]:
+        slice_owners = owners[i0:i1]
+        if not slice_owners:
+            return 0, (0.0, 0.0), None, False
+        page_counts: dict[int, int] = {}
+        unique_owners: dict[int, dict[str, Any]] = {}
+        for o in slice_owners:
+            pno = int(o["pageNumber"])
+            page_counts[pno] = page_counts.get(pno, 0) + 1
+            unique_owners[id(o)] = o
+        best_page = max(page_counts, key=lambda p: page_counts[p])
+        page_boxes = [o["bbox"] for o in slice_owners if int(o["pageNumber"]) == best_page]
+        page_size = next(o["pageSize"] for o in slice_owners if int(o["pageNumber"]) == best_page)
+        # Standalone short shading box (covers >=75% of an entire shading rect whose text is short)
+        standalone_short = len(unique_owners) == 1 and (i1 - i0) >= 0.75 * max(1, len(next(iter(unique_owners.values()))["compact"]))
+        return best_page, page_size, _union(page_boxes), standalone_short
+
+    def _exists_on_opposite(seg: str, opposite_text: str) -> bool:
+        if not seg or not opposite_text:
+            return False
+        if seg in opposite_text:
+            return True
+        if len(seg) >= 10:
+            step = max(4, len(seg) // 4)
+            hits = sum(1 for k in range(0, len(seg) - 5, step) if seg[k : k + 6] in opposite_text)
+            total = max(1, len(range(0, len(seg) - 5, step)))
+            if hits / total >= 0.65:
+                return True
+        return False
+
+    def _is_significant_shading_delta(seg: str, standalone_short: bool) -> bool:
+        if len(seg) >= 8:
+            return True
+        if len(seg) >= 2 and (standalone_short or bool(_SHORT_HIGH_RISK_SHADING_RE.search(seg))):
+            return True
+        return False
+
+    colors = sorted({s["colorKey"] for s in old_shadings} | {s["colorKey"] for s in new_shadings})
+    removed_events: list[dict[str, Any]] = []
+    added_events: list[dict[str, Any]] = []
+    default_old_page = int(old_group[0]["pageNumber"])
+    default_new_page = int(new_group[0]["pageNumber"])
+    default_old_size = _page_size(old_group[0])
+    default_new_size = _page_size(new_group[0])
+
+    for color in colors:
+        o_str, o_owners = _build_color_stream(old_shadings, color)
+        n_str, n_owners = _build_color_stream(new_shadings, color)
+        if o_str == n_str:
+            continue
+        matcher = difflib.SequenceMatcher(None, o_str, n_str, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                continue
+            if tag in {"delete", "replace"} and (i2 - i1) >= 2:
+                seg = o_str[i1:i2]
+                pno, psize, bbox, standalone_short = _span_meta(o_owners, i1, i2)
+                if _is_significant_shading_delta(seg, standalone_short) and _exists_on_opposite(seg, new_all_compact):
+                    removed_events.append(
+                        {
+                            "color": color,
+                            "text": seg,
+                            "page": pno or default_old_page,
+                            "pageSize": psize if pno else default_old_size,
+                            "bbox": bbox,
+                        }
+                    )
+            if tag in {"insert", "replace"} and (j2 - j1) >= 2:
+                seg = n_str[j1:j2]
+                pno, psize, bbox, standalone_short = _span_meta(n_owners, j1, j2)
+                if _is_significant_shading_delta(seg, standalone_short) and _exists_on_opposite(seg, old_all_compact):
+                    added_events.append(
+                        {
+                            "color": color,
+                            "text": seg,
+                            "page": pno or default_new_page,
+                            "pageSize": psize if pno else default_new_size,
+                            "bbox": bbox,
+                        }
+                    )
+
+    diffs: list[dict[str, Any]] = []
+    used_added: set[int] = set()
+    for rem in removed_events:
+        matched_add_idx = None
+        for idx, add in enumerate(added_events):
+            if idx in used_added or add["color"] == rem["color"]:
+                continue
+            ratio = difflib.SequenceMatcher(None, rem["text"], add["text"], autojunk=False).ratio()
+            if ratio >= 0.72:
+                matched_add_idx = idx
+                break
+        preview = rem["text"][:42] + ("…" if len(rem["text"]) > 42 else "")
+        if matched_add_idx is not None:
+            used_added.add(matched_add_idx)
+            add = added_events[matched_add_idx]
+            diffs.append(
+                _make(
+                    "graphic",
+                    "medium",
+                    0.86,
+                    True,
+                    rem["page"],
+                    add["page"],
+                    f"底纹标注({rem['color']}): {preview}",
+                    f"底纹标注({add['color']}): {preview}",
+                    rem["bbox"],
+                    add["bbox"],
+                    rem["pageSize"],
+                    add["pageSize"],
+                    "pymupdf-text-shading",
+                    {
+                        "kind": "text_shading_color_changed",
+                        "oldColor": rem["color"],
+                        "newColor": add["color"],
+                        "charCount": len(rem["text"]),
+                    },
+                )
+            )
+        else:
+            diffs.append(
+                _make(
+                    "graphic",
+                    "medium",
+                    0.86,
+                    True,
+                    rem["page"],
+                    default_new_page,
+                    f"底纹标注({rem['color']}): {preview}",
+                    "无底纹标注",
+                    rem["bbox"],
+                    None,
+                    rem["pageSize"],
+                    default_new_size,
+                    "pymupdf-text-shading",
+                    {
+                        "kind": "text_shading_removed",
+                        "oldColor": rem["color"],
+                        "charCount": len(rem["text"]),
+                    },
+                )
+            )
+
+    for idx, add in enumerate(added_events):
+        if idx in used_added:
+            continue
+        preview = add["text"][:42] + ("…" if len(add["text"]) > 42 else "")
+        diffs.append(
+            _make(
+                "graphic",
+                "medium",
+                0.86,
+                True,
+                default_old_page,
+                add["page"],
+                "无底纹标注",
+                f"底纹标注({add['color']}): {preview}",
+                None,
+                add["bbox"],
+                default_old_size,
+                add["pageSize"],
+                "pymupdf-text-shading",
+                {
+                    "kind": "text_shading_added",
+                    "newColor": add["color"],
+                    "charCount": len(add["text"]),
+                },
+            )
+        )
+    return diffs
+
+
+def _diff_group_images(
+    old_group: list[dict[str, Any]],
+    new_group: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compare embedded images across split_candidate / merge_candidate page groups."""
+    left_entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    right_entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    default_old_page = old_group[0]
+    default_new_page = new_group[0]
+
+    for page in old_group:
+        raw = list(page.get("images") or [])
+        for mask_item in raw:
+            if mask_item.get("maskOnly"):
+                page.setdefault("uninspectedImageRegions", []).append(
+                    {
+                        "page": page["pageNumber"],
+                        "newPage": default_new_page["pageNumber"],
+                        "bbox": mask_item.get("bbox"),
+                        "maskOnly": True,
+                        "reason": "mask_only_image_skipped",
+                    }
+                )
+        for img in _dedupe_stacked_images([item for item in raw if not item.get("maskOnly")]):
+            left_entries.append((page, img))
+
+    for page in new_group:
+        raw = list(page.get("images") or [])
+        for mask_item in raw:
+            if mask_item.get("maskOnly"):
+                page.setdefault("uninspectedImageRegions", []).append(
+                    {
+                        "page": default_old_page["pageNumber"],
+                        "newPage": page["pageNumber"],
+                        "bbox": mask_item.get("bbox"),
+                        "maskOnly": True,
+                        "reason": "mask_only_image_skipped",
+                    }
+                )
+        for img in _dedupe_stacked_images([item for item in raw if not item.get("maskOnly")]):
+            right_entries.append((page, img))
+
+    if not left_entries and not right_entries:
+        return []
+
+    used_left: set[int] = set()
+    used_right: set[int] = set()
+    # Pass 1: exact sha256 match
+    for i, (_lp, l_img) in enumerate(left_entries):
+        l_sha = str(l_img.get("sha256") or "")
+        if not l_sha:
+            continue
+        for j, (_rp, r_img) in enumerate(right_entries):
+            if j in used_right:
+                continue
+            if l_sha == str(r_img.get("sha256") or ""):
+                used_left.add(i)
+                used_right.add(j)
+                break
+    # Pass 2: perceptual similarity match
+    for i, (_lp, l_img) in enumerate(left_entries):
+        if i in used_left:
+            continue
+        for j, (_rp, r_img) in enumerate(right_entries):
+            if j in used_right:
+                continue
+            if _images_perceptually_similar(l_img, r_img):
+                used_left.add(i)
+                used_right.add(j)
+                break
+
+    diffs: list[dict[str, Any]] = []
+    for i, (lp, l_img) in enumerate(left_entries):
+        if i in used_left:
+            continue
+        if not l_img.get("sha256"):
+            lp.setdefault("uninspectedImageRegions", []).append(
+                {
+                    "page": lp["pageNumber"],
+                    "newPage": default_new_page["pageNumber"],
+                    "bbox": l_img.get("bbox"),
+                    "maskOnly": False,
+                    "reason": "undecodable_image_in_reflow_group",
+                }
+            )
+            continue
+        diffs.append(
+            _make(
+                "graphic",
+                "high",
+                0.88,
+                True,
+                lp["pageNumber"],
+                default_new_page["pageNumber"],
+                f"图片 {l_img.get('width')}x{l_img.get('height')}",
+                "",
+                l_img["bbox"],
+                None,
+                _page_size(lp),
+                _page_size(default_new_page),
+                "pymupdf-image",
+                {"kind": "missing_image", "sha256": l_img.get("sha256"), "reflowGroup": True},
+            )
+        )
+    for j, (rp, r_img) in enumerate(right_entries):
+        if j in used_right:
+            continue
+        if not r_img.get("sha256"):
+            rp.setdefault("uninspectedImageRegions", []).append(
+                {
+                    "page": default_old_page["pageNumber"],
+                    "newPage": rp["pageNumber"],
+                    "bbox": r_img.get("bbox"),
+                    "maskOnly": False,
+                    "reason": "undecodable_image_in_reflow_group",
+                }
+            )
+            continue
+        diffs.append(
+            _make(
+                "graphic",
+                "high",
+                0.88,
+                True,
+                default_old_page["pageNumber"],
+                rp["pageNumber"],
+                "",
+                f"图片 {r_img.get('width')}x{r_img.get('height')}",
+                None,
+                r_img["bbox"],
+                _page_size(default_old_page),
+                _page_size(rp),
+                "pymupdf-image",
+                {"kind": "added_image", "sha256": r_img.get("sha256"), "reflowGroup": True},
+            )
+        )
+    return diffs
+
+
+def _checkbox_anchor_text(page: dict[str, Any], square: list[float]) -> str:
+    """Find option label text adjacent to a vector checkbox square (for reflow matching)."""
+    sx0, sy0, sx1, sy1 = float(square[0]), float(square[1]), float(square[2]), float(square[3])
+    cy = (sy0 + sy1) * 0.5
+    candidates: list[tuple[float, str]] = []
+    for blk in page.get("blocks") or []:
+        spans = blk.get("spans") or []
+        if spans:
+            for sp in spans:
+                sb = sp.get("bbox")
+                txt = str(sp.get("text") or "").strip()
+                if not sb or len(sb) < 4 or not txt:
+                    continue
+                scy = (float(sb[1]) + float(sb[3])) * 0.5
+                if abs(scy - cy) > 12.0:
+                    continue
+                dx = float(sb[0]) - sx1
+                if -4.0 <= dx <= 220.0:
+                    candidates.append((max(0.0, dx), txt))
+        else:
+            bb = blk.get("bbox")
+            txt = str(blk.get("text") or "").strip()
+            if not bb or len(bb) < 4 or not txt:
+                continue
+            bcy = (float(bb[1]) + float(bb[3])) * 0.5
+            if abs(bcy - cy) <= 14.0 and float(bb[0]) >= sx1 - 4.0 and float(bb[0]) <= sx1 + 220.0:
+                candidates.append((max(0.0, float(bb[0]) - sx1), txt))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda item: item[0])
+    return _compact_norm("".join(item[1] for item in candidates[:3]))[:48]
+
+
+def _diff_group_vector_checkboxes(
+    old_group: list[dict[str, Any]],
+    new_group: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], set[int], set[int]]:
+    """AUD-P0-02: Compare vector checkbox states across reflow groups using adjacent option text anchors."""
+
+    def _extract_group_boxes(group: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for pg in group:
+            drawings = list(pg.get("drawings") or [])
+            squares = _checkbox_squares(drawings)
+            for sq in squares:
+                inner_ids = {
+                    id(item)
+                    for item in drawings
+                    if item.get("bbox") and _drawing_inside(sq, list(item["bbox"]))
+                }
+                checked = bool(inner_ids)
+                anchor = _checkbox_anchor_text(pg, sq)
+                out.append(
+                    {
+                        "page": pg,
+                        "bbox": sq,
+                        "checked": checked,
+                        "anchor": anchor,
+                        "innerIds": inner_ids,
+                    }
+                )
+        return out
+
+    old_boxes = _extract_group_boxes(old_group)
+    new_boxes = _extract_group_boxes(new_group)
+    if not old_boxes and not new_boxes:
+        return [], set(), set()
+
+    used_new: set[int] = set()
+    diffs: list[dict[str, Any]] = []
+    consumed_old_ids: set[int] = set()
+    consumed_new_ids: set[int] = set()
+
+    for ob in old_boxes:
+        best_j = None
+        best_sim = 0.0
+        for j, nb in enumerate(new_boxes):
+            if j in used_new:
+                continue
+            if ob["anchor"] and nb["anchor"]:
+                sim = difflib.SequenceMatcher(None, ob["anchor"], nb["anchor"], autojunk=False).ratio()
+                if sim >= 0.72 and sim > best_sim:
+                    best_sim = sim
+                    best_j = j
+            elif not ob["anchor"] and not nb["anchor"] and len(old_boxes) == 1 and len(new_boxes) == 1:
+                best_j = j
+                best_sim = 0.75
+        if best_j is None:
+            continue
+        used_new.add(best_j)
+        nb = new_boxes[best_j]
+        consumed_old_ids.update(ob["innerIds"])
+        consumed_new_ids.update(nb["innerIds"])
+        if ob["checked"] != nb["checked"]:
+            diffs.append(
+                _make(
+                    "business_content",
+                    "high",
+                    0.91,
+                    True,
+                    ob["page"]["pageNumber"],
+                    nb["page"]["pageNumber"],
+                    f"{'勾选' if ob['checked'] else '未勾选'} {ob['anchor'][:24]}".strip(),
+                    f"{'勾选' if nb['checked'] else '未勾选'} {nb['anchor'][:24]}".strip(),
+                    ob["bbox"],
+                    nb["bbox"],
+                    _page_size(ob["page"]),
+                    _page_size(nb["page"]),
+                    "pymupdf-vector-checkbox",
+                    {
+                        "kind": "checkbox_state_changed",
+                        "oldChecked": ob["checked"],
+                        "newChecked": nb["checked"],
+                        "anchorText": ob["anchor"],
+                        "reflowGroup": True,
+                    },
+                )
+            )
+    return diffs, consumed_old_ids, consumed_new_ids
+
+
+def _cluster_page_stamps(page: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cluster concentric/overlapping red stamp drawings on a page into structured stamp units."""
+    all_drawings = list(page.get("drawings") or [])
+    red_outer = _red_stamp_drawings(all_drawings)
+    if not red_outer:
+        return []
+    clusters: list[dict[str, Any]] = []
+    for item in red_outer:
+        bb = [float(v) for v in item["bbox"][:4]]
+        cx = (bb[0] + bb[2]) * 0.5
+        cy = (bb[1] + bb[3]) * 0.5
+        w = bb[2] - bb[0]
+        h = bb[3] - bb[1]
+        merged = None
+        for cl in clusters:
+            cb = cl["bbox"]
+            ccx = (cb[0] + cb[2]) * 0.5
+            ccy = (cb[1] + cb[3]) * 0.5
+            rad = max(cb[2] - cb[0], cb[3] - cb[1], w, h) * 0.55
+            if abs(cx - ccx) <= rad and abs(cy - ccy) <= rad:
+                merged = cl
+                break
+        if merged is None:
+            clusters.append(
+                {
+                    "page": page,
+                    "bbox": list(bb),
+                    "members": [item],
+                    "memberIds": {id(item)},
+                }
+            )
+        else:
+            cb = merged["bbox"]
+            merged["bbox"] = [min(cb[0], bb[0]), min(cb[1], bb[1]), max(cb[2], bb[2]), max(cb[3], bb[3])]
+            merged["members"].append(item)
+            merged["memberIds"].add(id(item))
+
+    # Attach smaller inner red vector shapes (inner star, inner ring, inner bar) inside each stamp cluster
+    for cl in clusters:
+        cb = cl["bbox"]
+        inner_sigs: list[tuple[float, float, bool, bool]] = []
+        for item in all_drawings:
+            if not (_is_stamp_red(str(item.get("stroke") or "")) or _is_stamp_red(str(item.get("fill") or ""))):
+                continue
+            ib = item.get("bbox")
+            if not ib or len(ib) < 4:
+                continue
+            icx = (float(ib[0]) + float(ib[2])) * 0.5
+            icy = (float(ib[1]) + float(ib[3])) * 0.5
+            if cb[0] - 2.0 <= icx <= cb[2] + 2.0 and cb[1] - 2.0 <= icy <= cb[3] + 2.0:
+                cl["memberIds"].add(id(item))
+                iw = round(float(ib[2]) - float(ib[0]), 1)
+                ih = round(float(ib[3]) - float(ib[1]), 1)
+                inner_sigs.append((iw, ih, bool(item.get("fill")), bool(item.get("stroke"))))
+        inner_sigs.sort()
+        cl["innerSignature"] = inner_sigs
+    return clusters
+
+
+def _diff_group_stamps(
+    old_group: list[dict[str, Any]],
+    new_group: list[dict[str, Any]],
+    *,
+    old_session: Any = None,
+    new_session: Any = None,
+) -> tuple[list[dict[str, Any]], set[int], set[int]]:
+    """AUD-P0-02: Compare clustered red stamps across reflow groups using inner structure + optional 144 DPI clip render."""
+    left_clusters = [cl for pg in old_group for cl in _cluster_page_stamps(pg)]
+    right_clusters = [cl for pg in new_group for cl in _cluster_page_stamps(pg)]
+    left_member_ids: set[int] = set().union(*(cl["memberIds"] for cl in left_clusters)) if left_clusters else set()
+    right_member_ids: set[int] = set().union(*(cl["memberIds"] for cl in right_clusters)) if right_clusters else set()
+    if not left_clusters and not right_clusters:
+        return [], left_member_ids, right_member_ids
+
+    default_old_page = old_group[0]
+    default_new_page = new_group[0]
+    used_right: set[int] = set()
+    diffs: list[dict[str, Any]] = []
+
+    for l_cl in left_clusters:
+        lp = l_cl["page"]
+        lb = l_cl["bbox"]
+        lw, lh = float(lb[2]) - float(lb[0]), float(lb[3]) - float(lb[1])
+        match = None
+        for idx, r_cl in enumerate(right_clusters):
+            if idx in used_right:
+                continue
+            rb = r_cl["bbox"]
+            rw, rh = float(rb[2]) - float(rb[0]), float(rb[3]) - float(rb[1])
+            if abs(lw - rw) <= max(6.0, 0.25 * max(lw, rw)) and abs(lh - rh) <= max(6.0, 0.25 * max(lh, rh)):
+                match = idx
+                break
+        if match is None:
+            diffs.append(
+                _make(
+                    "graphic",
+                    "high",
+                    0.9,
+                    True,
+                    lp["pageNumber"],
+                    default_new_page["pageNumber"],
+                    "红色印章",
+                    "",
+                    lb,
+                    None,
+                    _page_size(lp),
+                    _page_size(default_new_page),
+                    "pymupdf-stamp",
+                    {"kind": "stamp_missing", "stampColor": "red", "reflowGroup": True},
+                )
+            )
+            continue
+
+        used_right.add(match)
+        r_cl = right_clusters[match]
+        rp = r_cl["page"]
+        rb = r_cl["bbox"]
+        # Check concentric inner vector signature (inner stars/rings/bars/fills)
+        inner_struct_diff = len(l_cl["innerSignature"]) != len(r_cl["innerSignature"])
+        if not inner_struct_diff:
+            for (lw_i, lh_i, lf_i, ls_i), (rw_i, rh_i, rf_i, rs_i) in zip(
+                l_cl["innerSignature"], r_cl["innerSignature"]
+            ):
+                if lf_i != rf_i or ls_i != rs_i or abs(lw_i - rw_i) > 3.0 or abs(lh_i - rh_i) > 3.0:
+                    inner_struct_diff = True
+                    break
+
+        visual_metrics: dict[str, Any] | None = None
+        visual_diff = False
+        if old_session is not None and new_session is not None:
+            try:
+                from app.services.pdf_compare.semantic_roi_visual import compare_roi_rgb_pair
+
+                l_pad = [max(0.0, lb[0] - 4.0), max(0.0, lb[1] - 4.0), lb[2] + 4.0, lb[3] + 4.0]
+                r_pad = [max(0.0, rb[0] - 4.0), max(0.0, rb[1] - 4.0), rb[2] + 4.0, rb[3] + 4.0]
+                l_bgr, _ = old_session.render_clip(int(lp["pageNumber"]), l_pad, dpi=144)
+                r_bgr, _ = new_session.render_clip(int(rp["pageNumber"]), r_pad, dpi=144)
+                l_rgb = cv2.cvtColor(l_bgr, cv2.COLOR_BGR2RGB) if l_bgr.size else l_bgr
+                r_rgb = cv2.cvtColor(r_bgr, cv2.COLOR_BGR2RGB) if r_bgr.size else r_bgr
+                visual_metrics = compare_roi_rgb_pair(l_rgb, r_rgb, roi_kind="stamp")
+                visual_diff = bool(visual_metrics.get("ok") and visual_metrics.get("different"))
+            except Exception:
+                visual_metrics = None
+
+        if inner_struct_diff or visual_diff:
+            ev: dict[str, Any] = {
+                "kind": "stamp_content_changed",
+                "stampColor": "red",
+                "reflowGroup": True,
+                "oldSubShapes": len(l_cl["innerSignature"]),
+                "newSubShapes": len(r_cl["innerSignature"]),
+                "innerStructDiff": inner_struct_diff,
+                "visualRoiDiff": visual_diff,
+            }
+            if visual_metrics and visual_metrics.get("ok"):
+                ev["ssim"] = visual_metrics.get("ssim")
+                ev["ncc"] = visual_metrics.get("ncc")
+            diffs.append(
+                _make(
+                    "graphic",
+                    "high",
+                    0.92,
+                    True,
+                    lp["pageNumber"],
+                    rp["pageNumber"],
+                    f"红色印章（{len(l_cl['innerSignature'])} 组成路径）",
+                    f"红色印章内容变更（{len(r_cl['innerSignature'])} 组成路径）",
+                    lb,
+                    rb,
+                    _page_size(lp),
+                    _page_size(rp),
+                    "pymupdf-stamp",
+                    ev,
+                )
+            )
+
+    for idx, r_cl in enumerate(right_clusters):
+        if idx in used_right:
+            continue
+        rp = r_cl["page"]
+        diffs.append(
+            _make(
+                "graphic",
+                "high",
+                0.9,
+                True,
+                default_old_page["pageNumber"],
+                rp["pageNumber"],
+                "",
+                "红色印章",
+                None,
+                r_cl["bbox"],
+                _page_size(default_old_page),
+                _page_size(rp),
+                "pymupdf-stamp",
+                {"kind": "stamp_added", "stampColor": "red", "reflowGroup": True},
+            )
+        )
+    return diffs, left_member_ids, right_member_ids
+
+
+def _filter_page_drawings_for_diff(
+    page: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (remaining_drawings, text_highlight_shadings) after stripping table grid lines, harmless white table-cell fills, and text-highlight shadings."""
+    raw = list(page.get("drawings") or [])
+    if not raw:
+        return [], []
+    _, occluding_indices = _detect_page_vector_occlusions(page)
+    border_regions = list(page.get("tables") or []) + list(page.get("singleRowTableRegions") or [])
+    shadings, shading_indices = _extract_text_highlight_shadings(
+        page,
+        border_regions,
+        occluding_indices=occluding_indices,
+    )
+    thin_idx = _build_thin_segment_grid(raw) if border_regions else None
+    remaining: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw):
+        if idx in shading_indices or idx in occluding_indices:
+            continue
+        if border_regions and _inside_tables(item["bbox"], border_regions):
+            # AUD-P0-01: White fills are only filtered when NOT occluding text (already excluded above if occluding)
+            if _is_white_or_invisible_fill(item):
+                continue
+            if _is_table_grid_line(
+                item,
+                tables=border_regions,
+                all_drawings=raw,
+                thin_index=thin_idx,
+                item_idx=idx,
+            ):
+                continue
+        elif _is_white_or_invisible_fill(item):
+            # Harmless white background drawn BEFORE text (not in occluding_indices) is non-visible background noise
+            continue
+        remaining.append(item)
+    return remaining, shadings
+
+
+def _diff_group_drawings(
+    old_group: list[dict[str, Any]],
+    new_group: list[dict[str, Any]],
+    old_remaining: list[tuple[dict[str, Any], dict[str, Any]]],
+    new_remaining: list[tuple[dict[str, Any], dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """AUD-P0-02: Match non-table, non-shading, non-stamp vector drawings across reflow pages with style/dash/opacity/size sensitivity."""
+    if not old_remaining and not new_remaining:
+        return []
+    default_old_page = old_group[0]
+    default_new_page = new_group[0]
+    if len(old_remaining) > 80 or len(new_remaining) > 80:
+        count_delta = abs(len(old_remaining) - len(new_remaining))
+        if count_delta <= max(3, int(0.05 * max(len(old_remaining), len(new_remaining), 1))):
+            return []
+        o_boxes = [item["bbox"] for _p, item in old_remaining if item.get("bbox")]
+        n_boxes = [item["bbox"] for _p, item in new_remaining if item.get("bbox")]
+        return [
+            _make(
+                "graphic",
+                "medium",
+                0.78,
+                True,
+                default_old_page["pageNumber"],
+                default_new_page["pageNumber"],
+                f"矢量对象 {len(old_remaining)} 个",
+                f"矢量对象 {len(new_remaining)} 个",
+                _union(o_boxes),
+                _union(n_boxes),
+                _page_size(default_old_page),
+                _page_size(default_new_page),
+                "pymupdf-drawing-dense",
+                {
+                    "kind": "dense_drawing_mismatch",
+                    "oldCount": len(old_remaining),
+                    "newCount": len(new_remaining),
+                    "reflowGroup": True,
+                },
+            )
+        ]
+
+    used_right: set[int] = set()
+    missing_idx: list[int] = []
+    style_diffs: list[dict[str, Any]] = []
+
+    for i, (lp, l_item) in enumerate(old_remaining):
+        lb = l_item["bbox"]
+        lw, lh = float(lb[2]) - float(lb[0]), float(lb[3]) - float(lb[1])
+        l_stroke = _quantize_color(str(l_item.get("stroke") or ""))
+        l_fill = _quantize_color(str(l_item.get("fill") or ""))
+        l_type = str(l_item.get("type") or "")
+        l_w = float(l_item.get("width") or 0.0)
+        l_dash = str(l_item.get("dashes") or "").strip()
+        l_fop = float(l_item.get("fillOpacity", 1.0))
+        l_sop = float(l_item.get("strokeOpacity", 1.0))
+        l_items = int(l_item.get("items") or 0)
+
+        exact_match = None
+        style_match = None
+        for j, (_rp, r_item) in enumerate(new_remaining):
+            if j in used_right:
+                continue
+            if str(r_item.get("type") or "") != l_type:
+                continue
+            if _quantize_color(str(r_item.get("stroke") or "")) != l_stroke:
+                continue
+            if _quantize_color(str(r_item.get("fill") or "")) != l_fill:
+                continue
+            rb = r_item["bbox"]
+            rw, rh = float(rb[2]) - float(rb[0]), float(rb[3]) - float(rb[1])
+            if not (
+                abs(lw - rw) <= max(6.0, 0.2 * max(lw, rw))
+                and abs(lh - rh) <= max(6.0, 0.2 * max(lh, rh))
+            ):
+                continue
+            r_w = float(r_item.get("width") or 0.0)
+            r_dash = str(r_item.get("dashes") or "").strip()
+            r_fop = float(r_item.get("fillOpacity", 1.0))
+            r_sop = float(r_item.get("strokeOpacity", 1.0))
+            r_items = int(r_item.get("items") or 0)
+            same_style = (
+                abs(l_w - r_w) <= 0.45
+                and l_dash == r_dash
+                and abs(l_fop - r_fop) <= 0.15
+                and abs(l_sop - r_sop) <= 0.15
+                and abs(l_items - r_items) <= max(2, int(0.25 * max(l_items, r_items, 1)))
+            )
+            if same_style:
+                exact_match = j
+                break
+            if style_match is None:
+                style_match = j
+
+        if exact_match is not None:
+            used_right.add(exact_match)
+        elif style_match is not None:
+            used_right.add(style_match)
+            rp, r_item = new_remaining[style_match]
+            changed = []
+            if abs(l_w - float(r_item.get("width") or 0.0)) > 0.45:
+                changed.append("width")
+            if l_dash != str(r_item.get("dashes") or "").strip():
+                changed.append("dashes")
+            if abs(l_fop - float(r_item.get("fillOpacity", 1.0))) > 0.15 or abs(l_sop - float(r_item.get("strokeOpacity", 1.0))) > 0.15:
+                changed.append("opacity")
+            if abs(l_items - int(r_item.get("items") or 0)) > max(2, int(0.25 * max(l_items, int(r_item.get("items") or 0), 1))):
+                changed.append("geometry")
+            style_diffs.append(
+                _make(
+                    "graphic",
+                    "medium",
+                    0.85,
+                    True,
+                    lp["pageNumber"],
+                    rp["pageNumber"],
+                    f"矢量样式 w={l_w} dash={l_dash or 'solid'} op={l_fop}/{l_sop}",
+                    f"矢量样式 w={r_item.get('width')} dash={str(r_item.get('dashes') or '').strip() or 'solid'} op={r_item.get('fillOpacity', 1.0)}/{r_item.get('strokeOpacity', 1.0)}",
+                    lb,
+                    r_item["bbox"],
+                    _page_size(lp),
+                    _page_size(rp),
+                    "pymupdf-drawing",
+                    {"kind": "drawing_attr", "changed": changed, "reflowGroup": True},
+                )
+            )
+        else:
+            missing_idx.append(i)
+
+    added_idx = [j for j in range(len(new_remaining)) if j not in used_right]
+    diffs: list[dict[str, Any]] = list(style_diffs)
+    for i in missing_idx[:40]:
+        lp, item = old_remaining[i]
+        lb = item["bbox"]
+        # AUD-P0-02: Preserve non-decorative small symbols >= 3.0pt (was 8.0pt)
+        if max(float(lb[2]) - float(lb[0]), float(lb[3]) - float(lb[1])) < 3.0:
+            continue
+        diffs.append(
+            _make(
+                "graphic",
+                "medium",
+                0.8,
+                True,
+                lp["pageNumber"],
+                default_new_page["pageNumber"],
+                f"矢量 {item.get('type') or 'path'} w={item.get('width')}",
+                "",
+                lb,
+                None,
+                _page_size(lp),
+                _page_size(default_new_page),
+                "pymupdf-drawing",
+                {
+                    "kind": "missing_drawing",
+                    "stroke": item.get("stroke"),
+                    "fill": item.get("fill"),
+                    "width": item.get("width"),
+                    "reflowGroup": True,
+                },
+            )
+        )
+    for j in added_idx[:40]:
+        rp, item = new_remaining[j]
+        rb = item["bbox"]
+        if max(float(rb[2]) - float(rb[0]), float(rb[3]) - float(rb[1])) < 3.0:
+            continue
+        diffs.append(
+            _make(
+                "graphic",
+                "medium",
+                0.8,
+                True,
+                default_old_page["pageNumber"],
+                rp["pageNumber"],
+                "",
+                f"矢量 {item.get('type') or 'path'} w={item.get('width')}",
+                None,
+                rb,
+                _page_size(default_old_page),
+                _page_size(rp),
+                "pymupdf-drawing",
+                {
+                    "kind": "added_drawing",
+                    "stroke": item.get("stroke"),
+                    "fill": item.get("fill"),
+                    "width": item.get("width"),
+                    "reflowGroup": True,
+                },
+            )
+        )
+    return diffs
+
+
+def diff_graphics_with_audit(
+    old_pages: list[dict[str, Any]],
+    new_pages: list[dict[str, Any]],
+    pairs: list[dict[str, Any]],
+    *,
+    old_session: Any = None,
+    new_session: Any = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run rendering-aware graphic/vector/stamp/image diffing and return honest capability receipts."""
+    old_map = {int(page["pageNumber"]): page for page in old_pages}
+    new_map = {int(page["pageNumber"]): page for page in new_pages}
+    diffs: list[dict[str, Any]] = []
+
+    reflow_group_count = 0
+    stamps_present = False
+    stamp_inspected_old: set[int] = set()
+    stamp_inspected_new: set[int] = set()
+    stamp_present_old: set[int] = set()
+    stamp_present_new: set[int] = set()
+    missing_vector_caps: list[str] = []
+    missing_stamp_caps: list[str] = []
+    missing_image_caps: list[str] = []
+
+    for pg in old_pages:
+        if _red_stamp_drawings(list(pg.get("drawings") or [])):
+            stamps_present = True
+            stamp_present_old.add(int(pg["pageNumber"]))
+    for pg in new_pages:
+        if _red_stamp_drawings(list(pg.get("drawings") or [])):
+            stamps_present = True
+            stamp_present_new.add(int(pg["pageNumber"]))
+
+    for pair in pairs:
+        rel = str(pair.get("relation") or "")
+        if rel == "one_to_one" and pair.get("confident"):
+            old_page = old_map[pair["oldPage"]]
+            new_page = new_map[pair["newPage"]]
+            stamp_inspected_old.add(int(pair["oldPage"]))
+            stamp_inspected_new.add(int(pair["newPage"]))
+            bands = compute_page_anchor_bands(old_page, new_page)
+            diffs.extend(_diff_group_vector_occlusions([old_page], [new_page]))
+            diffs.extend(_diff_page_drawings(old_page, new_page, anchor_bands=bands))
+            diffs.extend(_diff_page_images(old_page, new_page, anchor_bands=bands))
+            checkbox_diffs, _, _ = _diff_vector_checkboxes(old_page, new_page)
+            diffs.extend(checkbox_diffs)
+            diffs.extend(_diff_page_stamps(old_page, new_page))
+            stamp_diff = _diff_vector_stamp(old_page, new_page)
+            if stamp_diff is not None:
+                diffs.append(stamp_diff)
+        elif rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
+            old_pnos = [int(p) for p in (pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []))]
+            new_pnos = [int(p) for p in (pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []))]
+            old_group = [old_map[p] for p in old_pnos if p in old_map]
+            new_group = [new_map[p] for p in new_pnos if p in new_map]
+            if not old_group or not new_group:
+                continue
+            reflow_group_count += 1
+            stamp_inspected_old.update(old_pnos)
+            stamp_inspected_new.update(new_pnos)
+            # AUD-P0-01: Rendering-order vector occlusion check on reflow groups
+            diffs.extend(_diff_group_vector_occlusions(old_group, new_group))
+            diffs.extend(_diff_group_images(old_group, new_group))
+            stamp_diffs, old_stamp_ids, new_stamp_ids = _diff_group_stamps(
+                old_group,
+                new_group,
+                old_session=old_session,
+                new_session=new_session,
+            )
+            diffs.extend(stamp_diffs)
+            cb_diffs, old_cb_ids, new_cb_ids = _diff_group_vector_checkboxes(old_group, new_group)
+            diffs.extend(cb_diffs)
+
+            old_rem: list[tuple[dict[str, Any], dict[str, Any]]] = []
+            new_rem: list[tuple[dict[str, Any], dict[str, Any]]] = []
+            old_shadings: list[dict[str, Any]] = []
+            new_shadings: list[dict[str, Any]] = []
+            for pg in old_group:
+                rem, sh = _filter_page_drawings_for_diff(pg)
+                old_rem.extend(
+                    (pg, item)
+                    for item in rem
+                    if id(item) not in old_stamp_ids and id(item) not in old_cb_ids
+                )
+                old_shadings.extend(sh)
+            for pg in new_group:
+                rem, sh = _filter_page_drawings_for_diff(pg)
+                new_rem.extend(
+                    (pg, item)
+                    for item in rem
+                    if id(item) not in new_stamp_ids and id(item) not in new_cb_ids
+                )
+                new_shadings.extend(sh)
+            diffs.extend(_diff_text_highlight_shadings(old_group, new_group, old_shadings, new_shadings))
+            diffs.extend(_diff_group_drawings(old_group, new_group, old_rem, new_rem))
+
+    if reflow_group_count > 0:
+        # Honest Phase 2 receipt: reflow groups now verify z-order occlusions, semantic-anchored
+        # checkboxes, style/dash/opacity/small-symbol drawings, and concentric/clip stamps,
+        # while 1:1 absolute page-coordinate vector/stamp/image alignment remains N/A across reflow.
+        missing_vector_caps.append("reflow_1to1_spatial_vector_layout")
+        if stamps_present:
+            if old_session is None or new_session is None:
+                missing_stamp_caps.append("reflow_stamp_local_clip_render")
+            missing_stamp_caps.append("reflow_1to1_stamp_position")
+        if any(pg.get("imageCount") for pg in old_pages + new_pages):
+            missing_image_caps.append("reflow_image_position_and_crop_alignment")
+
+    audit = {
+        "reflowGroupCount": reflow_group_count,
+        "stampsPresent": stamps_present,
+        "stampPresentOldPages": sorted(stamp_present_old),
+        "stampPresentNewPages": sorted(stamp_present_new),
+        "stampInspectedOldPages": sorted(stamp_inspected_old),
+        "stampInspectedNewPages": sorted(stamp_inspected_new),
+        "missingVectorCapabilities": sorted(set(missing_vector_caps)),
+        "missingStampCapabilities": sorted(set(missing_stamp_caps)),
+        "missingImageCapabilities": sorted(set(missing_image_caps)),
+    }
+    return diffs, audit
 
 
 def diff_graphics(
@@ -746,23 +2142,7 @@ def diff_graphics(
     new_pages: list[dict[str, Any]],
     pairs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    old_map = {int(page["pageNumber"]): page for page in old_pages}
-    new_map = {int(page["pageNumber"]): page for page in new_pages}
-    diffs: list[dict[str, Any]] = []
-    for pair in pairs:
-        if pair["relation"] != "one_to_one" or not pair.get("confident"):
-            continue
-        old_page = old_map[pair["oldPage"]]
-        new_page = new_map[pair["newPage"]]
-        bands = compute_page_anchor_bands(old_page, new_page)
-        diffs.extend(_diff_page_drawings(old_page, new_page, anchor_bands=bands))
-        diffs.extend(_diff_page_images(old_page, new_page, anchor_bands=bands))
-        checkbox_diffs, _, _ = _diff_vector_checkboxes(old_page, new_page)
-        diffs.extend(checkbox_diffs)
-        diffs.extend(_diff_page_stamps(old_page, new_page))
-        stamp_diff = _diff_vector_stamp(old_page, new_page)
-        if stamp_diff is not None:
-            diffs.append(stamp_diff)
+    diffs, _audit = diff_graphics_with_audit(old_pages, new_pages, pairs)
     return diffs
 
 
@@ -932,55 +2312,16 @@ def _diff_page_drawings(
     *,
     anchor_bands: list[dict[str, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    left_raw = list(old_page.get("drawings") or [])
-    right_raw = list(new_page.get("drawings") or [])
-    old_tables = list(old_page.get("tables") or [])
-    new_tables = list(new_page.get("tables") or [])
-    old_border_regions = old_tables + list(old_page.get("singleRowTableRegions") or [])
-    new_border_regions = new_tables + list(new_page.get("singleRowTableRegions") or [])
-    # 当存在已识别表格或单行续表边框区域时，先预构建薄细线空间索引，再 O(D log D) 跳过表内中性细格线及 Word 表框，
-    # 完整保留印章、徽标、彩色警示框、粗填充块等真实图形变化。
-    if old_border_regions and left_raw:
-        left_thin_idx = _build_thin_segment_grid(left_raw)
-        left = [
-            item
-            for idx, item in enumerate(left_raw)
-            if not (
-                _inside_tables(item["bbox"], old_border_regions)
-                and _is_table_grid_line(
-                    item,
-                    tables=old_border_regions,
-                    all_drawings=left_raw,
-                    thin_index=left_thin_idx,
-                    item_idx=idx,
-                )
-            )
-        ]
-    else:
-        left = left_raw
-    if new_border_regions and right_raw:
-        right_thin_idx = _build_thin_segment_grid(right_raw)
-        right = [
-            item
-            for idx, item in enumerate(right_raw)
-            if not (
-                _inside_tables(item["bbox"], new_border_regions)
-                and _is_table_grid_line(
-                    item,
-                    tables=new_border_regions,
-                    all_drawings=right_raw,
-                    thin_index=right_thin_idx,
-                    item_idx=idx,
-                )
-            )
-        ]
-    else:
-        right = right_raw
+    # 过滤表内中性细格线、纯白单元格底纹填充、已由专项通道核验的红色印章及正文底纹标注，
+    # 完整保留徽标、彩色警示框、粗填充块等真实矢量图形变化。
+    left, old_shadings = _filter_page_drawings_for_diff(old_page)
+    right, new_shadings = _filter_page_drawings_for_diff(new_page)
+    shading_diffs = _diff_text_highlight_shadings([old_page], [new_page], old_shadings, new_shadings)
     if not left and not right:
-        return []
+        return shading_diffs
     # Dense vector pages: region summary instead of thousands of path diffs.
     if len(left) > 80 or len(right) > 80:
-        return _dense_drawing_diff(old_page, new_page, left, right)
+        return shading_diffs + _dense_drawing_diff(old_page, new_page, left, right)
     old_size = _page_size(old_page)
     new_size = _page_size(new_page)
     pairs, missing, added = _match_by_iou(
@@ -991,7 +2332,7 @@ def _diff_page_drawings(
         new_size=new_size,
         anchor_bands=anchor_bands,
     )
-    diffs: list[dict[str, Any]] = []
+    diffs: list[dict[str, Any]] = list(shading_diffs)
     _max_drawing_items = 40
     for index in missing[:_max_drawing_items]:
         item = left[index]

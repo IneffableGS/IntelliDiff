@@ -1655,13 +1655,103 @@ def inspect_pdf_objects(
         skipped_pages: list[dict[str, Any]] = []
         seen_skipped: set[tuple[str, int]] = set()
         confident_pair_count = 0
+        reflow_group_count = 0
+        inspected_old_pages: set[int] = set()
+        inspected_new_pages: set[int] = set()
 
         for pair in pairs:
             rel = str(pair.get("relation") or "uncertain")
             conf = bool(pair.get("confident"))
+            if rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
+                o_pnos = [int(p) for p in (pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []))]
+                n_pnos = [int(p) for p in (pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []))]
+                if o_pnos and n_pnos:
+                    reflow_group_count += 1
+                    inspected_old_pages.update(o_pnos)
+                    inspected_new_pages.update(n_pnos)
+                    o_objs = [_get_old_pobj(p) for p in o_pnos]
+                    n_objs = [_get_new_pobj(p) for p in n_pnos]
+                    o_merged = {
+                        "widgets": [w for obj in o_objs for w in (obj.get("widgets") or [])],
+                        "links": [lk for obj in o_objs for lk in (obj.get("links") or [])],
+                        "annots": [an for obj in o_objs for an in (obj.get("annots") or [])],
+                        "width": o_objs[0]["width"],
+                        "height": o_objs[0]["height"],
+                    }
+                    n_merged = {
+                        "widgets": [w for obj in n_objs for w in (obj.get("widgets") or [])],
+                        "links": [lk for obj in n_objs for lk in (obj.get("links") or [])],
+                        "annots": [an for obj in n_objs for an in (obj.get("annots") or [])],
+                        "width": n_objs[0]["width"],
+                        "height": n_objs[0]["height"],
+                    }
+                    lead_o = o_pnos[0]
+                    lead_n = n_pnos[0]
+                    old_sz = _page_size(old_pages_map.get(lead_o)) or (o_merged["width"], o_merged["height"])
+                    new_sz = _page_size(new_pages_map.get(lead_n)) or (n_merged["width"], n_merged["height"])
+                    diffs.extend(_compare_pair_widgets(o_merged, n_merged, lead_o, lead_n, old_sz, new_sz))
+                    diffs.extend(_compare_pair_links(o_merged, n_merged, lead_o, lead_n, old_sz, new_sz))
+                    diffs.extend(_compare_pair_annots(o_merged, n_merged, lead_o, lead_n, old_sz, new_sz))
+                    # Check single-sided CMap garbling across all pages in the reflow group
+                    old_garbled_pages = [p for p in o_pnos if bool((old_pages_map.get(p) or {}).get("garbledNativeText"))]
+                    new_garbled_pages = [p for p in n_pnos if bool((new_pages_map.get(p) or {}).get("garbledNativeText"))]
+                    if bool(old_garbled_pages) != bool(new_garbled_pages):
+                        g_old = old_garbled_pages[0] if old_garbled_pages else None
+                        g_new = new_garbled_pages[0] if new_garbled_pages else None
+                        diffs.append(
+                            _obj_diff(
+                                "font_encoding_cmap",
+                                "pymupdf-object-cmap",
+                                "high",
+                                True,
+                                g_old,
+                                g_new,
+                                f"garbledPages={old_garbled_pages}",
+                                f"garbledPages={new_garbled_pages}",
+                                None,
+                                None,
+                                _page_size(old_pages_map.get(g_old)) if g_old else None,
+                                _page_size(new_pages_map.get(g_new)) if g_new else None,
+                                {
+                                    "oldGarbled": bool(old_garbled_pages),
+                                    "newGarbled": bool(new_garbled_pages),
+                                    "oldGarbledPages": old_garbled_pages,
+                                    "newGarbledPages": new_garbled_pages,
+                                    "reflowGroup": True,
+                                },
+                            )
+                        )
+                    # Reflow group verified widgets/links/annots/CMap, while 1:1 5-box page geometry is N/A -> record non-blocking partial receipt.
+                    for pno in o_pnos:
+                        key = ("old", int(pno))
+                        if key not in seen_skipped:
+                            seen_skipped.add(key)
+                            skipped_pages.append(
+                                {
+                                    "side": "old",
+                                    "page": int(pno),
+                                    "module": "objects",
+                                    "reason": f"objects_group_content_only_on_{rel}",
+                                    "blocking": False,
+                                }
+                            )
+                    for pno in n_pnos:
+                        key = ("new", int(pno))
+                        if key not in seen_skipped:
+                            seen_skipped.add(key)
+                            skipped_pages.append(
+                                {
+                                    "side": "new",
+                                    "page": int(pno),
+                                    "module": "objects",
+                                    "reason": f"objects_group_content_only_on_{rel}",
+                                    "blocking": False,
+                                }
+                            )
+                continue
             if rel != "one_to_one" or not conf:
-                if rel in {"split_candidate", "merge_candidate", "uncertain", "unreadable"} or (rel == "one_to_one" and not conf):
-                    is_blk = rel in {"uncertain", "unreadable"} or (rel == "one_to_one" and not conf)
+                if rel in {"uncertain", "unreadable"} or (rel == "one_to_one" and not conf):
+                    is_blk = True
                     for pno in pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []):
                         key = ("old", int(pno))
                         if key not in seen_skipped:
@@ -1692,6 +1782,8 @@ def inspect_pdf_objects(
             confident_pair_count += 1
             op_no = int(pair["oldPage"])
             np_no = int(pair["newPage"])
+            inspected_old_pages.add(op_no)
+            inspected_new_pages.add(np_no)
             op_obj = _get_old_pobj(op_no)
             np_obj = _get_new_pobj(np_no)
             op_data = old_pages_map.get(op_no)
@@ -1787,6 +1879,9 @@ def inspect_pdf_objects(
             "ocgs": {"oldCount": len(old_ocg), "newCount": len(new_ocg)},
             "metadataChangedKeys": list(changed_meta.keys()),
             "uninspectedPages": skipped_pages,
+            "reflowGroupCount": reflow_group_count,
+            "inspectedOldPages": sorted(inspected_old_pages),
+            "inspectedNewPages": sorted(inspected_new_pages),
         }
         if integrity_issues:
             integrity_state = "failed"
@@ -1801,9 +1896,12 @@ def inspect_pdf_objects(
         else:
             integrity_state = "verified"
 
-        if identical_bytes or not skipped_pages:
+        if identical_bytes or (not skipped_pages and reflow_group_count == 0):
             objects_state = "verified"
-        elif confident_pair_count == 0:
+        elif not skipped_pages and reflow_group_count > 0:
+            # Reflow groups verified links/widgets/annots/CMap, while 5-box page geometry is N/A across reflow
+            objects_state = "partially_verified"
+        elif confident_pair_count == 0 and reflow_group_count == 0:
             objects_state = "skipped_by_mode"
         else:
             objects_state = "partially_verified"

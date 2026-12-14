@@ -209,8 +209,11 @@ _BNF_HEADER_OR_NOISE_WORDS = frozenset(
 )
 
 
+_NORM_WS_RE = re.compile(r"[\s\u00A0]+")
+
+
 def _norm(value: str) -> str:
-    return re.sub(r"[\s\u00A0]+", "", value or "").strip()
+    return _NORM_WS_RE.sub("", value or "").strip()
 
 
 _CN_UPPER_DIGIT = {
@@ -309,21 +312,48 @@ def _normalize_iso_date_token(raw: str) -> str | None:
     return None
 
 
+_SPACED_ID_RE = re.compile(r"(?<![0-9A-Za-z*])(?:[0-9Xx*][ \t]+){5,}[0-9Xx*](?![0-9A-Za-z*])")
+_SPACED_CJK_RE = re.compile(r"(?<![\u4e00-\u9fa5])[\u4e00-\u9fa5](?:[ \t]+[\u4e00-\u9fa5](?![\u4e00-\u9fa5]))+")
+_CJK_COLON_SPACE_RE = re.compile(r"([\u4e00-\u9fa5])\s+([：:])")
+_HSPACE_RE = re.compile(r"[ \t]+")
+_ANY_SPACE_RE = re.compile(r"\s+")
+_COMPILED_PATTERN_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _compile_pat(rx: str) -> re.Pattern[str]:
+    pat = _COMPILED_PATTERN_CACHE.get(rx)
+    if pat is None:
+        pat = re.compile(rx)
+        _COMPILED_PATTERN_CACHE[rx] = pat
+    return pat
+
+
 def _normalize_spaced_cjk_line(line: str) -> str:
     if not line:
         return ""
-    s = re.sub(
-        r"(?<![0-9A-Za-z*])(?:[0-9Xx*][ \t]+){5,}[0-9Xx*](?![0-9A-Za-z*])",
-        lambda m: re.sub(r"\s+", "", m.group(0)),
-        line,
-    )
-    s = re.sub(
-        r"(?<![\u4e00-\u9fa5])[\u4e00-\u9fa5](?:[ \t]+[\u4e00-\u9fa5](?![\u4e00-\u9fa5]))+",
-        lambda m: re.sub(r"\s+", "", m.group(0)),
-        s,
-    )
-    s = re.sub(r"([\u4e00-\u9fa5])\s+([：:])", r"\1\2", s)
-    return re.sub(r"[ \t]+", " ", s).strip()
+    if " " not in line and "\t" not in line:
+        return line.strip()
+    s = _SPACED_ID_RE.sub(lambda m: _ANY_SPACE_RE.sub("", m.group(0)), line)
+    s = _SPACED_CJK_RE.sub(lambda m: _ANY_SPACE_RE.sub("", m.group(0)), s)
+    s = _CJK_COLON_SPACE_RE.sub(r"\1\2", s)
+    return _HSPACE_RE.sub(" ", s).strip()
+
+
+def _get_page_norm_lines(
+    page_no: int,
+    text: str,
+    cache: dict[int, tuple[list[str], str]] | None,
+) -> tuple[list[str], str]:
+    if cache is not None:
+        hit = cache.get(page_no)
+        if hit is not None:
+            return hit
+    norm_lines = [_normalize_spaced_cjk_line(l) for l in text.splitlines()]
+    norm_text = "\n".join(norm_lines)
+    pair = (norm_lines, norm_text)
+    if cache is not None:
+        cache[page_no] = pair
+    return pair
 
 
 def canonicalize_policy_field_value(field_key: str, val: str) -> str:
@@ -1130,6 +1160,8 @@ def extract_policy_field_from_pages(
     pages: list[tuple[int, str]],
     patterns: list[str],
     field_key: str = "",
+    *,
+    _norm_cache: dict[int, tuple[list[str], str]] | None = None,
 ) -> tuple[str, int]:
     """Extract an electronic policy core field using schedule-table heuristics and regex fallbacks."""
     if field_key == "PayIntv":
@@ -1152,6 +1184,8 @@ def extract_policy_field_from_pages(
 
     if field_key == "Amnt":
         for page_no, text in pages:
+            if "基本保险金额" not in text:
+                continue
             lines = text.splitlines()
             for i, line in enumerate(lines):
                 if "基本保险金额" in line:
@@ -1165,10 +1199,12 @@ def extract_policy_field_from_pages(
                             re.IGNORECASE,
                         )
                         if amt_m:
-                            return re.sub(r"\s+", "", amt_m.group(0)), page_no
+                            return _ANY_SPACE_RE.sub("", amt_m.group(0)), page_no
 
     if field_key == "PayYears":
         for page_no, text in pages:
+            if "交费" not in text:
+                continue
             lines = text.splitlines()
             for i, line in enumerate(lines):
                 if re.search(r"交费(?:期间|年期)", line):
@@ -1179,36 +1215,36 @@ def extract_policy_field_from_pages(
                             cand,
                         )
                         if py_m:
-                            return re.sub(r"\s+", "", py_m.group(1)), page_no
+                            return _ANY_SPACE_RE.sub("", py_m.group(1)), page_no
 
     if field_key == "RiskName":
-        hit = _extract_risk_name_from_pages(pages)
+        hit = _extract_risk_name_from_pages(pages, _norm_cache=_norm_cache)
         if hit:
             return hit
 
     if field_key == "AppntBankAccNo":
-        hit = _extract_bank_account_from_pages(pages)
+        hit = _extract_bank_account_from_pages(pages, _norm_cache=_norm_cache)
         if hit:
             return hit
 
+    compiled_pats = [_compile_pat(rx) for rx in patterns]
     for page_no, text in pages:
-        norm_lines = [_normalize_spaced_cjk_line(l) for l in text.splitlines()]
-        norm_text = "\n".join(norm_lines)
+        norm_lines, norm_text = _get_page_norm_lines(page_no, text, _norm_cache)
         for line in norm_lines:
             if field_key in ("PayIntv", "Years", "PayYears") and _is_product_guide_option_list(
                 line
             ):
                 continue
-            for rx in patterns:
-                match = re.search(rx, line)
+            for pat in compiled_pats:
+                match = pat.search(line)
                 if match and match.group(1):
                     val = re.sub(r"[。，、；.,;]+$", "", match.group(1).strip())
                     if val and not re.fullmatch(
                         r"[(（]?空白[)）]?|以下空白|本栏以下空白|无|[-—/]+", _norm(val)
                     ):
                         return val, page_no
-        for rx in patterns:
-            for match in re.finditer(rx, norm_text):
+        for pat in compiled_pats:
+            for match in pat.finditer(norm_text):
                 if not match.group(1):
                     continue
                 line_start = norm_text.rfind("\n", 0, match.start()) + 1
@@ -1298,10 +1334,14 @@ def _join_wrapped_risk_lines(rows: list[str]) -> list[str]:
     return merged
 
 
-def _extract_risk_name_from_pages(pages: list[tuple[int, str]]) -> tuple[str, int] | None:
+def _extract_risk_name_from_pages(
+    pages: list[tuple[int, str]],
+    *,
+    _norm_cache: dict[int, tuple[list[str], str]] | None = None,
+) -> tuple[str, int] | None:
     # Pass 1: Cover-page / two-column stacked or inline 投保险种 / 主险产品 / 投保产品
     for page_no, text in pages:
-        lines = [_normalize_spaced_cjk_line(l) for l in text.splitlines()]
+        lines, _ = _get_page_norm_lines(page_no, text, _norm_cache)
         for i, line in enumerate(lines):
             if not re.search(
                 r"(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(?:[：:\s]|$|[\u4e00-\u9fa5])",
@@ -1380,7 +1420,7 @@ def _extract_risk_name_from_pages(pages: list[tuple[int, str]]) -> tuple[str, in
 
     # Pass 2: Schedule table (险种名称 header -> data row below)
     for page_no, text in pages:
-        lines = [_normalize_spaced_cjk_line(l) for l in text.splitlines()]
+        lines, _ = _get_page_norm_lines(page_no, text, _norm_cache)
         for i, line in enumerate(lines):
             if "险种名称" in line:
                 for j in range(i + 1, min(i + 6, len(lines))):
@@ -1416,9 +1456,13 @@ def _clean_bank_account_token(raw: str) -> str | None:
     return cleaned
 
 
-def _extract_bank_account_from_pages(pages: list[tuple[int, str]]) -> tuple[str, int] | None:
+def _extract_bank_account_from_pages(
+    pages: list[tuple[int, str]],
+    *,
+    _norm_cache: dict[int, tuple[list[str], str]] | None = None,
+) -> tuple[str, int] | None:
     for page_no, text in pages:
-        lines = [_normalize_spaced_cjk_line(l) for l in text.splitlines()]
+        lines, _ = _get_page_norm_lines(page_no, text, _norm_cache)
         for i, line in enumerate(lines):
             if not _BANK_ACC_LABEL_RE.search(line):
                 continue
@@ -1459,10 +1503,16 @@ def extract_policy_core_checks(
     product_name = ""
     applicant_name = ""
     prt_no = ""
+    old_norm_cache: dict[int, tuple[list[str], str]] = {}
+    new_norm_cache: dict[int, tuple[list[str], str]] = {}
 
     for field_key, field_label, patterns in POLICY_CONTRACT_PATTERNS:
-        old_val, old_page = extract_policy_field_from_pages(old_pages, patterns, field_key)
-        new_val, new_page = extract_policy_field_from_pages(new_pages, patterns, field_key)
+        old_val, old_page = extract_policy_field_from_pages(
+            old_pages, patterns, field_key, _norm_cache=old_norm_cache
+        )
+        new_val, new_page = extract_policy_field_from_pages(
+            new_pages, patterns, field_key, _norm_cache=new_norm_cache
+        )
 
         if field_key == "ContNo":
             if policy_no:

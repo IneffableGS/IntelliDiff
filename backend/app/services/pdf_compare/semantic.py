@@ -83,11 +83,11 @@ def apply_calibrated_confidence(
             sc = float(raw_score)
         elif rel == "one_to_one" and conf:
             sc = 0.92
-        elif rel in {"split_candidate", "merge_candidate"}:
+        elif rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
             sc = 0.55
         else:
             sc = 0.30
-        if rel in {"split_candidate", "merge_candidate"}:
+        if rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
             sc = min(sc, 0.55)
         elif rel in {"uncertain", "unreadable"} or (rel == "one_to_one" and not conf):
             sc = min(sc, 0.45)
@@ -221,8 +221,19 @@ def build_summary_reliability_scores(
     pairs: list[dict[str, Any]],
     coverage: dict[str, Any],
     uninspected_regions: list[dict[str, Any]] | None = None,
+    *,
+    inspection_ledger: Any | None = None,
+    pass_eligible: bool | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """产出文档级相互独立的 Detection Confidence、Alignment Confidence 与 Coverage Completeness。"""
+    from app.services.pdf_compare.coverage_contract import (
+        ChannelReceipt,
+        InspectionLedger,
+        TEN_CHANNELS,
+        deduplicate_uninspected_regions,
+    )
+    from app.services.pdf_compare.verdict_contract import is_coverage_complete_for_pass
+
     det_scores = [
         float((d.get("detectionConfidence") or {}).get("score") or d.get("confidence") or 0.0)
         for d in diffs
@@ -258,7 +269,7 @@ def build_summary_reliability_scores(
                 confident_old_pages.add(int(p["oldPage"]))
             if p.get("newPage") is not None:
                 confident_new_pages.add(int(p["newPage"]))
-        elif rel in {"split_candidate", "merge_candidate"}:
+        elif rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
             eff_sc = min(raw_sc, 0.55)
         elif rel in {"uncertain", "unreadable"} or rel == "one_to_one":
             eff_sc = min(raw_sc, 0.30)
@@ -287,43 +298,46 @@ def build_summary_reliability_scores(
         "scoreBasis": "page_span_weighted_relation_capped",
     }
 
-    module_keys = ("text", "tables", "vectors", "images", "visual", "ocr", "qr", "objects", "integrity")
-    weights = {
-        "verified": 1.0,
-        "not_needed": 1.0,
-        "not_present": 1.0,
-        "partial_gm": 0.85,
-        "partially_verified": 0.5,
-        "partial": 0.5,
-        "skipped_by_mode": 0.35,
-        "degraded": 0.25,
-        "failed": 0.0,
-        "not_run": 0.0,
-        "not_implemented": 0.0,
-    }
-    by_module = {k: str(coverage.get(k) or "not_run") for k in module_keys}
-    active_modules = [v for v in by_module.values() if v not in {"not_present", "not_needed"}]
-    if active_modules:
-        mod_ratio = sum(weights.get(v, 0.5) for v in active_modules) / float(len(active_modules))
-    else:
-        mod_ratio = 1.0
-
-    all_pages = list(old_pages) + list(new_pages)
-    uninspected = list(uninspected_regions or [])
-    blocking_uninspected = sum(1 for r in uninspected if r.get("blocking"))
-    substantive_uninspected = sum(
-        1
-        for r in uninspected
-        if isinstance(r, dict) and r.get("reason") != "small_uncovered_image_no_ocr"
+    deduped_uninsp = deduplicate_uninspected_regions(list(uninspected_regions or []))
+    eff_pass_eligible = (
+        bool(pass_eligible)
+        if pass_eligible is not None
+        else is_coverage_complete_for_pass(coverage, deduped_uninsp)
     )
-    page_penalty = min(0.5, 0.08 * blocking_uninspected + 0.03 * max(0, substantive_uninspected - blocking_uninspected)) if all_pages else 0.0
-    coverage_summary = {
-        "overallRatio": round(max(0.0, mod_ratio - page_penalty), 4),
-        "byModule": by_module,
-        "uninspectedRegions": uninspected[:200],
-        "uninspectedTotalCount": len(uninspected),
-        "blockingUninspectedCount": blocking_uninspected,
-    }
+    if inspection_ledger is not None:
+        coverage_summary = inspection_ledger.build_contract_report(
+            uninspected_regions=deduped_uninsp,
+            pass_eligible=eff_pass_eligible,
+        )
+    else:
+        fallback_ledger = InspectionLedger()
+        for ch in TEN_CHANNELS:
+            st = str(coverage.get(ch) or ("not_present" if ch == "stamps" else "not_run"))
+            ch_uninsp = [r for r in deduped_uninsp if str(r.get("module") or "") == ch and r.get("reason") != "small_uncovered_image_no_ocr"]
+            rec = ChannelReceipt(channel=ch, legacy_hint=st)
+            if st in {"not_present", "not_needed"}:
+                rec.not_applicable_confirmed = True
+            elif st == "verified" and not ch_uninsp:
+                rec.total_units = 1
+                rec.verified_consistent_units = 1
+            elif st == "partial_gm":
+                rec.total_units = 1
+                rec.partial_units = 1
+            elif st in {"partially_verified", "partial", "degraded"} or (st == "verified" and ch_uninsp):
+                rec.total_units = max(2, len(ch_uninsp) + 1)
+                rec.partial_units = 1
+                rec.not_executed_units = max(1, len(ch_uninsp))
+            elif st == "skipped_by_mode":
+                rec.total_units = max(1, len(ch_uninsp))
+                rec.not_executed_units = rec.total_units
+            elif st in {"failed", "not_run", "not_implemented"}:
+                rec.total_units = max(1, len(ch_uninsp))
+                rec.failed_units = rec.total_units
+            fallback_ledger.set_receipt(rec)
+        coverage_summary = fallback_ledger.build_contract_report(
+            uninspected_regions=deduped_uninsp,
+            pass_eligible=eff_pass_eligible,
+        )
     return detection_summary, alignment_summary, coverage_summary
 
 

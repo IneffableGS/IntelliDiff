@@ -62,8 +62,30 @@ _PUA_EXTRA_SYMBOL_MAP: dict[str, str] = {
     "\uf0b3": "≥",
 }
 _PUA_SYMBOL_MAP: dict[str, str] = {**_PUA_BULLET_MAP, **_PUA_EXTRA_SYMBOL_MAP}
+_PUA_RANGE_RE = re.compile(r"[\uE000-\uF8FF]")
+_WS_RE = re.compile(r"\s+")
+_OUTER_RATIO_RE = re.compile(r"\d{1,2}\s*/\s*\d{1,2}")
+_PURE_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+_SIMPLE_RATIO_RE = re.compile(r"\d+\s*/\s*\d+")
+_VALIDITY_PREFIX_RE = re.compile(r"证件有效期限?:至(\d{4}-\d{2}-\d{2})")
+_CURRENCY_CANON_RE = re.compile(
+    r"(?:RMB|CNY|¥)\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)元?",
+    re.IGNORECASE,
+)
+_CANON_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?:\.\d+)?(?!\d))")
+_FONT_CLEAN_RE = re.compile(r"[\s\-]")
 _SYMBOL_FONT_RE = re.compile(r"wingding|webding|symbol|dingbat|mt-?extra|marlett", re.IGNORECASE)
 _READABLE_CORE_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+_SEMANTIC_EQUIV_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"一次交清", "趸交", "趸缴", "一次缴清", "一次性交清", "一次性缴清", "一次性交纳", "一次交纳"}),
+    frozenset({"年交", "年缴", "按年交", "按年交纳", "按年缴纳", "每年交"}),
+    frozenset({"半年交", "半年缴", "按半年交", "按半年交纳"}),
+    frozenset({"季交", "季缴", "按季交", "按季交纳"}),
+    frozenset({"月交", "月缴", "按月交", "按月交纳"}),
+    frozenset({"终身", "终生", "保至终身", "至终身", "被保险人终身", "至被保险人终身"}),
+    frozenset({"法定", "法定受益人", "法定继承人", "按法定", "按法定顺序"}),
+    frozenset({"长期", "长期有效", "永久", "永久有效"}),
+)
 
 # Wingdings2 checked box glyph 'R' before known Chinese insurance form options
 _WINGDINGS_CHECK_BEFORE_OPTION_RE = re.compile(
@@ -91,7 +113,10 @@ SUBSTANTIVE_TERM_RE = re.compile(
     r"(?:保单|合同|险种|保费|保险费|保额|受益人|被保险人|投保人|条款|产品说明书|责任|免除|除外|等待期|犹豫期|理赔|赔付|免赔|给付|身故|全残|现金价值|到达年龄|基本保险金额|交费|退还|扣除|工本费|费率|比例|限额|每年|按年|按月|每月|免息|利息|生效|终止|解除|约定|未满|已满|不含|之前|之后|以上|以下|以内|以外|较大者|较小者|不得|应当|必须|不能|无需|无效|有效|红利|分红|执业证|签发地|waiting|coverage|beneficiary|insured|policyholder|exclusion|premium|deductible|termination|effective|claim|liability|rate|monthly|annual|interest)",
     re.IGNORECASE,
 )
-NEGATION_TOKEN_RE = re.compile(r"(?:不|非|无|免|否|除)")
+NEGATION_TOKEN_RE = re.compile(
+    r"(?:不|非|无|免|否|除|未)|(?<![a-z])(?:not|no|never|without|unless|except|excluding|excluded|cannot|neither|nor|none)(?![a-z])",
+    re.IGNORECASE,
+)
 PAGE_FOOTER_RE = re.compile(
     r"^(?:第\s*\d+\s*页(?:\s*(?:[,，/／]\s*)?共\s*\d+\s*页)?|共\s*\d+\s*页|page\s*\d+(?:\s*(?:of|/)\s*\d+)?|[-—–]\s*\d+\s*[-—–]|\d+\s*/\s*\d+)$",
     re.IGNORECASE,
@@ -205,13 +230,13 @@ def is_outer_margin_ribbon(
     pw, ph = float(page_size[0]), float(page_size[1])
     in_outer_edge = (x1 / pw) <= 0.085 or (x0 / pw) >= 0.915
     narrow_vertical = ((x1 - x0) / pw) <= 0.065 and ((y1 - y0) / ph) >= 0.10
-    if in_outer_edge and narrow_vertical and bool(re.search(r"\d{1,2}\s*/\s*\d{1,2}", value or "")):
+    if in_outer_edge and narrow_vertical and bool(_OUTER_RATIO_RE.search(value or "")):
         return True
     # Single or stacked narrow characters inside the extreme outer 6% vertical margin ribbon
     # (e.g., duplex-mirrored vertical tab labels '电/子/投/保/单', '福/临/门/./0/版').
     in_extreme_edge = (x1 / pw) <= 0.06 or (x0 / pw) >= 0.94
     very_narrow = ((x1 - x0) / pw) <= 0.045
-    if in_extreme_edge and very_narrow and len(norm) <= 4 and not re.fullmatch(r"\d+(?:\.\d+)?", norm):
+    if in_extreme_edge and very_narrow and len(norm) <= 4 and not _PURE_NUM_RE.fullmatch(norm):
         return True
     return False
 
@@ -229,26 +254,61 @@ def is_page_footer(
             bbox is not None
             and page_size is not None
             and not is_marginal_chrome_box(bbox, page_size)
-            and re.fullmatch(r"\d+\s*/\s*\d+", norm)
+            and _SIMPLE_RATIO_RE.fullmatch(norm)
         ):
             return False
         return True
     return bool(is_margin_sidebar_text(value, bbox=bbox, page_size=page_size))
 
 
+_STANDARD_BODY_FONT_RE = re.compile(
+    r"simsun|simhei|nsimsun|fangsong|kaiti|stsong|stheiti|stkaiti|stfangsong|songti|heiti|kaiti|"
+    r"microsoft\s*yahei|msyh|dengxian|pingfang|noto|source\s*han|arial|helvetica|times|calibri|cambria|"
+    r"courier|tahoma|verdana|georgia|trebuchet|segoe|garamond|palatino|fzxbsjw|fzssjw|fzktjw|fzhtjw",
+    re.IGNORECASE,
+)
+
+
 def normalize_pua_text(
     value: str,
     fonts: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Deterministically normalize known Wingdings/Symbol PUA bullets & symbols while guarding against CMap corruption."""
+    """Deterministically normalize known Wingdings/Symbol PUA bullets & symbols while guarding against CMap
+    corruption and custom-embedded-font business glyphs (AUD-P1-07).
+    """
     text = strip_invisible_nonchars(value or "")
-    if not text or not any(0xE000 <= ord(ch) <= 0xF8FF for ch in text):
+    if not text or not _PUA_RANGE_RE.search(text):
         return text, []
 
-    matched_symbol_fonts = [str(f) for f in (fonts or []) if _SYMBOL_FONT_RE.search(str(f))]
+    clean_fonts = [str(f).strip() for f in (fonts or []) if str(f).strip()]
+    has_explicit_fonts = bool(clean_fonts)
+    matched_symbol_fonts = [f for f in clean_fonts if _SYMBOL_FONT_RE.search(f)]
+    custom_non_standard_fonts = [
+        f
+        for f in clean_fonts
+        if not _SYMBOL_FONT_RE.search(f) and not _STANDARD_BODY_FONT_RE.search(f)
+    ]
+
     non_ws = [ch for ch in text if not ch.isspace()]
     pua_chars = [ch for ch in non_ws if 0xE000 <= ord(ch) <= 0xF8FF]
     non_symbol_pua = [ch for ch in pua_chars if ch not in _PUA_SYMBOL_MAP]
+
+    # AUD-P1-07: If the caller supplied explicit font metadata and NO symbol font is present,
+    # NEVER silently rewrite PUA codepoints belonging to an unknown/custom embedded font.
+    if has_explicit_fonts and not matched_symbol_fonts and custom_non_standard_fonts:
+        warnings = [
+            {
+                "raw": ch,
+                "codepoint": f"U+{ord(ch):04X}",
+                "mapped": ch,
+                "mappedCodepoint": f"U+{ord(ch):04X}",
+                "font": custom_non_standard_fonts[0],
+                "category": "pua_custom_font_preserved",
+                "status": "unmapped_custom_font",
+            }
+            for ch in dict.fromkeys(pua_chars)
+        ]
+        return text, warnings
 
     # Guard against ToUnicode / CMap corruption (e.g. ADV-VAL-002):
     # never normalize arbitrary PUA streams that carry damaged body text.
@@ -283,9 +343,14 @@ def normalize_pua_text(
             if not (len(non_symbol_pua) >= 2 and not has_readable_body):
                 allow = True
         elif ch in _PUA_BULLET_MAP:
-            # Without font metadata (e.g. standalone string normalization), allow ONLY a leading line/string bullet
-            # followed by readable body text.
-            at_line_start = idx == 0 or text[idx - 1] == "\n" or all(c in " \t" for c in text[text.rfind("\n", 0, idx) + 1 : idx])
+            # Without font metadata (or when all declared fonts are standard CJK/Latin body fonts
+            # where Word leaked a Wingdings bullet), allow a leading line/string bullet provided
+            # readable body text follows (already strictly guarded against CMap & custom fonts above).
+            at_line_start = (
+                idx == 0
+                or text[idx - 1] in "\n。；;：:，, \t"
+                or all(c in " \t" for c in text[text.rfind("\n", 0, idx) + 1 : idx])
+            )
             tail = text[idx + 1 :] if idx + 1 < n else ""
             if at_line_start and _READABLE_CORE_RE.search(tail):
                 allow = True
@@ -301,8 +366,9 @@ def normalize_pua_text(
                 "codepoint": f"U+{code:04X}",
                 "mapped": mapped,
                 "mappedCodepoint": f"U+{ord(mapped):04X}",
-                "font": matched_symbol_fonts[0] if matched_symbol_fonts else "",
+                "font": matched_symbol_fonts[0] if matched_symbol_fonts else (clean_fonts[0] if clean_fonts else ""),
                 "category": "pua_bullet" if ch in _PUA_BULLET_MAP else "pua_symbol",
+                "status": "mapped_symbol_font" if matched_symbol_fonts else "mapped_fallback_bullet",
             }
         )
 
@@ -310,24 +376,26 @@ def normalize_pua_text(
 
 
 def normalize_text(value: str) -> str:
-    pua_fixed, _ = normalize_pua_text(value or "")
+    if not value:
+        return ""
+    pua_fixed, _ = normalize_pua_text(value)
     text = unicodedata.normalize("NFKC", pua_fixed)
     text = text.translate(_PUNCT)
     text = text.replace("\u00a0", " ").replace("\u200b", "")
-    text = re.sub(r"\s+", "", text)
-    return text.strip()
+    return _WS_RE.sub("", text)
 
 
 def normalize_text_with_pua(
     value: str,
     fonts: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    pua_fixed, mappings = normalize_pua_text(value or "", fonts=fonts)
+    if not value:
+        return "", []
+    pua_fixed, mappings = normalize_pua_text(value, fonts=fonts)
     text = unicodedata.normalize("NFKC", pua_fixed)
     text = text.translate(_PUNCT)
     text = text.replace("\u00a0", " ").replace("\u200b", "")
-    text = re.sub(r"\s+", "", text)
-    return text.strip(), mappings
+    return _WS_RE.sub("", text), mappings
 
 
 def normalize_checkbox_semantics(
@@ -344,8 +412,7 @@ def normalize_checkbox_semantics(
     text = _CHECKED_BOX_RE.sub("✓", text)
     # Remove unchecked box symbols (old PDF prints '□', new PDF draws vector boxes with no char)
     text = _UNCHECKED_BOX_RE.sub("", text)
-    text = re.sub(r"\s+", "", text)
-    return text.strip()
+    return _WS_RE.sub("", text)
 
 
 def canonicalize_semantic_string(
@@ -362,16 +429,14 @@ def canonicalize_semantic_string(
         text,
     )
     # Canonicalize validity prefix "至2028-11-21" -> "2028-11-21"
-    text = re.sub(r"证件有效期限?:至(\d{4}-\d{2}-\d{2})", r"证件有效期限:\1", text)
+    text = _VALIDITY_PREFIX_RE.sub(r"证件有效期限:\1", text)
     # Canonicalize currency formatting: ¥10,000.00 / ￥10000.00元 / RMB10,000.00 -> ¥10000.00
-    text = re.sub(
-        r"(?:RMB|CNY|¥)\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)元?",
+    text = _CURRENCY_CANON_RE.sub(
         lambda m: f"¥{m.group(1).replace(',', '')}",
         text,
-        flags=re.IGNORECASE,
     )
     # Remove thousands commas inside pure numbers
-    text = re.sub(r"(?<=\d),(?=\d{3}(?:\.\d+)?(?!\d))", "", text)
+    text = _CANON_THOUSANDS_RE.sub("", text)
     # Strip trailing period/colon punctuation differences
     text = text.rstrip(".,;:。")
     return text
@@ -407,17 +472,7 @@ def are_semantically_equivalent_text(
         return True, "semantic_format_or_checkbox_equivalent"
 
     # Equivalent Chinese insurance shorthand pairs (single-value fields only)
-    _EQUIV_GROUPS = (
-        {"一次交清", "趸交", "趸缴", "一次缴清", "一次性交清", "一次性缴清", "一次性交纳", "一次交纳"},
-        {"年交", "年缴", "按年交", "按年交纳", "按年缴纳", "每年交"},
-        {"半年交", "半年缴", "按半年交", "按半年交纳"},
-        {"季交", "季缴", "按季交", "按季交纳"},
-        {"月交", "月缴", "按月交", "按月交纳"},
-        {"终身", "终生", "保至终身", "至终身", "被保险人终身", "至被保险人终身"},
-        {"法定", "法定受益人", "法定继承人", "按法定", "按法定顺序"},
-        {"长期", "长期有效", "永久", "永久有效"},
-    )
-    for grp in _EQUIV_GROUPS:
+    for grp in _SEMANTIC_EQUIV_GROUPS:
         if o_sem in grp and n_sem in grp:
             return True, "insurance_term_synonym"
 
@@ -487,7 +542,7 @@ def extract_changed_spans(
 
 def font_key(name: str) -> str:
     base = (name or "").split("+")[-1]
-    return re.sub(r"[\s\-]", "", base).lower()
+    return _FONT_CLEAN_RE.sub("", base).lower()
 
 
 def _canonical_amount(tok: str) -> str:

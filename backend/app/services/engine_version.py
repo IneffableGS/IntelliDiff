@@ -18,7 +18,7 @@ from typing import Any
 
 COVERAGE_CONTRACT_VERSION = "coverage-contract-v3.1"
 IR_SCHEMA_VERSION = "diff-event-ir-v1.0"
-DEFAULT_ENGINE_BASELINE = "engine-v3.1-accuracy-rc1"
+DEFAULT_ENGINE_BASELINE = "engine-v3.1-recovery-rc1"
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 

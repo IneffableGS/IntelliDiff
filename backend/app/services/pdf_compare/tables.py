@@ -8,10 +8,12 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from app.services.pdf_compare.feature_flags import resolve_feature_flags
+from app.services.pdf_compare.formula_ir import _norm_formula_piece, parse_cell_formula_ir
 from app.services.pdf_compare.normalize import normalize_text
 from app.services.pdf_compare.session import norm_iou, transform_bbox
 from app.services.pdf_compare.text_diff import _make
 from app.services.pdf_compare.vector_table import (
+    _extract_borderless_aligned_tables,
     extract_page_segments_and_bands,
     extract_vector_topology_tables,
     has_line_table_candidates,
@@ -174,21 +176,29 @@ def _trim_table_bottom_and_footnotes(
     return rows_out, boxes_out, out_bbox, boundary_uncertain
 
 
-def _compact_sparse_columns(
+def _compact_sparse_columns_with_meta(
     header: list[str],
     body: list[list[str]],
     body_boxes: list[list[list[float] | None]],
-) -> tuple[list[str], list[list[str]], list[list[list[float] | None]]]:
+    body_formulas: list[list[dict[str, Any] | None]] | None = None,
+    body_spans_meta: list[list[dict[str, int]]] | None = None,
+) -> tuple[
+    list[str],
+    list[list[str]],
+    list[list[list[float] | None]],
+    list[list[dict[str, Any] | None]] | None,
+    list[list[dict[str, int]]] | None,
+]:
     """Collapse PyMuPDF merged-header ghost spacer columns that carry zero body cells."""
     if not body:
-        return header, body, body_boxes
+        return header, body, body_boxes, body_formulas, body_spans_meta
     width = max(len(row) for row in body)
     if width <= 2:
-        return header, body, body_boxes
+        return header, body, body_boxes, body_formulas, body_spans_meta
 
     body_active = [c for c in range(width) if any(normalize_text(row[c]) for row in body if c < len(row))]
     if len(body_active) < 2 or len(body_active) >= width:
-        return header, body, body_boxes
+        return header, body, body_boxes, body_formulas, body_spans_meta
 
     active_norm_headers = [normalize_text(header[c]) for c in body_active if c < len(header) and normalize_text(header[c])]
 
@@ -207,7 +217,7 @@ def _compact_sparse_columns(
             keep_cols.append(c)
 
     if len(keep_cols) >= width or len(keep_cols) < 2:
-        return header, body, body_boxes
+        return header, body, body_boxes, body_formulas, body_spans_meta
 
     new_header = [header[c] if c < len(header) else "" for c in keep_cols]
     new_body = [[row[c] if c < len(row) else "" for c in keep_cols] for row in body]
@@ -220,13 +230,43 @@ def _compact_sparse_columns(
         else:
             rlen = len(rbox)
             new_boxes.append([rbox[min(rlen - 1, int(c * rlen / width))] for c in keep_cols])
-    return new_header, new_body, new_boxes
+    new_formulas = (
+        [[row[c] if c < len(row) else None for c in keep_cols] for row in body_formulas]
+        if body_formulas is not None
+        else None
+    )
+    new_spans_meta = (
+        [[row[c] if c < len(row) else {"rowspan": 1, "colspan": 1} for c in keep_cols] for row in body_spans_meta]
+        if body_spans_meta is not None
+        else None
+    )
+    return new_header, new_body, new_boxes, new_formulas, new_spans_meta
 
 
-def _as_table(rows: list[list[Any]], bbox: list[float], cell_boxes: list[list[list[float] | None]], source: str) -> dict[str, Any] | None:
+def _compact_sparse_columns(
+    header: list[str],
+    body: list[list[str]],
+    body_boxes: list[list[list[float] | None]],
+) -> tuple[list[str], list[list[str]], list[list[list[float] | None]]]:
+    """Backward-compatible 3-tuple sparse column compactor."""
+    nh, nb, nbx, _, _ = _compact_sparse_columns_with_meta(header, body, body_boxes)
+    return nh, nb, nbx
+
+
+def _as_table(
+    rows: list[list[Any]],
+    bbox: list[float],
+    cell_boxes: list[list[list[float] | None]],
+    source: str,
+    *,
+    cell_formulas: list[list[dict[str, Any] | None]] | None = None,
+    cell_spans_meta: list[list[dict[str, int]]] | None = None,
+) -> dict[str, Any] | None:
     raw_rows = [list(r) for r in rows]
     merged_cells = False
     work_boxes = list(cell_boxes)
+    work_formulas = [list(r) for r in cell_formulas] if cell_formulas is not None else None
+    work_spans_meta = [list(r) for r in cell_spans_meta] if cell_spans_meta is not None else None
 
     # Multi-row composite headers (e.g. merged category header over sub-headers)
     if len(raw_rows) >= 3:
@@ -255,6 +295,10 @@ def _as_table(rows: list[list[Any]], bbox: list[float], cell_boxes: list[list[li
             raw_rows = [combined] + raw_rows[2:]
             if len(work_boxes) >= 2:
                 work_boxes = [work_boxes[1]] + work_boxes[2:]
+            if work_formulas is not None and len(work_formulas) >= 2:
+                work_formulas = [work_formulas[1]] + work_formulas[2:]
+            if work_spans_meta is not None and len(work_spans_meta) >= 2:
+                work_spans_meta = [work_spans_meta[1]] + work_spans_meta[2:]
             merged_cells = True
 
     # Vertical row-span forward-fill on column 0 when extractor emitted None inside grouped cells
@@ -280,6 +324,8 @@ def _as_table(rows: list[list[Any]], bbox: list[float], cell_boxes: list[list[li
 
     kept_rows: list[list[str]] = []
     kept_boxes: list[list[list[float] | None]] = []
+    kept_formulas: list[list[dict[str, Any] | None]] | None = [] if work_formulas is not None else None
+    kept_spans_meta: list[list[dict[str, int]]] | None = [] if work_spans_meta is not None else None
     for index, row in enumerate(raw_rows):
         cells = ["" if cell is None else str(cell).strip() for cell in row]
         if not any(normalize_text(cell) for cell in cells):
@@ -287,12 +333,22 @@ def _as_table(rows: list[list[Any]], bbox: list[float], cell_boxes: list[list[li
         kept_rows.append(cells)
         if index < len(work_boxes):
             kept_boxes.append(work_boxes[index])
+        if kept_formulas is not None and work_formulas is not None and index < len(work_formulas):
+            kept_formulas.append(work_formulas[index])
+        if kept_spans_meta is not None and work_spans_meta is not None and index < len(work_spans_meta):
+            kept_spans_meta.append(work_spans_meta[index])
+    pre_trim_len = len(kept_rows)
     kept_rows, kept_boxes, trimmed_bbox, boundary_uncertain = _trim_table_bottom_and_footnotes(
         kept_rows,
         kept_boxes,
         bbox,
         source,
     )
+    if len(kept_rows) < pre_trim_len:
+        if kept_formulas is not None:
+            kept_formulas = kept_formulas[: len(kept_rows)]
+        if kept_spans_meta is not None:
+            kept_spans_meta = kept_spans_meta[: len(kept_rows)]
     if len(kept_rows) < 2:
         return None
     width = max(len(row) for row in kept_rows)
@@ -302,11 +358,20 @@ def _as_table(rows: list[list[Any]], bbox: list[float], cell_boxes: list[list[li
     header, body = _split_header(kept_rows)
     if not body:
         return None
-    body_boxes = kept_boxes[1:] if header and any(normalize_text(cell) for cell in header) else kept_boxes
-    header, body, body_boxes = _compact_sparse_columns(header, body, body_boxes)
+    has_header = bool(header and any(normalize_text(cell) for cell in header))
+    body_boxes = kept_boxes[1:] if has_header else kept_boxes
+    body_formulas = (kept_formulas[1:] if has_header else kept_formulas) if kept_formulas is not None else None
+    body_spans_meta = (kept_spans_meta[1:] if has_header else kept_spans_meta) if kept_spans_meta is not None else None
+    header, body, body_boxes, body_formulas, body_spans_meta = _compact_sparse_columns_with_meta(
+        header,
+        body,
+        body_boxes,
+        body_formulas,
+        body_spans_meta,
+    )
     if len(header) < width:
         merged_cells = True
-    return {
+    out_tbl: dict[str, Any] = {
         "bbox": trimmed_bbox,
         "header": header,
         "rows": body,
@@ -316,6 +381,11 @@ def _as_table(rows: list[list[Any]], bbox: list[float], cell_boxes: list[list[li
         "hasMergedCells": merged_cells,
         "boundaryUncertain": boundary_uncertain,
     }
+    if body_formulas is not None:
+        out_tbl["cellFormulas"] = body_formulas
+    if body_spans_meta is not None:
+        out_tbl["cellSpansMeta"] = body_spans_meta
+    return out_tbl
 
 
 def _split_header(rows: list[list[str]]) -> tuple[list[str], list[list[str]]]:
@@ -518,9 +588,13 @@ def _spans(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return spans
 
 
-def _from_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _from_blocks(
+    blocks: list[dict[str, Any]],
+    *,
+    precomputed_spans: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """没有表格线时，用同一行上的文字坐标把年度和金额还原成表。"""
-    spans = _spans(blocks)
+    spans = precomputed_spans if precomputed_spans is not None else _spans(blocks)
     if len(spans) < 4:
         return []
     rows: list[list[dict[str, Any]]] = []
@@ -644,13 +718,17 @@ def _filled_rows(table: dict[str, Any]) -> int:
     return _filled([table.get("header") or []] + list(table.get("rows") or []))
 
 
-def _multicolumn_text_clip_rect(blocks: list[dict[str, Any]]) -> list[float] | None:
+def _multicolumn_text_clip_rect(
+    blocks: list[dict[str, Any]],
+    *,
+    precomputed_spans: list[dict[str, Any]] | None = None,
+) -> list[float] | None:
     """Fast O(S) pre-filter returning the tight bounding box of multi-column candidate rows, or None."""
-    spans = _spans(blocks)
+    spans = precomputed_spans if precomputed_spans is not None else _spans(blocks)
     if len(spans) < 6:
         return None
     rows: list[list[dict[str, Any]]] = []
-    for sp in sorted(spans, key=lambda s: (float(s["bbox"][1]), float(s["bbox"][0]))):
+    for sp in spans:
         y = float(sp["bbox"][1])
         if rows and abs(float(rows[-1][0]["bbox"][1]) - y) <= 4.5:
             rows[-1].append(sp)
@@ -827,15 +905,24 @@ def collect_page_tables_with_continuations(
                                 for item in found
                             ]
 
-        for grid in _from_blocks(blocks):
+        page_spans = _spans(blocks)
+        for grid in _from_blocks(blocks, precomputed_spans=page_spans):
             if not any(_same_table_region(grid["bbox"], item["bbox"]) for item in found + single_row_regions):
                 found.append(grid)
+        if flags.vector_tsr and page_spans:
+            for bt in _extract_borderless_aligned_tables(page_spans, found + single_row_regions):
+                if not any(_same_table_region(bt["bbox"], item["bbox"]) for item in found + single_row_regions):
+                    found.append(bt)
         text_blocks = [block for block in blocks if block.get("norm")]
         if not found and len(text_blocks) >= 4:
-            clip_rect = _multicolumn_text_clip_rect(blocks)
+            clip_rect = _multicolumn_text_clip_rect(blocks, precomputed_spans=page_spans)
             if clip_rect is not None:
                 found = _from_finder(page, "text", rot_mat=rot_mat, clip=clip_rect)
         merged = _merge(found)
+        if page_spans:
+            for tbl in merged:
+                if "cellFormulas" not in tbl:
+                    _attach_missing_cell_formulas(tbl, page_spans)
         dedup_single = [
             region
             for region in single_row_regions
@@ -844,6 +931,51 @@ def collect_page_tables_with_continuations(
         return merged, dedup_single, ""
     except Exception as exc:
         return [], [], type(exc).__name__
+
+
+def _attach_missing_cell_formulas(tbl: dict[str, Any], page_spans: list[dict[str, Any]]) -> None:
+    """Populate `cellFormulas` on non-vector-topology tables (e.g. pymupdf-lines) from cell-clipped spans."""
+    rows = tbl.get("rows") or []
+    cboxes = tbl.get("cellBoxes") or []
+    if not rows or not cboxes:
+        return
+    tbl_bb = tbl.get("bbox")
+    if not tbl_bb or len(tbl_bb) < 4:
+        return
+    local_spans = [
+        sp
+        for sp in page_spans
+        if sp.get("bbox")
+        and len(sp["bbox"]) >= 4
+        and tbl_bb[0] - 4.0 <= (float(sp["bbox"][0]) + float(sp["bbox"][2])) * 0.5 <= tbl_bb[2] + 4.0
+        and tbl_bb[1] - 4.0 <= (float(sp["bbox"][1]) + float(sp["bbox"][3])) * 0.5 <= tbl_bb[3] + 4.0
+    ]
+    if not local_spans:
+        return
+    formulas_grid: list[list[dict[str, Any] | None]] = []
+    any_formula = False
+    for r_idx, row in enumerate(rows):
+        row_boxes = cboxes[r_idx] if r_idx < len(cboxes) else []
+        row_fms: list[dict[str, Any] | None] = []
+        for c_idx in range(len(row)):
+            cb = row_boxes[c_idx] if c_idx < len(row_boxes) else None
+            if cb and len(cb) >= 4:
+                c_sps = [
+                    sp
+                    for sp in local_spans
+                    if float(cb[0]) - 2.0 <= (float(sp["bbox"][0]) + float(sp["bbox"][2])) * 0.5 <= float(cb[2]) + 2.0
+                    and float(cb[1]) - 2.0 <= (float(sp["bbox"][1]) + float(sp["bbox"][3])) * 0.5 <= float(cb[3]) + 2.0
+                ]
+                if len(c_sps) >= 2:
+                    f_ir = parse_cell_formula_ir(c_sps)
+                    if f_ir.get("hasFormula"):
+                        row_fms.append(f_ir)
+                        any_formula = True
+                        continue
+            row_fms.append(None)
+        formulas_grid.append(row_fms)
+    if any_formula:
+        tbl["cellFormulas"] = formulas_grid
 
 
 def collect_page_tables(page: Any, blocks: list[dict[str, Any]], rot_mat: Any = None) -> tuple[list[dict[str, Any]], str]:
@@ -940,9 +1072,11 @@ def _looks_tabular(page: dict[str, Any]) -> bool:
             amount_ys.add(y_bucket)
     if years >= 2 and amounts >= 2 and len(year_ys) >= 2 and len(amount_ys) >= 2:
         return True
-    if _from_blocks(blocks):
+    if _has_grid_drawings(page.get("drawings") or []):
         return True
-    return _has_grid_drawings(page.get("drawings") or [])
+    if _from_blocks(blocks, precomputed_spans=spans):
+        return True
+    return False
 
 
 def _column_name(table: dict[str, Any], index: int) -> str:
@@ -1074,10 +1208,37 @@ def _match_rows(left: dict[str, Any], right: dict[str, Any]) -> tuple[list[tuple
             import numpy as np
             from scipy.optimize import linear_sum_assignment
 
+            # Pre-normalize all remaining row cells once before the O(R_l * R_r) matrix loop
+            prep_l = [
+                [(normalize_text(c), amount_key(c)) for c in left_rows[li]]
+                for li in rem_l
+            ]
+            prep_r = [
+                [(normalize_text(c), amount_key(c)) for c in right_rows[rj]]
+                for rj in rem_r
+            ]
             sim_mat = np.zeros((len(rem_l), len(rem_r)), dtype=np.float64)
-            for ri, li in enumerate(rem_l):
-                for ci, rj in enumerate(rem_r):
-                    sim_mat[ri, ci] = _row_similarity(left_rows[li], right_rows[rj])
+            for ri, row_l in enumerate(prep_l):
+                len_l = len(row_l)
+                for ci, row_r in enumerate(prep_r):
+                    cols = len_l if len_l < len(row_r) else len(row_r)
+                    if cols <= 0:
+                        continue
+                    weighted = 0.0
+                    total_w = 0.0
+                    for c in range(cols):
+                        w = 1.5 if (c == 0 and cols >= 2) else 1.0
+                        na, ka = row_l[c]
+                        nb, kb = row_r[c]
+                        if na == nb or (ka is not None and kb is not None and ka == kb):
+                            sim = 1.0
+                        elif na or nb:
+                            sim = 0.65 * fuzz.ratio(na, nb) / 100.0
+                        else:
+                            sim = 0.0
+                        weighted += w * sim
+                        total_w += w
+                    sim_mat[ri, ci] = weighted / total_w if total_w > 0.0 else 0.0
             row_ind, col_ind = linear_sum_assignment(1.0 - sim_mat)
             for ri, ci in zip(row_ind.tolist(), col_ind.tolist()):
                 if sim_mat[ri, ci] >= 0.50:
@@ -1325,6 +1486,70 @@ def _can_stitch_fragment(
     return False
 
 
+_UNIT_IN_HEADER_RE = re.compile(r"(?:[（(]\s*(万元|亿元|元|%|周岁|年|日|天|次|份|USD|CNY|RMB)\s*[）)]|单位[：:]\s*(万元|亿元|元|%))")
+_PERCENT_CELL_RE = re.compile(r"^-?\d+(?:\.\d+)?%$")
+
+
+def _infer_logical_table_ir_meta(
+    header: list[str],
+    rows: list[list[str]],
+    cell_formulas: list[list[dict[str, Any] | None]],
+    source: str,
+    boundary_uncertain: bool,
+) -> dict[str, Any]:
+    """Enrich LogicalTable IR with hierarchical header paths, inferred column types/units, and confidence."""
+    width = max(len(header), max((len(r) for r in rows), default=0))
+    header_paths: list[list[str]] = []
+    col_types: list[str] = []
+    col_units: list[str] = []
+
+    for c in range(width):
+        h_raw = str(header[c]).strip() if c < len(header) else ""
+        parts = [p.strip() for p in h_raw.split("/") if p.strip()]
+        header_paths.append(parts if parts else ([h_raw] if h_raw else []))
+        u_match = _UNIT_IN_HEADER_RE.search(h_raw)
+        col_units.append(next((g for g in u_match.groups() if g), "") if u_match else "")
+
+        col_vals = [str(r[c] or "").strip() for r in rows if c < len(r) and normalize_text(str(r[c] or ""))]
+        col_fms = [
+            cell_formulas[r_i][c]
+            for r_i in range(len(cell_formulas))
+            if c < len(cell_formulas[r_i]) and cell_formulas[r_i][c] is not None
+        ]
+        if col_fms:
+            col_types.append("formula")
+        elif col_vals:
+            n_vals = len(col_vals)
+            pct_hits = sum(1 for v in col_vals if _PERCENT_CELL_RE.fullmatch(normalize_text(v)))
+            yr_hits = sum(1 for v in col_vals if year_key(v))
+            amt_hits = sum(1 for v in col_vals if amount_key(v))
+            if pct_hits >= max(1, int(0.5 * n_vals)):
+                col_types.append("percent")
+            elif ("年度" in h_raw or "year" in h_raw.lower()) and yr_hits >= max(1, int(0.5 * n_vals)):
+                col_types.append("year")
+            elif amt_hits >= max(1, int(0.5 * n_vals)):
+                col_types.append("amount")
+            else:
+                col_types.append("text")
+        else:
+            col_types.append("text")
+
+    base_conf = {
+        "vector-topology": 0.95,
+        "pymupdf-lines": 0.90,
+        "vector-zebra": 0.86,
+        "borderless-aligned": 0.85,
+    }.get(source, 0.82)
+    if boundary_uncertain:
+        base_conf = min(base_conf, 0.65)
+    return {
+        "headerPaths": header_paths,
+        "columnDataTypes": col_types,
+        "columnUnits": col_units,
+        "extractionConfidence": round(base_conf, 2),
+    }
+
+
 def build_logical_tables(
     pages: list[dict[str, Any]],
     *,
@@ -1350,19 +1575,26 @@ def build_logical_tables(
         for f_pos, (is_sr, tidx, frag) in enumerate(frags):
             rows = [list(r) for r in (frag.get("rows") or [])]
             boxes = list(frag.get("cellBoxes") or [])
+            frag_formulas = list(frag.get("cellFormulas") or [])
             width = max((len(r) for r in rows), default=0)
             stitched = False
             if f_pos == 0 and logical_tables:
                 prev_lt = logical_tables[-1]
                 prev_pg = pages_by_no.get(int(prev_lt["pages"][-1]))
                 if prev_pg is not None and _can_stitch_fragment(prev_pg, prev_lt, page, frag, is_single_row=is_sr):
+                    target_w = len(prev_lt["header"])
                     for r_idx, row in enumerate(rows):
-                        padded_row = row + [""] * (len(prev_lt["header"]) - len(row))
+                        padded_row = row + [""] * (target_w - len(row))
                         prev_lt["rows"].append(padded_row)
                         if r_idx < len(boxes) and boxes[r_idx]:
                             prev_lt["cellBoxes"].append(list(boxes[r_idx]))
                         else:
                             prev_lt["cellBoxes"].append([frag.get("bbox")] * len(padded_row))
+                        if r_idx < len(frag_formulas) and frag_formulas[r_idx]:
+                            f_row = list(frag_formulas[r_idx])
+                            prev_lt["cellFormulas"].append(f_row + [None] * max(0, target_w - len(f_row)))
+                        else:
+                            prev_lt["cellFormulas"].append([None] * len(padded_row))
                         prev_lt["rowPages"].append(pno)
                         prev_lt["rowPageSizes"].append(pg_size)
                     prev_lt["fragments"].append(
@@ -1380,6 +1612,15 @@ def build_logical_tables(
                     prev_lt["hasMergedCells"] = bool(prev_lt.get("hasMergedCells") or frag.get("hasMergedCells"))
                     prev_lt["boundaryUncertain"] = bool(prev_lt.get("boundaryUncertain") or frag.get("boundaryUncertain"))
                     prev_lt["keyColumn"] = _key_column(prev_lt["header"], prev_lt["rows"])
+                    prev_lt.update(
+                        _infer_logical_table_ir_meta(
+                            prev_lt["header"],
+                            prev_lt["rows"],
+                            prev_lt["cellFormulas"],
+                            str(prev_lt.get("source") or "pymupdf-lines"),
+                            bool(prev_lt.get("boundaryUncertain")),
+                        )
+                    )
                     stitched = True
 
             if stitched or is_sr:
@@ -1387,21 +1628,31 @@ def build_logical_tables(
 
             header = list(frag.get("header") or [""] * width)
             row_boxes: list[list[list[float] | None]] = []
+            row_formulas: list[list[dict[str, Any] | None]] = []
             for r_idx, row in enumerate(rows):
                 if r_idx < len(boxes) and boxes[r_idx]:
                     row_boxes.append(list(boxes[r_idx]))
                 else:
                     row_boxes.append([frag.get("bbox")] * len(row))
+                if r_idx < len(frag_formulas) and frag_formulas[r_idx]:
+                    f_row = list(frag_formulas[r_idx])
+                    row_formulas.append(f_row + [None] * max(0, len(row) - len(f_row)))
+                else:
+                    row_formulas.append([None] * len(row))
+            src = str(frag.get("source") or "pymupdf-lines")
+            b_unc = bool(frag.get("boundaryUncertain"))
+            ir_meta = _infer_logical_table_ir_meta(header, rows, row_formulas, src, b_unc)
             logical_tables.append(
                 {
                     "bbox": list(frag["bbox"]),
                     "header": header,
                     "rows": rows,
                     "cellBoxes": row_boxes,
-                    "source": str(frag.get("source") or "pymupdf-lines"),
+                    "cellFormulas": row_formulas,
+                    "source": src,
                     "keyColumn": _key_column(header, rows),
                     "hasMergedCells": bool(frag.get("hasMergedCells")),
-                    "boundaryUncertain": bool(frag.get("boundaryUncertain")),
+                    "boundaryUncertain": b_unc,
                     "rowPages": [pno] * len(rows),
                     "rowPageSizes": [pg_size] * len(rows),
                     "pages": [pno],
@@ -1412,9 +1663,10 @@ def build_logical_tables(
                             "isSingleRow": False,
                             "bbox": list(frag["bbox"]),
                             "rowCount": len(rows),
-                            "boundaryUncertain": bool(frag.get("boundaryUncertain")),
+                            "boundaryUncertain": b_unc,
                         }
                     ],
+                    **ir_meta,
                 }
             )
     return logical_tables
@@ -1436,7 +1688,7 @@ def diff_tables_with_audit(
     all_old_logical = build_logical_tables(old_pages)
     all_new_logical = build_logical_tables(new_pages)
     use_logical_mode = (
-        any(pair.get("relation") in {"split_candidate", "merge_candidate"} for pair in pairs)
+        any(pair.get("relation") in {"split_candidate", "merge_candidate", "nm_reflow_group"} for pair in pairs)
         or any(page.get("singleRowTableRegions") for page in list(old_pages) + list(new_pages))
         or any(len(lt.get("pages") or []) > 1 for lt in all_old_logical + all_new_logical)
     )
@@ -1446,7 +1698,7 @@ def diff_tables_with_audit(
         eligible_new: set[int] = set()
         for pair in pairs:
             rel = str(pair.get("relation") or "")
-            if (rel == "one_to_one" and pair.get("confident")) or rel in {"split_candidate", "merge_candidate"}:
+            if (rel == "one_to_one" and pair.get("confident")) or rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
                 for pno in pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []):
                     eligible_old.add(int(pno))
                 for pno in pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []):
@@ -2133,12 +2385,23 @@ def _diff_one_table(old_page, new_page, left: dict[str, Any], right: dict[str, A
                 )
             )
 
+    def _cell_formula(tbl: dict[str, Any], r_idx: int, c_idx: int) -> dict[str, Any] | None:
+        grid = tbl.get("cellFormulas")
+        if not grid or r_idx >= len(grid):
+            return None
+        row_f = grid[r_idx]
+        if not row_f or c_idx >= len(row_f):
+            return None
+        return row_f[c_idx]
+
     for left_index, right_index in rows:
         o_page, o_size = _row_ctx(left, left_index, old_page)
         n_page, n_size = _row_ctx(right, right_index, new_page)
         for left_col, right_col in columns:
             old_value = left["rows"][left_index][left_col]
             new_value = right["rows"][right_index][right_col]
+            old_formula = _cell_formula(left, left_index, left_col)
+            new_formula = _cell_formula(right, right_index, right_col)
             if left_col in key_columns and right_col in key_columns and left.get("keyColumn") == left_col:
                 # P0-2: Only skip key column when keys actually represent the same year/key;
                 # never suppress key-column edits when Hungarian fallback paired different keys.
@@ -2148,7 +2411,73 @@ def _diff_one_table(old_page, new_page, left: dict[str, Any], right: dict[str, A
                     continue
                 if _cells_equal(old_value, new_value):
                     continue
+
+            # Formula IR structural check (AUD-P1-05): catches superscript power -> inline baseline
+            # multiplication degradation, subscript shift, fraction change, or complex 2D math.
+            if (old_formula and old_formula.get("complexMath")) or (new_formula and new_formula.get("complexMath")):
+                label = _row_label(left, left["rows"][left_index], left_index)
+                column = _column_name(left, left_col)
+                diffs.append(
+                    _make(
+                        "undetermined",
+                        "high",
+                        0.6,
+                        True,
+                        o_page,
+                        n_page,
+                        f"{label} / {column}：{old_value}",
+                        f"{label} / {column}：{new_value}",
+                        _cell_box(left, left_index, left_col),
+                        _cell_box(right, right_index, right_col),
+                        o_size,
+                        n_size,
+                        method,
+                        {
+                            "kind": "complex_formula_needs_review",
+                            "row": label,
+                            "column": column,
+                            "oldFormula": old_formula,
+                            "newFormula": new_formula,
+                            "source": left["source"],
+                        },
+                    )
+                )
+                continue
+
             if _cells_equal(old_value, new_value):
+                if (old_formula and old_formula.get("hasFormula")) or (new_formula and new_formula.get("hasFormula")):
+                    old_canon = str((old_formula or {}).get("canonical") or _norm_formula_piece(old_value))
+                    new_canon = str((new_formula or {}).get("canonical") or _norm_formula_piece(new_value))
+                    if old_canon != new_canon:
+                        label = _row_label(left, left["rows"][left_index], left_index)
+                        column = _column_name(left, left_col)
+                        diffs.append(
+                            _make(
+                                "table_data",
+                                "high",
+                                0.95,
+                                True,
+                                o_page,
+                                n_page,
+                                f"{label} / {column}：{old_canon}",
+                                f"{label} / {column}：{new_canon}",
+                                _cell_box(left, left_index, left_col),
+                                _cell_box(right, right_index, right_col),
+                                o_size,
+                                n_size,
+                                method,
+                                {
+                                    "kind": "formula_structure_change",
+                                    "row": label,
+                                    "column": column,
+                                    "oldRaw": old_value,
+                                    "newRaw": new_value,
+                                    "oldFormulaCanonical": old_canon,
+                                    "newFormulaCanonical": new_canon,
+                                    "source": left["source"],
+                                },
+                            )
+                        )
                 continue
             label = _row_label(left, left["rows"][left_index], left_index)
             column = _column_name(left, left_col)
@@ -2156,10 +2485,23 @@ def _diff_one_table(old_page, new_page, left: dict[str, Any], right: dict[str, A
             if left.get("keyColumn") is not None:
                 year = year_key(left["rows"][left_index][left["keyColumn"]])
             numeric = amount_key(old_value) or amount_key(new_value)
+            ev_payload: dict[str, Any] = {
+                "kind": "cell",
+                "row": label,
+                "column": column,
+                "year": year,
+                "oldRaw": old_value,
+                "newRaw": new_value,
+                "source": left["source"],
+            }
+            if old_formula and old_formula.get("hasFormula"):
+                ev_payload["oldFormulaCanonical"] = old_formula.get("canonical")
+            if new_formula and new_formula.get("hasFormula"):
+                ev_payload["newFormulaCanonical"] = new_formula.get("canonical")
             diffs.append(
                 _make(
                     "table_data",
-                    "high" if numeric or year else "medium",
+                    "high" if numeric or year or old_formula or new_formula else "medium",
                     0.92,
                     True,
                     o_page,
@@ -2171,15 +2513,7 @@ def _diff_one_table(old_page, new_page, left: dict[str, Any], right: dict[str, A
                     o_size,
                     n_size,
                     method,
-                    {
-                        "kind": "cell",
-                        "row": label,
-                        "column": column,
-                        "year": year,
-                        "oldRaw": old_value,
-                        "newRaw": new_value,
-                        "source": left["source"],
-                    },
+                    ev_payload,
                 )
             )
     return diffs

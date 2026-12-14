@@ -29,11 +29,27 @@ _ZXING_FORMATS_INIT = False
 
 _OCR = None
 _OCR_ERROR = ""
+_OCR_FALLBACK_REASON = ""
 _OCR_LOCK = threading.Lock()
+_OCR_STATS_LOCK = threading.Lock()
+_OCR_CALL_COUNT = 0
+_OCR_CACHE_HITS = 0
+_OCR_HIGHRES_RETRIES = 0
 OCR_METHOD = "paddleocr"
 OCR_RENDER_DPI = 200
 QR_RENDER_DPI = 150
 _OCR_MAX_SIDE_PX = 2400
+_OCR_DEFAULT_DET_MAX_SIDE_LEN = 2000
+_OCR_FALLBACK_DET_MAX_SIDE_LEN = 2000
+_OCR_HIGHRES_RETRY_CONF = 0.86
+_OCR_HIGHRES_RETRY_P10_CONF = 0.78
+_OCR_HIGHRES_RETRY_NUMERIC_CONF = 0.90
+_OCR_HIGHRES_RETRY_LOW_RATIO = 0.12
+_OCR_HIGHRES_RETRY_MIN_BOX_H = 15.0
+_OCR_HIGHRES_RETRY_MED_BOX_H = 20.0
+_OCR_HIGHRES_RETRY_UNCOVERED_INK = 0.008
+_OCR_RETRY_REASONS: dict[str, int] = {}
+_OCR_NUMERIC_LINE_RE = re.compile(r"[0-9]")
 _OCR_REC_BATCH_NUM = 6
 _OCR_REC_BUCKETS = (8.0, 16.0, 24.0)
 _OCR_MAX_CROP_WH = 24.0
@@ -157,17 +173,195 @@ def _find_local_paddle_models() -> tuple[Path | None, Path | None, Path | None, 
     return None, None, None, None
 
 
-class _RapidOCRAdapter:
-    """Offline ONNX PP-OCR fallback adapter compatible with _ocr_image()."""
+def _resolve_ocr_det_max_side_len() -> int:
+    raw = os.environ.get("OCR_DET_MAX_SIDE_LEN", "").strip()
+    if raw.isdigit():
+        return max(960, min(2400, int(raw)))
+    try:
+        from app.core.config import Settings
 
-    def __init__(self, engine: Any) -> None:
-        self._engine = engine
+        val = int(getattr(Settings(), "ocr_det_max_side_len", _OCR_DEFAULT_DET_MAX_SIDE_LEN) or _OCR_DEFAULT_DET_MAX_SIDE_LEN)
+        return max(960, min(2400, val))
+    except Exception:
+        return _OCR_DEFAULT_DET_MAX_SIDE_LEN
 
-    def ocr(self, image: np.ndarray, cls: bool = False) -> list[Any]:
+
+def get_ocr_runtime_info() -> dict[str, Any]:
+    with _OCR_STATS_LOCK:
+        calls = _OCR_CALL_COUNT
+        hits = _OCR_CACHE_HITS
+        retries = _OCR_HIGHRES_RETRIES
+        retry_reasons = dict(_OCR_RETRY_REASONS)
+    return {
+        "preferredEngine": _resolve_ocr_engine_preference(),
+        "actualEngine": OCR_METHOD if _OCR is not None else ("unavailable" if _OCR_ERROR else "uninitialized"),
+        "fallbackReason": _OCR_FALLBACK_REASON,
+        "error": _OCR_ERROR,
+        "cpuThreads": _resolve_ocr_cpu_threads(),
+        "detMaxSideLen": _resolve_ocr_det_max_side_len(),
+        "callCount": calls,
+        "cacheHits": hits,
+        "highResRetries": retries,
+        "highResRetryReasons": retry_reasons,
+    }
+
+
+def _image_has_nonblank_ink(image: np.ndarray) -> bool:
+    """Fast subsampled check to avoid wasting a 2000px retry on genuinely blank pages."""
+    if image is None or image.size == 0:
+        return False
+    step_y = max(1, image.shape[0] // 64)
+    step_x = max(1, image.shape[1] // 64)
+    sample = image[::step_y, ::step_x]
+    if sample.ndim == 3:
+        dark = np.any(sample < 235, axis=2)
+    else:
+        dark = sample < 235
+    return float(np.mean(dark)) >= 0.002
+
+
+def _uncovered_dark_ink_ratio(image: np.ndarray, rows: list[Any]) -> float:
+    """Estimate ratio of dark-ink pixels outside detected OCR boxes on a fast downsampled grid."""
+    if image is None or image.ndim < 2 or image.size == 0:
+        return 0.0
+    h, w = int(image.shape[0]), int(image.shape[1])
+    if h < 16 or w < 16:
+        return 0.0
+    step_y = max(1, h // 128)
+    step_x = max(1, w // 128)
+    sample = image[::step_y, ::step_x]
+    if sample.ndim == 3:
+        dark = np.min(sample, axis=2) < 215
+    else:
+        dark = sample < 215
+    sh, sw = dark.shape[:2]
+    if not np.any(dark):
+        return 0.0
+    covered = np.zeros((sh, sw), dtype=bool)
+    for row in rows:
+        if not row or len(row) < 1:
+            continue
+        pts = row[0]
+        if not pts:
+            continue
         try:
-            res = self._engine(image, use_det=True, use_cls=bool(cls), use_rec=True)
-        except TypeError:
-            res = self._engine(image)
+            xs = [float(p[0]) for p in pts]
+            ys = [float(p[1]) for p in pts]
+        except Exception:
+            continue
+        x0 = max(0, int((min(xs) - 4.0) // step_x))
+        y0 = max(0, int((min(ys) - 4.0) // step_y))
+        x1 = min(sw, int((max(xs) + 4.0) // step_x) + 1)
+        y1 = min(sh, int((max(ys) + 4.0) // step_y) + 1)
+        if x1 > x0 and y1 > y0:
+            covered[y0:y1, x0:x1] = True
+    uncovered = dark & (~covered)
+    return float(np.mean(uncovered))
+
+
+def assess_ocr_retry_signals(image: np.ndarray, rows: list[Any]) -> tuple[bool, list[str]]:
+    """Multi-signal OCR completeness gate (never relies on average confidence alone).
+
+    Triggers high-res retry when any of the following holds:
+    1. Empty detections on non-blank ink (`empty_on_nonblank_ink`)
+    2. Low average confidence, weak p10 tail confidence, or elevated low-conf line share
+    3. Any numeric/date/amount line below critical-token confidence threshold (`numeric_low_conf`)
+    4. Small-font text detected (min box height < 15px or median < 20px) (`small_text_detected`)
+    5. Significant dark ink outside detected boxes (`uncovered_dark_ink`)
+    """
+    reasons: list[str] = []
+    if not rows:
+        if _image_has_nonblank_ink(image):
+            reasons.append("empty_on_nonblank_ink")
+        return bool(reasons), reasons
+
+    scores: list[float] = []
+    numeric_scores: list[float] = []
+    box_heights: list[float] = []
+    for row in rows:
+        if not row or len(row) < 2:
+            continue
+        pts = row[0]
+        meta = row[1]
+        if isinstance(meta, tuple) and len(meta) >= 2:
+            txt = str(meta[0] or "")
+            sc = float(meta[1] or 0.0)
+            scores.append(sc)
+            if _OCR_NUMERIC_LINE_RE.search(txt):
+                numeric_scores.append(sc)
+        if pts:
+            try:
+                ys = [float(p[1]) for p in pts]
+                bh = max(ys) - min(ys)
+                if bh > 0.0:
+                    box_heights.append(bh)
+            except Exception:
+                pass
+
+    if scores:
+        avg_sc = sum(scores) / float(len(scores))
+        sorted_sc = sorted(scores)
+        p10_idx = max(0, int(0.10 * (len(sorted_sc) - 1)))
+        p10_sc = sorted_sc[p10_idx]
+        low_ratio = sum(1 for s in scores if s < 0.85) / float(len(scores))
+        if avg_sc < _OCR_HIGHRES_RETRY_CONF:
+            reasons.append("low_avg_conf")
+        if p10_sc < _OCR_HIGHRES_RETRY_P10_CONF:
+            reasons.append("low_p10_conf")
+        if low_ratio > _OCR_HIGHRES_RETRY_LOW_RATIO:
+            reasons.append("high_low_conf_ratio")
+
+    if numeric_scores and min(numeric_scores) < _OCR_HIGHRES_RETRY_NUMERIC_CONF:
+        reasons.append("numeric_low_conf")
+
+    if box_heights:
+        box_heights.sort()
+        min_bh = box_heights[0]
+        med_bh = box_heights[len(box_heights) // 2]
+        if min_bh < _OCR_HIGHRES_RETRY_MIN_BOX_H or med_bh < _OCR_HIGHRES_RETRY_MED_BOX_H:
+            reasons.append("small_text_detected")
+
+    if _uncovered_dark_ink_ratio(image, rows) >= _OCR_HIGHRES_RETRY_UNCOVERED_INK:
+        reasons.append("uncovered_dark_ink")
+
+    return bool(reasons), reasons
+
+
+class _RapidOCRAdapter:
+    """Offline ONNX PP-OCR adapter with safe default 2000px and multi-signal adaptive retry when downscaled."""
+
+    def __init__(self, engine: Any, *, det_max_side_len: int = _OCR_DEFAULT_DET_MAX_SIDE_LEN) -> None:
+        self._engine = engine
+        self._det_max_side_len = max(960, min(2400, int(det_max_side_len)))
+
+    def _run_once(self, image: np.ndarray, *, cls: bool, max_side_len: int) -> list[Any]:
+        has_msl = hasattr(self._engine, "max_side_len")
+        prev_msl = getattr(self._engine, "max_side_len", None) if has_msl else None
+        if has_msl:
+            try:
+                setattr(self._engine, "max_side_len", int(max_side_len))
+            except Exception:
+                has_msl = False
+        try:
+            try:
+                res = self._engine(
+                    image,
+                    use_det=True,
+                    use_cls=bool(cls),
+                    use_rec=True,
+                    max_side_len=int(max_side_len),
+                )
+            except TypeError:
+                try:
+                    res = self._engine(image, use_det=True, use_cls=bool(cls), use_rec=True)
+                except TypeError:
+                    res = self._engine(image)
+        finally:
+            if has_msl and prev_msl is not None:
+                try:
+                    setattr(self._engine, "max_side_len", prev_msl)
+                except Exception:
+                    pass
         if isinstance(res, tuple):
             items = res[0]
         else:
@@ -175,16 +369,64 @@ class _RapidOCRAdapter:
             if boxes is not None:
                 txts = getattr(res, "txts", None) or []
                 scores = getattr(res, "scores", None) or []
-                return [[[box, (str(txt), float(sc))] for box, txt, sc in zip(boxes, txts, scores)]]
+                return [[box, (str(txt), float(sc))] for box, txt, sc in zip(boxes, txts, scores)]
             items = res
         if not items:
-            return [[]]
+            return []
         rows: list[Any] = []
         for entry in items:
             if not entry or len(entry) < 3:
                 continue
             box, text, score = entry[0], entry[1], entry[2]
             rows.append([box, (str(text), float(score))])
+        return rows
+
+    @staticmethod
+    def _rows_quality(rows: list[Any]) -> tuple[int, int, float, float]:
+        if not rows:
+            return 0, 0, 0.0, 0.0
+        scores: list[float] = []
+        num_scores: list[float] = []
+        char_count = 0
+        for r in rows:
+            if r and len(r) >= 2 and isinstance(r[1], tuple):
+                txt = str(r[1][0] or "")
+                sc = float(r[1][1] or 0.0)
+                char_count += len(txt.strip())
+                scores.append(sc)
+                if _OCR_NUMERIC_LINE_RE.search(txt):
+                    num_scores.append(sc)
+        avg_sc = (sum(scores) / float(len(scores))) if scores else 0.0
+        min_num_sc = min(num_scores) if num_scores else avg_sc
+        return len(rows), char_count, avg_sc, min_num_sc
+
+    def ocr(self, image: np.ndarray, cls: bool = False) -> list[Any]:
+        global _OCR_HIGHRES_RETRIES
+        eff_max = self._det_max_side_len
+        rows = self._run_once(image, cls=cls, max_side_len=eff_max)
+        # Multi-signal safety retry at 2000px whenever explicit opt-in downscaling (<2000px)
+        # exhibits empty ink, small fonts, uncovered dark ink, low tail confidence, or weak numeric score.
+        if (
+            eff_max < _OCR_FALLBACK_DET_MAX_SIDE_LEN
+            and image is not None
+            and image.ndim >= 2
+            and max(image.shape[:2]) > eff_max
+        ):
+            needs_retry, reasons = assess_ocr_retry_signals(image, rows)
+            if needs_retry:
+                with _OCR_STATS_LOCK:
+                    _OCR_HIGHRES_RETRIES += 1
+                    for rsn in reasons:
+                        _OCR_RETRY_REASONS[rsn] = _OCR_RETRY_REASONS.get(rsn, 0) + 1
+                retry_rows = self._run_once(image, cls=cls, max_side_len=_OCR_FALLBACK_DET_MAX_SIDE_LEN)
+                cnt, chars, avg_sc, min_num = self._rows_quality(rows)
+                r_cnt, r_chars, r_avg, r_min_num = self._rows_quality(retry_rows)
+                if (
+                    r_cnt > cnt
+                    or (r_cnt == cnt and r_chars > chars)
+                    or (r_cnt == cnt and r_chars == chars and (r_min_num > min_num or r_avg > avg_sc))
+                ):
+                    rows = retry_rows
         return [rows]
 
 
@@ -245,8 +487,9 @@ def _new_rapidocr(cls: Any, kwargs: dict[str, Any]) -> Any:
 
 
 def _try_rapidocr_fallback() -> Any | None:
-    """Initialize bundled-model offline RapidOCR (ONNXRuntime) with explicit CPU thread count."""
+    """Initialize bundled-model offline RapidOCR (ONNXRuntime) with explicit CPU thread count & det cap."""
     cpu_threads = _resolve_ocr_cpu_threads()
+    det_max_side = _resolve_ocr_det_max_side_len()
     for mod_name in ("rapidocr_onnxruntime", "rapidocr"):
         try:
             mod = __import__(mod_name, fromlist=["RapidOCR"])
@@ -255,6 +498,13 @@ def _try_rapidocr_fallback() -> Any | None:
                 continue
             engine = None
             for init_kwargs in (
+                {
+                    "use_cls": False,
+                    "rec_batch_num": 12,
+                    "max_side_len": det_max_side,
+                    "intra_op_num_threads": cpu_threads,
+                    "inter_op_num_threads": 1,
+                },
                 {
                     "use_cls": False,
                     "rec_batch_num": 12,
@@ -274,14 +524,14 @@ def _try_rapidocr_fallback() -> Any | None:
                     continue
             if engine is None:
                 continue
-            return _RapidOCRAdapter(engine)
+            return _RapidOCRAdapter(engine, det_max_side_len=det_max_side)
         except Exception as exc:
             logger.debug("RapidOCR via %s unavailable: %s: %s", mod_name, type(exc).__name__, exc)
     return None
 
 
 def _ocr_engine():
-    global _OCR, _OCR_ERROR, OCR_METHOD
+    global _OCR, _OCR_ERROR, _OCR_FALLBACK_REASON, OCR_METHOD
     if _OCR is not None or _OCR_ERROR:
         return _OCR
     with _OCR_LOCK:
@@ -291,10 +541,16 @@ def _ocr_engine():
         if pref == "rapidocr":
             rapid = _try_rapidocr_fallback()
             if rapid is not None:
-                logger.info("Using preferred offline RapidOCR (ONNXRuntime) engine.")
+                logger.info(
+                    "Using preferred offline RapidOCR (ONNXRuntime) engine (threads=%d, det_max_side=%d).",
+                    _resolve_ocr_cpu_threads(),
+                    _resolve_ocr_det_max_side_len(),
+                )
                 _OCR = rapid
                 OCR_METHOD = "rapidocr_onnx"
+                _OCR_FALLBACK_REASON = ""
                 return _OCR
+            _OCR_FALLBACK_REASON = "preferred_rapidocr_unavailable"
             logger.warning("Preferred RapidOCR unavailable; falling back to PaddleOCR.")
 
         vendor = _vendor_paddle_dir()
@@ -370,6 +626,7 @@ def _ocr_engine():
         if pref != "rapidocr":
             fallback = _try_rapidocr_fallback()
             if fallback is not None:
+                _OCR_FALLBACK_REASON = f"paddleocr_unavailable:{paddle_err}"
                 logger.info("PaddleOCR unavailable (%s); using offline RapidOCR fallback.", paddle_err)
                 _OCR = fallback
                 OCR_METHOD = "rapidocr_onnx"
@@ -396,11 +653,23 @@ def _resolve_zxing_formats(zxingcpp: Any) -> Any:
     bf = getattr(zxingcpp, "BarcodeFormat", None)
     if bf is None:
         return None
+    bfs_cls = getattr(zxingcpp, "BarcodeFormats", None)
+    vals = [
+        getattr(bf, name, None)
+        for name in ("QRCode", "MicroQRCode", "DataMatrix", "PDF417", "Code128", "Code39", "EAN13")
+    ]
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return None
+    if bfs_cls is not None:
+        try:
+            _ZXING_DOC_FORMATS = bfs_cls(vals)
+            return _ZXING_DOC_FORMATS
+        except Exception:
+            pass
     mask: Any = None
-    for name in ("QRCode", "MicroQRCode", "DataMatrix", "PDF417", "Code128", "Code39", "EAN13"):
-        val = getattr(bf, name, None)
-        if val is not None:
-            mask = val if mask is None else (mask | val)
+    for val in vals:
+        mask = val if mask is None else (mask | val)
     _ZXING_DOC_FORMATS = mask
     return _ZXING_DOC_FORMATS
 
@@ -829,6 +1098,7 @@ def _ocr_image(
     ocr_cache: dict[tuple[str, int, int, int], list[dict[str, Any]]] | None = None,
     error_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    global _OCR_CALL_COUNT, _OCR_CACHE_HITS
     if image_bgr is None or image_bgr.size == 0:
         return []
     cache_key: tuple[str, int, int, int] | None = None
@@ -836,10 +1106,14 @@ def _ocr_image(
         cache_key = _image_pixel_key(image_bgr, dpi)
         cached = ocr_cache.get(cache_key)
         if cached is not None:
+            with _OCR_STATS_LOCK:
+                _OCR_CACHE_HITS += 1
             return _shift_ocr_units(cached, offset_pt)
     engine = _ocr_engine()
     if engine is None:
         return []
+    with _OCR_STATS_LOCK:
+        _OCR_CALL_COUNT += 1
     h, w = image_bgr.shape[:2]
     max_side = max(h, w)
     eff_dpi = float(dpi)
@@ -2258,7 +2532,14 @@ def apply_ocr_and_qr(
         ocr_state = "not_needed"
 
     if pairs:
-        qr_state, _ = evaluate_qr_coverage(old_pages, new_pages, pairs)
+        qr_diffs, qr_audit = diff_qr_pages_with_audit(old_pages, new_pages, pairs)
+        qr_state, _ = evaluate_qr_coverage(
+            old_pages,
+            new_pages,
+            pairs,
+            verified_reflow_old_pages=qr_audit.get("verifiedReflowOldPages"),
+            verified_reflow_new_pages=qr_audit.get("verifiedReflowNewPages"),
+        )
     else:
         qr_state = "not_run"
     return qr_diffs, ocr_state, qr_state
@@ -2268,8 +2549,17 @@ def evaluate_qr_coverage(
     old_pages: list[dict[str, Any]],
     new_pages: list[dict[str, Any]],
     pairs: list[dict[str, Any]],
+    *,
+    verified_reflow_old_pages: set[int] | None = None,
+    verified_reflow_new_pages: set[int] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Honest A1-4 QR coverage accounting: non-1:1 / unconfident / qrError pages never report verified."""
+    """Honest QR coverage accounting: unconfident / qrError / unverified pages never report verified.
+
+    Reflow groups (`split_candidate`, `merge_candidate`, `nm_reflow_group`) are counted as
+    verified ONLY when explicitly corroborated by `diff_qr_pages_with_audit` via
+    `verified_reflow_old_pages` / `verified_reflow_new_pages` and free of `qrError` /
+    `qrScanSuspicious` flags.
+    """
     if not pairs:
         if not old_pages and not new_pages:
             return "not_present", []
@@ -2288,6 +2578,8 @@ def evaluate_qr_coverage(
     for side, pages in (("old", old_pages), ("new", new_pages)):
         for page in pages:
             qr_err = str(page.get("qrError") or "").strip()
+            if not qr_err and page.get("qrScanSuspicious"):
+                qr_err = "qr_decode_suspicious_candidate"
             if not qr_err:
                 continue
             has_qr_error = True
@@ -2305,7 +2597,10 @@ def evaluate_qr_coverage(
                     }
                 )
 
+    v_reflow_old = set(verified_reflow_old_pages or set())
+    v_reflow_new = set(verified_reflow_new_pages or set())
     confident_count = 0
+    reflow_verified_count = 0
     for pair in pairs:
         rel = str(pair.get("relation") or "uncertain")
         conf = bool(pair.get("confident"))
@@ -2314,8 +2609,56 @@ def evaluate_qr_coverage(
             continue
         if rel in {"missing", "added"}:
             continue
+
+        old_pnos = [
+            int(p)
+            for p in (pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []))
+        ]
+        new_pnos = [
+            int(p)
+            for p in (pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []))
+        ]
+
+        if rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
+            if (
+                old_pnos
+                and new_pnos
+                and all(p in v_reflow_old for p in old_pnos)
+                and all(p in v_reflow_new for p in new_pnos)
+            ):
+                reflow_verified_count += 1
+                # Reflow group QR comparison verifies decoded payload multisets across pages,
+                # not 1:1 spatial layout/size equivalence -> honestly record partially_verified.
+                for pno in old_pnos:
+                    key = ("old", int(pno))
+                    if key not in seen:
+                        seen.add(key)
+                        uninspected.append(
+                            {
+                                "side": "old",
+                                "page": int(pno),
+                                "module": "qr",
+                                "reason": f"qr_group_payload_only_on_{rel}",
+                                "blocking": False,
+                            }
+                        )
+                for pno in new_pnos:
+                    key = ("new", int(pno))
+                    if key not in seen:
+                        seen.add(key)
+                        uninspected.append(
+                            {
+                                "side": "new",
+                                "page": int(pno),
+                                "module": "qr",
+                                "reason": f"qr_group_payload_only_on_{rel}",
+                                "blocking": False,
+                            }
+                        )
+                continue
+
         is_blk = rel in {"uncertain", "unreadable"} or (rel == "one_to_one" and not conf)
-        for pno in pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []):
+        for pno in old_pnos:
             key = ("old", int(pno))
             if key not in seen:
                 seen.add(key)
@@ -2328,7 +2671,7 @@ def evaluate_qr_coverage(
                         "blocking": is_blk,
                     }
                 )
-        for pno in pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []):
+        for pno in new_pnos:
             key = ("new", int(pno))
             if key not in seen:
                 seen.add(key)
@@ -2345,8 +2688,45 @@ def evaluate_qr_coverage(
     if has_qr_error:
         return "failed", uninspected
     if uninspected:
-        return ("skipped_by_mode" if confident_count == 0 else "partially_verified"), uninspected
+        return (
+            "skipped_by_mode" if (confident_count + reflow_verified_count) == 0 else "partially_verified"
+        ), uninspected
     return "verified", []
+
+
+def diff_qr_pages_with_audit(
+    old_pages: list[dict[str, Any]],
+    new_pages: list[dict[str, Any]],
+    pairs: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    audit: dict[str, Any] = {
+        "verifiedReflowOldPages": set(),
+        "verifiedReflowNewPages": set(),
+        "comparedPairs": 0,
+        "comparedReflowGroups": 0,
+    }
+    if not pairs:
+        return [], audit
+    old_map = {int(page["pageNumber"]): page for page in old_pages}
+    new_map = {int(page["pageNumber"]): page for page in new_pages}
+    qr_diffs: list[dict[str, Any]] = []
+    for pair in pairs:
+        rel = str(pair.get("relation") or "")
+        if rel == "one_to_one" and pair.get("confident"):
+            qr_diffs.extend(_diff_qr(old_map[int(pair["oldPage"])], new_map[int(pair["newPage"])]))
+            audit["comparedPairs"] += 1
+        elif rel in {"split_candidate", "merge_candidate", "nm_reflow_group"}:
+            old_pnos = [int(p) for p in (pair.get("oldPages") or ([pair["oldPage"]] if pair.get("oldPage") is not None else []))]
+            new_pnos = [int(p) for p in (pair.get("newPages") or ([pair["newPage"]] if pair.get("newPage") is not None else []))]
+            old_group = [old_map[p] for p in old_pnos if p in old_map]
+            new_group = [new_map[p] for p in new_pnos if p in new_map]
+            if old_group and new_group:
+                qr_diffs.extend(_diff_qr_group(old_group, new_group))
+                audit["comparedReflowGroups"] += 1
+                if not any(p.get("qrError") or p.get("qrScanSuspicious") for p in old_group + new_group):
+                    audit["verifiedReflowOldPages"].update(old_pnos)
+                    audit["verifiedReflowNewPages"].update(new_pnos)
+    return qr_diffs, audit
 
 
 def diff_qr_pages(
@@ -2354,15 +2734,82 @@ def diff_qr_pages(
     new_pages: list[dict[str, Any]],
     pairs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    if not pairs:
-        return []
-    old_map = {int(page["pageNumber"]): page for page in old_pages}
-    new_map = {int(page["pageNumber"]): page for page in new_pages}
-    qr_diffs: list[dict[str, Any]] = []
-    for pair in pairs:
-        if pair["relation"] == "one_to_one" and pair.get("confident"):
-            qr_diffs.extend(_diff_qr(old_map[int(pair["oldPage"])], new_map[int(pair["newPage"])]))
+    qr_diffs, _ = diff_qr_pages_with_audit(old_pages, new_pages, pairs)
     return qr_diffs
+
+
+def _diff_qr_group(
+    old_group: list[dict[str, Any]],
+    new_group: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    left_entries = [
+        (page, item)
+        for page in old_group
+        for item in (page.get("qrCodes") or [])
+    ]
+    right_entries = [
+        (page, item)
+        for page in new_group
+        for item in (page.get("qrCodes") or [])
+    ]
+    if not left_entries and not right_entries:
+        return []
+    default_old = old_group[0]
+    default_new = new_group[0]
+    used_right: set[int] = set()
+    diffs: list[dict[str, Any]] = []
+    for lp, l_item in left_entries:
+        l_text = str(l_item.get("text") or "")
+        match = None
+        for idx, (_rp, r_item) in enumerate(right_entries):
+            if idx in used_right:
+                continue
+            if str(r_item.get("text") or "") == l_text:
+                match = idx
+                break
+        if match is not None:
+            used_right.add(match)
+        else:
+            diffs.append(
+                _make(
+                    "qr",
+                    "high",
+                    0.9,
+                    True,
+                    lp["pageNumber"],
+                    default_new["pageNumber"],
+                    l_text,
+                    "",
+                    l_item.get("bbox"),
+                    None,
+                    (float(lp["width"]), float(lp["height"])),
+                    (float(default_new["width"]), float(default_new["height"])),
+                    "zxing-cpp",
+                    {"kind": "missing_qr", "reflowGroup": True},
+                )
+            )
+    for idx, (rp, r_item) in enumerate(right_entries):
+        if idx in used_right:
+            continue
+        diffs.append(
+            _make(
+                "qr",
+                "high",
+                0.9,
+                True,
+                default_old["pageNumber"],
+                rp["pageNumber"],
+                "",
+                str(r_item.get("text") or ""),
+                None,
+                r_item.get("bbox"),
+                (float(default_old["width"]), float(default_old["height"])),
+                (float(rp["width"]), float(rp["height"])),
+                "zxing-cpp",
+                {"kind": "added_qr", "reflowGroup": True},
+            )
+        )
+    return diffs
 
 
 def _diff_qr(old_page: dict[str, Any], new_page: dict[str, Any]) -> list[dict[str, Any]]:

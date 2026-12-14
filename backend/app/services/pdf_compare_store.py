@@ -30,17 +30,13 @@ MAX_BYTES = 40 * 1024 * 1024
 TASK_ID = re.compile(r"^PC-[0-9A-F]{8}$")
 REVIEW_STATUSES = {"unreviewed", "confirmed", "rejected"}
 def _host_memory_gib() -> float:
-    """Best-effort total host RAM in GiB (Linux /proc/meminfo)."""
+    """Best-effort effective host/cgroup RAM in GiB (cgroup v1/v2, Linux /proc/meminfo, Windows)."""
     try:
-        if sys.platform.startswith("linux"):
-            for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
-                if line.startswith("MemTotal:"):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        return int(parts[1]) / (1024.0 * 1024.0)
+        from app.services.execution_governance import detect_host_resources
+
+        return float(detect_host_resources().effective_memory_gib)
     except Exception:
-        pass
-    return 0.0
+        return 0.0
 
 
 def _resolve_compare_max_slots(
@@ -49,7 +45,7 @@ def _resolve_compare_max_slots(
     cpu_count: int | None = None,
     mem_gib: float | None = None,
 ) -> int:
-    """Resolve interactive worker concurrency; 4-core / <=10GiB hosts default to 1 slot to avoid swap."""
+    """Resolve interactive worker concurrency; <=4 effective cores or <=10GiB defaults to 1 slot."""
     eff = int(configured or 0)
     if eff <= 0:
         env_raw = (os.environ.get("COMPARE_MAX_CONCURRENCY") or "").strip()
@@ -60,11 +56,31 @@ def _resolve_compare_max_slots(
                 eff = 0
     if eff > 0:
         return max(1, min(4, eff))
-    cpus = int(cpu_count) if cpu_count is not None else int(os.cpu_count() or 4)
-    mem = float(mem_gib) if mem_gib is not None else _host_memory_gib()
-    if cpus <= 4 or (0.0 < mem <= 10.0):
-        return 1
-    return 2
+    from app.services.execution_governance import (
+        HostResourceSnapshot,
+        detect_host_resources,
+        resolve_dynamic_concurrency,
+    )
+
+    res = detect_host_resources()
+    if cpu_count is not None or mem_gib is not None:
+        c = max(1, int(cpu_count)) if cpu_count is not None else res.effective_cpu_slots
+        m = float(mem_gib) if mem_gib is not None else res.effective_memory_gib
+        res = HostResourceSnapshot(
+            host_cpus=c,
+            effective_cpus=float(c),
+            effective_cpu_slots=c,
+            host_memory_gib=m,
+            effective_memory_gib=m,
+            available_memory_gib=m if m > 0 else res.available_memory_gib,
+            swap_total_gib=res.swap_total_gib,
+            swap_free_gib=res.swap_free_gib,
+            cgroup_version=res.cgroup_version,
+            cpu_limited_by_cgroup=False,
+            memory_limited_by_cgroup=False,
+        )
+    conc, _reason = resolve_dynamic_concurrency(0, resources=res, max_cap=4)
+    return conc
 
 
 _MAX_WARM_SLOTS = _resolve_compare_max_slots(0)
@@ -157,17 +173,30 @@ def _execute_compare_job_files(
     progress_json_path_str: str,
 ) -> None:
     progress_path = Path(progress_json_path_str)
+    progress_seq = 0
 
     def _write_progress(stage: str, message: str, percent: int) -> None:
+        nonlocal progress_seq
+        progress_seq += 1
         try:
             payload = json.dumps(
-                {"stage": stage, "message": message, "percent": int(percent)},
+                {
+                    "stage": stage,
+                    "message": message,
+                    "percent": int(percent),
+                    "progressSeq": progress_seq,
+                    "pid": os.getpid(),
+                    "updatedAt": datetime.now(timezone.utc).isoformat(),
+                },
                 ensure_ascii=False,
             )
-            progress_path.write_text(payload, encoding="utf-8")
+            tmp = progress_path.with_name(f".{progress_path.name}.{os.getpid()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, progress_path)
         except Exception:
             pass
 
+    _write_progress("starting_engine", "已加载工作进程，准备读取 PDF...", 2)
     old_bytes = Path(old_path_str).read_bytes()
     new_bytes = Path(new_path_str).read_bytes()
     result = compare_pdf_bytes(
@@ -202,13 +231,18 @@ def _compare_pdf_subprocess_entry(
     progress_json_path_str: str,
     ocr_engine_preference: str = "",
     ai_gateway: Any = None,
+    runtime_env: dict[str, str] | None = None,
 ) -> None:
     """One-shot isolated OS child process for interactive single-document PDF comparison."""
+    from app.services.execution_governance import apply_worker_runtime_env
+
     model_scene.use_worker_gateway(ai_gateway)
     try:
+        if isinstance(runtime_env, dict) and runtime_env:
+            apply_worker_runtime_env(runtime_env)
         pref = str(ocr_engine_preference or "").strip()
-        if pref:
-            os.environ.setdefault("OCR_ENGINE_PREFERENCE", pref)
+        if pref and not os.environ.get("OCR_ENGINE_PREFERENCE"):
+            os.environ["OCR_ENGINE_PREFERENCE"] = pref
         _execute_compare_job_files(
             old_path_str=old_path_str,
             new_path_str=new_path_str,
@@ -235,6 +269,8 @@ def _compare_pdf_subprocess_entry(
 
 def _warm_compare_worker_loop(conn: Any, ai_gateway: Any = None) -> None:
     """Persistent isolated spawn worker reusing PaddleOCR/RapidOCR models across tasks."""
+    from app.services.execution_governance import apply_worker_runtime_env
+
     model_scene.use_worker_gateway(ai_gateway)
     try:
         while True:
@@ -247,9 +283,12 @@ def _warm_compare_worker_loop(conn: Any, ai_gateway: Any = None) -> None:
             cmd = str(msg.get("cmd") or "")
             if cmd == "shutdown":
                 break
+            rt_env = msg.get("runtime_env")
+            if isinstance(rt_env, dict) and rt_env:
+                apply_worker_runtime_env(rt_env)
             pref = str(msg.get("ocr_engine_preference") or "").strip()
-            if pref:
-                os.environ.setdefault("OCR_ENGINE_PREFERENCE", pref)
+            if pref and not os.environ.get("OCR_ENGINE_PREFERENCE"):
+                os.environ["OCR_ENGINE_PREFERENCE"] = pref
             if cmd == "warmup":
                 try:
                     from app.services.pdf_compare.ocr_qr import _ocr_engine
@@ -337,6 +376,8 @@ class _WarmCompareSlot:
         self.tasks_completed = 0
 
     def kill_and_reset(self) -> None:
+        from app.services.execution_governance import terminate_process_tree
+
         proc = self.proc
         conn = self.conn
         self.proc = None
@@ -345,6 +386,7 @@ class _WarmCompareSlot:
         if proc is not None:
             try:
                 if proc.is_alive():
+                    terminate_process_tree(getattr(proc, "pid", None), grace_seconds=0.15)
                     proc.kill()
                 proc.join(timeout=2.0)
             except Exception:
@@ -406,13 +448,25 @@ class _WarmComparePool:
     def release(self, slot: _WarmCompareSlot) -> None:
         self._avail.put(slot)
 
-    def prewarm_one(self, *, ocr_engine_preference: str = "", max_slots: int | None = None) -> None:
+    def prewarm_one(
+        self,
+        *,
+        ocr_engine_preference: str = "",
+        max_slots: int | None = None,
+        runtime_env: dict[str, str] | None = None,
+    ) -> None:
         slot: _WarmCompareSlot | None = None
         try:
             slot = self.acquire(max_slots=max_slots)
             slot.ensure_started()
             assert slot.conn is not None
-            slot.conn.send({"cmd": "warmup", "ocr_engine_preference": ocr_engine_preference})
+            slot.conn.send(
+                {
+                    "cmd": "warmup",
+                    "ocr_engine_preference": ocr_engine_preference,
+                    "runtime_env": dict(runtime_env or {}),
+                }
+            )
             if slot.conn.poll(60.0):
                 slot.conn.recv()
             else:
@@ -447,11 +501,14 @@ def prewarm_compare_worker_async(settings: Settings) -> None:
         return
     if not bool(getattr(settings, "compare_worker_prewarm", True)):
         return
+    from app.services.execution_governance import build_worker_runtime_env
+
     pref = str(getattr(settings, "ocr_engine_preference", "") or "").strip()
     max_slots = _resolve_compare_max_slots(int(getattr(settings, "compare_max_concurrency", 0) or 0))
+    rt_env = build_worker_runtime_env(settings, effective_concurrency=max_slots)
     t = threading.Thread(
         target=_WARM_POOL.prewarm_one,
-        kwargs={"ocr_engine_preference": pref, "max_slots": max_slots},
+        kwargs={"ocr_engine_preference": pref, "max_slots": max_slots, "runtime_env": rt_env},
         daemon=True,
         name="pdf-compare-prewarm",
     )
@@ -471,6 +528,30 @@ def _can_use_compare_subprocess(settings: Settings) -> bool:
     return True
 
 
+def _read_compare_progress_json(progress_path: Path) -> dict[str, Any] | None:
+    if not progress_path.is_file():
+        return None
+    try:
+        raw = json.loads(progress_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+def _quick_estimate_pages(old_path: Path, new_path: Path) -> int:
+    pages = 0
+    for p in (old_path, new_path):
+        try:
+            doc = pymupdf.open(str(p))
+            try:
+                pages = max(pages, int(doc.page_count))
+            finally:
+                doc.close()
+        except Exception:
+            continue
+    return pages
+
+
 def _run_compare_in_warm_worker(
     *,
     settings: Settings,
@@ -484,18 +565,37 @@ def _run_compare_in_warm_worker(
     llm_cfg: dict[str, Any] | None,
     llm_enabled: bool | None,
 ) -> dict[str, Any]:
+    from app.services.execution_governance import (
+        GLOBAL_RESOURCE_GOVERNOR,
+        ProgressStallTracker,
+        build_timeout_policy_from_settings,
+        build_worker_runtime_env,
+    )
+
     timeout_sec = max(1, int(getattr(settings, "compare_task_timeout_seconds", 480) or 480))
+    timeout_policy = build_timeout_policy_from_settings(settings, task_kind="manual")
     max_tasks = max(1, int(getattr(settings, "compare_worker_max_tasks", 24) or 24))
     raw_rss_limit = getattr(settings, "compare_worker_rss_recycle_mb", 2048)
     rss_limit_mb = max(0, int(2048 if raw_rss_limit is None else raw_rss_limit))
     max_slots = _resolve_compare_max_slots(int(getattr(settings, "compare_max_concurrency", 0) or 0))
     ocr_engine_pref = str(getattr(settings, "ocr_engine_preference", "") or "").strip()
+    runtime_env = build_worker_runtime_env(settings, effective_concurrency=max_slots)
+    est_pages = _quick_estimate_pages(old_path, new_path)
     out_json_path = old_path.parent / "_compare_result.tmp.json"
     err_txt_path = old_path.parent / "_compare_error.tmp.txt"
     progress_json_path = old_path.parent / "_compare_progress.tmp.json"
 
+    lease = GLOBAL_RESOURCE_GOVERNOR.acquire(
+        task_kind="manual",
+        requested_max_slots=max_slots,
+        estimated_pages=est_pages,
+        large_doc_page_threshold=int(getattr(settings, "compare_large_doc_page_threshold", 60) or 60),
+        queue_timeout_seconds=timeout_policy.queue_timeout_seconds,
+    )
     slot = _WARM_POOL.acquire(max_slots=max_slots)
     started = time.monotonic()
+    tracker = ProgressStallTracker(started_mono=started)
+    tracker.max_pages = est_pages
     try:
         if _is_cancelled(task_id):
             raise InterruptedError("任务已取消")
@@ -524,6 +624,7 @@ def _run_compare_in_warm_worker(
                     "err_txt_path_str": str(err_txt_path),
                     "progress_json_path_str": str(progress_json_path),
                     "ocr_engine_preference": ocr_engine_pref,
+                    "runtime_env": runtime_env,
                 }
             )
         except OSError:
@@ -543,7 +644,18 @@ def _run_compare_in_warm_worker(
             if _is_cancelled(task_id):
                 slot.kill_and_reset()
                 raise InterruptedError("任务已取消")
-            if (time.monotonic() - started) > timeout_sec:
+            now_mono = time.monotonic()
+            GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease)
+            snap = _read_compare_progress_json(progress_json_path)
+            if snap is not None:
+                tracker.observe(snap, now_mono=now_mono)
+            if timeout_sec >= 30:
+                hit = tracker.check_timeout(timeout_policy, now_mono=now_mono)
+                if hit is not None:
+                    _t_kind, t_msg, _t_lim = hit
+                    slot.kill_and_reset()
+                    raise TimeoutError(f"单文档比对子进程{t_msg}，已强制终止")
+            elif (now_mono - started) > timeout_sec:
                 slot.kill_and_reset()
                 raise TimeoutError(f"单文档比对子进程超时（超过 {timeout_sec} 秒），已强制终止")
             if slot.proc is None or not slot.proc.is_alive():
@@ -587,6 +699,11 @@ def _run_compare_in_warm_worker(
             raise RuntimeError(f"比对隔离子进程执行失败{detail}")
 
         parsed = json.loads(out_json_path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            perf = parsed.get("performance")
+            if isinstance(perf, dict):
+                perf["queueWaitMs"] = lease.queue_wait_ms
+                perf["workerMode"] = "warm_subprocess"
         if should_recycle:
             slot.close(graceful=True)
         return parsed
@@ -603,6 +720,7 @@ def _run_compare_in_warm_worker(
             except Exception:
                 pass
         _WARM_POOL.release(slot)
+        GLOBAL_RESOURCE_GOVERNOR.release(lease)
 
 
 def _run_compare_isolated(
@@ -648,10 +766,29 @@ def _run_compare_isolated(
             llm_enabled=llm_enabled,
         )
 
+    from app.services.execution_governance import (
+        GLOBAL_RESOURCE_GOVERNOR,
+        ProgressStallTracker,
+        build_timeout_policy_from_settings,
+        build_worker_runtime_env,
+        terminate_process_tree,
+    )
+
     timeout_sec = max(1, int(getattr(settings, "compare_task_timeout_seconds", 480) or 480))
+    timeout_policy = build_timeout_policy_from_settings(settings, task_kind="manual")
+    max_slots = _resolve_compare_max_slots(int(getattr(settings, "compare_max_concurrency", 0) or 0))
+    runtime_env = build_worker_runtime_env(settings, effective_concurrency=max_slots)
+    est_pages = _quick_estimate_pages(old_path, new_path)
     out_json_path = old_path.parent / "_compare_result.tmp.json"
     err_txt_path = old_path.parent / "_compare_error.tmp.txt"
     progress_json_path = old_path.parent / "_compare_progress.tmp.json"
+    lease = GLOBAL_RESOURCE_GOVERNOR.acquire(
+        task_kind="manual",
+        requested_max_slots=max_slots,
+        estimated_pages=est_pages,
+        large_doc_page_threshold=int(getattr(settings, "compare_large_doc_page_threshold", 60) or 60),
+        queue_timeout_seconds=timeout_policy.queue_timeout_seconds,
+    )
     mp_ctx = multiprocessing.get_context("spawn")
     proc = mp_ctx.Process(
         target=_compare_pdf_subprocess_entry,
@@ -670,27 +807,49 @@ def _run_compare_isolated(
             str(progress_json_path),
             str(getattr(settings, "ocr_engine_preference", "") or "").strip(),
             model_scene.gateway_for_worker(),
+            runtime_env,
         ),
         daemon=True,
     )
     with _CANCEL_LOCK:
         if task_id in _CANCELLED:
+            GLOBAL_RESOURCE_GOVERNOR.release(lease)
             raise InterruptedError("任务已取消")
         _ACTIVE_PROCS[task_id] = proc
     started = time.monotonic()
+    tracker = ProgressStallTracker(started_mono=started)
+    tracker.max_pages = est_pages
     try:
         proc.start()
         while proc.is_alive():
             proc.join(timeout=0.25)
             if _is_cancelled(task_id):
                 try:
+                    terminate_process_tree(getattr(proc, "pid", None), grace_seconds=0.15)
                     proc.kill()
                 except Exception:
                     pass
                 proc.join(timeout=2.0)
                 raise InterruptedError("任务已取消")
-            if (time.monotonic() - started) > timeout_sec:
+            now_mono = time.monotonic()
+            GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease)
+            snap = _read_compare_progress_json(progress_json_path)
+            if snap is not None:
+                tracker.observe(snap, now_mono=now_mono)
+            if timeout_sec >= 30:
+                hit = tracker.check_timeout(timeout_policy, now_mono=now_mono)
+                if hit is not None:
+                    _t_kind, t_msg, _t_lim = hit
+                    try:
+                        terminate_process_tree(getattr(proc, "pid", None), grace_seconds=0.15)
+                        proc.kill()
+                    except Exception:
+                        pass
+                    proc.join(timeout=2.0)
+                    raise TimeoutError(f"单文档比对子进程{t_msg}，已强制终止")
+            elif (now_mono - started) > timeout_sec:
                 try:
+                    terminate_process_tree(getattr(proc, "pid", None), grace_seconds=0.15)
                     proc.kill()
                 except Exception:
                     pass
@@ -705,7 +864,13 @@ def _run_compare_isolated(
                     child_err = ""
             detail = f"：{child_err}" if child_err else ""
             raise RuntimeError(f"比对隔离子进程异常退出（exitcode={proc.exitcode}）{detail}")
-        return json.loads(out_json_path.read_text(encoding="utf-8"))
+        parsed = json.loads(out_json_path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            perf = parsed.get("performance")
+            if isinstance(perf, dict):
+                perf["queueWaitMs"] = lease.queue_wait_ms
+                perf["workerMode"] = "oneshot_subprocess"
+        return parsed
     finally:
         with _CANCEL_LOCK:
             _ACTIVE_PROCS.pop(task_id, None)
@@ -714,6 +879,7 @@ def _run_compare_isolated(
                 tmp_file.unlink(missing_ok=True)
             except Exception:
                 pass
+        GLOBAL_RESOURCE_GOVERNOR.release(lease)
 
 
 def _build_failed_task_result(
@@ -876,6 +1042,16 @@ def run_task(
     row = session.get(PdfCompareTaskRow, task_id)
     if row is None:
         raise ApiError(500, "internal_error", "比对任务记录丢失")
+    # Terminal-state idempotency guard: never overwrite already-cancelled/failed/succeeded task
+    if row.status in {"cancelled", "failed", "succeeded"} or _is_cancelled(task_id):
+        if row.status not in {"cancelled", "failed", "succeeded"}:
+            row.status = "cancelled"
+            row.verdict = "无法判定"
+            row.finished_at = row.finished_at or finished
+            row.updated_at = finished
+            session.flush()
+        _clear_cancelled(task_id)
+        return _public(row)
     result["status"] = next_status
     result["createdAt"] = now.isoformat()
     result["finishedAt"] = finished.isoformat()
@@ -1100,17 +1276,19 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
         if row is None:
             _clear_cancelled(task_id)
             return
-        if row.status == "cancelled" or _is_cancelled(task_id):
-            row.status = "cancelled"
-            row.verdict = "无法判定"
-            row.finished_at = finished
-            row.updated_at = finished
-            payload = dict(row.result_json or {})
-            payload["status"] = "cancelled"
-            payload["verdict"] = "无法判定"
-            payload["statement"] = "任务已取消，不能把未完成的比对当成一致。"
-            row.result_json = payload
-            session.commit()
+        # Terminal-state idempotency guard: late worker results MUST NOT overwrite cancelled/failed/succeeded rows
+        if row.status in {"cancelled", "failed", "succeeded"} or _is_cancelled(task_id):
+            if row.status == "cancelled" or _is_cancelled(task_id):
+                row.status = "cancelled"
+                row.verdict = "无法判定"
+                row.finished_at = row.finished_at or finished
+                row.updated_at = finished
+                payload = dict(row.result_json or {})
+                payload["status"] = "cancelled"
+                payload["verdict"] = "无法判定"
+                payload["statement"] = "任务已取消，不能把未完成的比对当成一致。"
+                row.result_json = payload
+                session.commit()
             _clear_cancelled(task_id)
             return
         result["status"] = next_status
@@ -1255,7 +1433,10 @@ def cancel_task(session: Session, task_id: str) -> dict:
         _CANCELLED.add(task_id)
         active_proc = _ACTIVE_PROCS.get(task_id)
     if active_proc is not None and active_proc.is_alive():
+        from app.services.execution_governance import terminate_process_tree
+
         try:
+            terminate_process_tree(getattr(active_proc, "pid", None), grace_seconds=0.15)
             active_proc.kill()
         except Exception:
             pass

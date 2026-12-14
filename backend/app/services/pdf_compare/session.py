@@ -315,6 +315,21 @@ class DocumentSession:
                 return arr.copy() if copy else arr
             return arr
 
+    def telemetry_snapshot(self) -> dict[str, Any]:
+        """Return render & cache telemetry snapshot for Engine v3.1 recovery candidate."""
+        with self._lock:
+            page_cnt = len(self._doc) if self._doc is not None else 0
+            return {
+                "renderBackend": self.render_backend,
+                "pageCount": int(page_cnt),
+                "renderCount": int(self.render_count),
+                "cacheHits": int(self.cache_hits),
+                "cachedEntries": len(self._render_cache),
+                "cachedBytes": int(getattr(self, "_cached_bytes", 0) or 0),
+                "maxCacheBytes": int(getattr(self, "_max_cache_bytes", 0) or 0),
+                "dhashEntries": len(getattr(self, "_dhash_cache", {})),
+            }
+
     def close(self) -> None:
         with self._lock:
             if self._doc is not None:
