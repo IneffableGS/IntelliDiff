@@ -30,6 +30,12 @@ test('U1 governance: zero retired release-blocking copy and zero unauthorized la
     if (/\brounded-(xl|2xl|3xl)\b/.test(content)) {
       radiusViolations.push(rel);
     }
+    if (/(wb-glass-panel|glass-panel|wb-card|wb-glass-well|wb-matrix-wrap)[^"\n]*\brounded-(md|lg)\b/.test(content)) {
+      radiusViolations.push(`${rel} (panel radius)`);
+    }
+    if (/borderRadius\s*:\s*['"]?(?:[5-9]|[1-9]\d)px/.test(content)) {
+      radiusViolations.push(`${rel} (inline borderRadius > 4px)`);
+    }
   }
 
   assert.deepEqual(copyViolations, [], `Found retired copy '严禁上线' in: ${copyViolations.join(', ')}`);

@@ -68,13 +68,82 @@ def evaluate_v3_perf_runs(
     }
 
 
+def run_live_api_perf_rounds(
+    *,
+    api_url: str,
+    old_pdf: Path,
+    new_pdf: Path,
+    rounds: int = 3,
+    document_type: str = "auto",
+    auth_cookie: str = "",
+    csrf_token: str = "",
+) -> list[dict[str, Any]]:
+    """Execute >=3 consecutive live end-to-end HTTP compare calls on the same hashed PDFs."""
+    import hashlib
+    import time
+    import httpx
+
+    old_bytes = old_pdf.read_bytes()
+    new_bytes = new_pdf.read_bytes()
+    pair_hash = hashlib.sha256(old_bytes + new_bytes).hexdigest()
+    headers: dict[str, str] = {}
+    cookies: dict[str, str] = {}
+    if auth_cookie:
+        cookies["civs_session"] = auth_cookie
+    if csrf_token:
+        cookies["civs_csrf"] = csrf_token
+        headers["X-CSRF-Token"] = csrf_token
+
+    runs: list[dict[str, Any]] = []
+    endpoint = api_url.rstrip("/") + "/api/v1/pdf-compare/tasks"
+    with httpx.Client(timeout=120.0, cookies=cookies) as client:
+        for idx in range(1, max(1, int(rounds)) + 1):
+            t0 = time.perf_counter()
+            resp = client.post(
+                endpoint,
+                headers=headers,
+                data={"documentType": document_type},
+                files={
+                    "old_pdf": (old_pdf.name, old_bytes, "application/pdf"),
+                    "new_pdf": (new_pdf.name, new_bytes, "application/pdf"),
+                },
+            )
+            elapsed = round(time.perf_counter() - t0, 3)
+            rss = read_process_rss_bytes()
+            runs.append(
+                {
+                    "round": idx,
+                    "phase": "cold" if idx == 1 else "warm",
+                    "httpStatus": resp.status_code,
+                    "elapsedSeconds": elapsed,
+                    "pairSha256": pair_hash,
+                    "rssMb": rss.rss_mb,
+                }
+            )
+    return runs
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="CIVS Phase 3 V3 4C/8GB performance evaluator")
-    parser.add_argument("--runs", required=True, help="Path to JSON array of timed runs")
+    parser.add_argument("--runs", default="", help="Path to JSON array of timed runs")
+    parser.add_argument("--api-url", default="", help="Live API base URL for direct end-to-end timed execution")
+    parser.add_argument("--old-pdf", default="", help="Path to authorized baseline PDF")
+    parser.add_argument("--new-pdf", default="", help="Path to authorized target PDF")
+    parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--real-sample", action="store_true")
     parser.add_argument("--target-seconds", type=float, default=30.0)
     args = parser.parse_args()
-    runs = json.loads(Path(args.runs).read_text(encoding="utf-8"))
+    if args.api_url and args.old_pdf and args.new_pdf:
+        runs = run_live_api_perf_rounds(
+            api_url=args.api_url,
+            old_pdf=Path(args.old_pdf),
+            new_pdf=Path(args.new_pdf),
+            rounds=args.rounds,
+        )
+    elif args.runs:
+        runs = json.loads(Path(args.runs).read_text(encoding="utf-8"))
+    else:
+        raise SystemExit("Provide either --runs <json> or (--api-url --old-pdf --new-pdf)")
     print(
         json.dumps(
             evaluate_v3_perf_runs(

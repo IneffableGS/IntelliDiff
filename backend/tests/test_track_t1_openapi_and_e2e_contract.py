@@ -250,3 +250,20 @@ def test_t1_live_business_paths_outbox_dedup_legal_hold_cleanup_and_batch_429(
             assert r_b429.json()["error"]["code"] == "queue_backpressure"
         finally:
             app.state.batch_queue_guard.release()
+
+
+def test_t1_openapi_v1_contract_snapshot_matches_exactly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Fail-Closed CI gate: any undocumented route addition/removal/method drift fails immediately."""
+    import json
+
+    app = _make_live_app(tmp_path, monkeypatch)
+    snap_path = Path(__file__).resolve().parent / "snapshots" / "openapi_v1_contract.json"
+    expected = json.loads(snap_path.read_text(encoding="utf-8"))
+    schema = app.openapi()["paths"]
+    actual_paths = {
+        p: sorted(m.upper() for m in ops if m.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"})
+        for p, ops in sorted(schema.items())
+        if p.startswith("/api/v1/")
+    }
+    assert actual_paths == expected["paths"]
+    assert sum(len(v) for v in actual_paths.values()) == expected["routeCount"] == 93
