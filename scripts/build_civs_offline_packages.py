@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Build self-contained air-gapped Linux x86_64 Full & Incremental Upgrade Tarballs for CIVS.
+
+Strictly excludes Docker/Compose files, Windows wheels, real PDFs, secrets (.env),
+local databases (.data), virtualenvs, and dev/test caches.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tomllib
+
+DEFAULT_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+EXTERNAL_CDN_PATTERNS = (
+    r"fonts\.googleapis\.com",
+    r"fonts\.gstatic\.com",
+    r"cdn\.jsdelivr\.net",
+    r"fontsapi\.zeoseven\.com",
+    r"unpkg\.com",
+    r"cdnjs\.cloudflare\.com",
+)
+
+DOCKER_EXCLUDE_NAMES = {
+    "Dockerfile.backend",
+    "Dockerfile.frontend",
+    "docker-compose.yml",
+    "docker-compose.oracle-thick.yml",
+    "docker-entrypoint.sh",
+    "offline-docker-verify.sh",
+    ".env",
+    "__pycache__",
+}
+
+OCR_MODEL_FILES = (
+    "det/inference.pdmodel",
+    "det/inference.pdiparams",
+    "rec/inference.pdmodel",
+    "rec/inference.pdiparams",
+    "cls/inference.pdmodel",
+    "cls/inference.pdiparams",
+    "ppocr_keys_v1.txt",
+)
+
+OCR_REQUIRED_WHEELS = (
+    "paddlepaddle-",
+    "paddleocr-",
+    "rapidocr_onnxruntime-",
+    "onnxruntime-",
+    "protobuf-",
+    "scipy-",
+    "scikit_image-",
+    "shapely-",
+    "pyclipper-",
+    "lmdb-",
+    "albumentations-",
+    "opencv_python_headless-",
+    "pillow-",
+    "cryptography-",
+    "alembic-",
+    "pymupdf-",
+    "pypdfium2-",
+)
+
+FORBIDDEN_ARCHIVE_PATTERNS = (
+    re.compile(r"(^|/)(\.env|\.data|oldContracts|newContracts|node_modules|\.venv|__pycache__)(/|$)"),
+    re.compile(r"\.pdf$", re.IGNORECASE),
+    re.compile(r"(win32|win_amd64|macosx).*\.whl$", re.IGNORECASE),
+    re.compile(r"(^|/)(Dockerfile\.|docker-compose|docker-entrypoint\.sh|offline-docker-verify\.sh)"),
+)
+
+DEPLOY_DOCS = (
+    "DEPLOY_OFFLINE_LINUX.md",
+    "INTRANET_ACCEPTANCE_1.0.0.md",
+    "mysql-schema.sql",
+    "mysql-migration-v2.sql",
+    "mysql-migration-v2-rollback.sql",
+    "architecture.md",
+    "batch-s3-layout.md",
+    "ai-base-scene-prompts.md",
+    "ai-matrix-audit.md",
+)
+
+AUDIT_DOCS = (
+    "m0_intranet_readonly_checks.sql",
+    "M0_DBA_EXECUTION_GUIDE.md",
+    "GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md",
+    "PHASE3_V1_V2_V3_ACCEPTANCE_RUNBOOK.md",
+    "OFFLINE_DEPENDENCIES_MANIFEST.json",
+)
+
+RUNTIME_SCRIPTS = (
+    "doctor.py",
+    "doctor_diagnose.py",
+    "migrate_sqlite_to_mysql.py",
+    "ocr_smoke_test.py",
+    "generate_build_manifest.py",
+    "pilot_v1_evaluator.py",
+    "intranet_v2_drill.py",
+    "target_v3_perf_acceptance.py",
+)
+
+
+def _sha256(path: pathlib.Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _to_lf(path: pathlib.Path) -> None:
+    data = path.read_bytes()
+    normalized = data.replace(b"\r\n", b"\n")
+    if normalized != data:
+        path.write_bytes(normalized)
+
+
+def _copy_tree(src: pathlib.Path, dst: pathlib.Path, *, ignore_names: set[str] | None = None) -> None:
+    ignore_names = ignore_names or set()
+
+    def _ignore(_dir: str, names: list[str]) -> set[str]:
+        return {n for n in names if n in ignore_names}
+
+    shutil.copytree(src, dst, ignore=_ignore, dirs_exist_ok=True)
+
+
+def _verify_dist(dist_dir: pathlib.Path) -> None:
+    required = [
+        dist_dir / "index.html",
+        dist_dir / "fonts" / "fonts.css",
+        dist_dir / "fonts" / "huiwen-mincho" / "result.css",
+        dist_dir / "fonts" / "genwanmin2" / "result.css",
+        dist_dir / "pdfjs" / "pdf.worker.min.mjs",
+        dist_dir / "tesseract" / "worker.min.js",
+        dist_dir / "tesseract" / "lang-data" / "chi_sim.traineddata.gz",
+        dist_dir / "tesseract" / "lang-data" / "eng.traineddata.gz",
+    ]
+    for req in required:
+        if not req.is_file():
+            raise RuntimeError(f"Missing required dist asset: {req}")
+    html = (dist_dir / "index.html").read_text(encoding="utf-8")
+    for pat in EXTERNAL_CDN_PATTERNS:
+        if re.search(pat, html):
+            raise RuntimeError(f"dist/index.html still references external CDN: {pat}")
+    for css_file in (dist_dir / "fonts").rglob("*.css"):
+        txt = css_file.read_text(encoding="utf-8")
+        if re.search(r"url\(['\"\s]*https?://", txt):
+            raise RuntimeError(f"External URL found in {css_file}")
+
+
+def _verify_wheels_and_ocr(assets_root: pathlib.Path, wheels_dir: pathlib.Path) -> int:
+    whls = sorted(wheels_dir.glob("*.whl"))
+    if not whls:
+        raise RuntimeError(f"No .whl files found in {wheels_dir}")
+    bad = [w.name for w in whls if re.search(r"(win32|win_amd64|macosx)", w.name, re.IGNORECASE)]
+    if bad:
+        raise RuntimeError(f"Non-Linux wheels detected in wheelhouse: {bad}")
+    names = [w.name.lower() for w in whls]
+    missing_wheels = [p for p in OCR_REQUIRED_WHEELS if not any(n.startswith(p) for n in names)]
+    if missing_wheels:
+        raise RuntimeError(f"Missing required Linux wheels in {wheels_dir}: {missing_wheels}")
+    model_dir = assets_root / "backend" / "vendor" / "paddleocr"
+    missing_models = [n for n in OCR_MODEL_FILES if not (model_dir / n).is_file()]
+    if missing_models:
+        raise RuntimeError(f"Missing OCR model files in {model_dir}: {missing_models}")
+    gomp = assets_root / "backend" / "vendor" / "syslibs" / "x86_64" / "libgomp.so.1"
+    if not gomp.is_file():
+        raise RuntimeError(f"Missing bundled libgomp.so.1: {gomp}")
+    return len(whls)
+
+
+def _assert_clean_stage(stage_dir: pathlib.Path) -> None:
+    violations: list[str] = []
+    for p in stage_dir.rglob("*"):
+        rel = p.relative_to(stage_dir).as_posix()
+        for pat in FORBIDDEN_ARCHIVE_PATTERNS:
+            if pat.search(rel):
+                violations.append(rel)
+                break
+    if violations:
+        raise RuntimeError(f"Forbidden files detected in stage {stage_dir}: {violations[:10]}")
+
+
+def _git_build_identity(src_root: pathlib.Path, engine_version: str) -> dict:
+    try:
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(src_root), stderr=subprocess.DEVNULL
+        ).decode("utf-8").strip()
+        dirty = bool(
+            subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=str(src_root), stderr=subprocess.DEVNULL
+            ).decode("utf-8").strip()
+        )
+    except Exception:
+        sha = None
+        dirty = True
+    return {
+        "schemaVersion": "build-manifest-v1.0",
+        "engineVersion": engine_version,
+        "gitCommitSha": sha,
+        "dirty": dirty,
+        "buildTimestamp": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+
+
+def _stage_common_runtime(src_root: pathlib.Path, dist_src: pathlib.Path, stage_dir: pathlib.Path, build_manifest: dict) -> str:
+    _copy_tree(dist_src, stage_dir / "dist")
+    for directory in ("app", "alembic"):
+        _copy_tree(
+            src_root / "backend" / directory,
+            stage_dir / "backend" / directory,
+            ignore_names={"__pycache__", ".env"},
+        )
+    for filename in ("pyproject.toml", "alembic.ini"):
+        shutil.copy2(src_root / "backend" / filename, stage_dir / "backend" / filename)
+
+    (stage_dir / "docs" / "audit").mkdir(parents=True, exist_ok=True)
+    for doc_name in DEPLOY_DOCS:
+        p = src_root / "docs" / doc_name
+        if p.is_file():
+            shutil.copy2(p, stage_dir / "docs" / doc_name)
+    for doc_name in AUDIT_DOCS:
+        p = src_root / "docs" / "audit" / doc_name
+        if p.is_file():
+            shutil.copy2(p, stage_dir / "docs" / "audit" / doc_name)
+    shutil.copy2(src_root / "docs" / "DEPLOY_OFFLINE_LINUX.md", stage_dir / "DEPLOY_OFFLINE_LINUX.md")
+
+    (stage_dir / "scripts").mkdir(parents=True, exist_ok=True)
+    for sc in RUNTIME_SCRIPTS:
+        p = src_root / "scripts" / sc
+        if p.is_file():
+            shutil.copy2(p, stage_dir / "scripts" / sc)
+
+    _copy_tree(src_root / "deploy", stage_dir / "deploy", ignore_names=DOCKER_EXCLUDE_NAMES)
+    shutil.copy2(src_root / "start.sh", stage_dir / "start.sh")
+    shutil.copy2(src_root / ".env.example", stage_dir / ".env.example")
+
+    for sh in [stage_dir / "start.sh", *stage_dir.glob("deploy/*.sh")]:
+        if sh.is_file():
+            _to_lf(sh)
+
+    (stage_dir / "BUILD_MANIFEST.json").write_bytes(
+        (json.dumps(build_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    )
+
+    backend_ver = tomllib.loads((stage_dir / "backend" / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    frontend_ver = json.loads((src_root / "package.json").read_text(encoding="utf-8"))["version"]
+    if backend_ver != frontend_ver:
+        raise RuntimeError(f"Version mismatch: backend={backend_ver} vs frontend={frontend_ver}")
+    return backend_ver
+
+
+def _write_checksums_and_tar(stage_dir: pathlib.Path, stage_name: str, archive_path: pathlib.Path, extra_meta: dict) -> dict:
+    _assert_clean_stage(stage_dir)
+    entries = [
+        f"{_sha256(path)}  {path.relative_to(stage_dir).as_posix()}\n"
+        for path in sorted(stage_dir.rglob("*"))
+        if path.is_file()
+    ]
+    payload_id = hashlib.sha256("".join(entries).encode("utf-8")).hexdigest()
+    release = dict(extra_meta)
+    release["payloadSha256"] = payload_id
+    release["bundleVersion"] = f"{extra_meta['applicationVersion']}+{payload_id[:12]}"
+    rel_file = stage_dir / "RELEASE.json"
+    rel_file.write_bytes((json.dumps(release, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    entries.append(f"{_sha256(rel_file)}  RELEASE.json\n")
+    (stage_dir / "SHA256SUMS").write_bytes("".join(entries).encode("utf-8"))
+
+    def _tar_filter(info: tarfile.TarInfo) -> tarfile.TarInfo:
+        if info.name.endswith(".sh"):
+            info.mode = 0o755
+        return info
+
+    tmp = archive_path.with_suffix(".tmp")
+    with tarfile.open(tmp, "w:gz", compresslevel=6) as tf:
+        tf.add(stage_dir, arcname=stage_name, filter=_tar_filter)
+    digest = _sha256(tmp)
+    tmp.replace(archive_path)
+    sha_path = archive_path.parent / f"{archive_path.name}.sha256"
+    sha_path.write_bytes(f"{digest}  {archive_path.name}\n".encode("utf-8"))
+    return {
+        "archivePath": str(archive_path),
+        "sha256Path": str(sha_path),
+        "sizeBytes": archive_path.stat().st_size,
+        "sha256": digest,
+        "bundleVersion": release["bundleVersion"],
+        "fileCount": len(entries),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source-dir", default=str(DEFAULT_ROOT), help="Clean git checkout directory for source code")
+    parser.add_argument("--assets-dir", default=str(DEFAULT_ROOT), help="Directory containing vendor/wheels, paddleocr, syslibs, offline_wheels")
+    parser.add_argument("--dist-dir", default=str(DEFAULT_ROOT / "dist"), help="Pre-built frontend dist/ directory")
+    parser.add_argument("--out-dir", default=str(DEFAULT_ROOT / "dist-offline"), help="Output directory for tarballs")
+    parser.add_argument("--engine-version", default="engine-v3.1-recovery-rc1")
+    parser.add_argument("--skip-build", action="store_true")
+    args = parser.parse_args(argv)
+
+    src_root = pathlib.Path(args.source_dir).resolve()
+    assets_root = pathlib.Path(args.assets_dir).resolve()
+    dist_src = pathlib.Path(args.dist_dir).resolve()
+    out_dir = pathlib.Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if not args.skip_build:
+        npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
+        subprocess.run([npm_cmd, "run", "build"], cwd=str(src_root), check=True)
+        dist_src = src_root / "dist"
+
+    _verify_dist(dist_src)
+    build_manifest = _git_build_identity(src_root, args.engine_version)
+
+    # 1. Full Offline Deployment Tarball
+    full_stage_name = "civs-linux-x86_64-offline-full"
+    full_stage = out_dir / f".stage-{full_stage_name}"
+    if full_stage.exists():
+        shutil.rmtree(full_stage)
+    full_stage.mkdir(parents=True)
+
+    version = _stage_common_runtime(src_root, dist_src, full_stage, build_manifest)
+    for directory in ("vendor/paddleocr", "vendor/syslibs"):
+        _copy_tree(assets_root / "backend" / directory, full_stage / "backend" / directory, ignore_names={"__pycache__"})
+
+    wheel_src = assets_root / "backend" / "vendor" / "wheels"
+    wheel_dst = full_stage / "backend" / "vendor" / "wheels"
+    wheel_dst.mkdir(parents=True, exist_ok=True)
+    for whl in sorted(wheel_src.glob("*.whl")):
+        shutil.copy2(whl, wheel_dst / whl.name)
+    whl_count = _verify_wheels_and_ocr(assets_root, wheel_dst)
+
+    py_tar = assets_root / "offline_wheels" / "python-3.11.18-linux-x86_64.tar.gz"
+    if not py_tar.is_file():
+        raise RuntimeError(f"Missing bundled Python archive: {py_tar}")
+    (full_stage / "vendor").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(py_tar, full_stage / "vendor" / py_tar.name)
+
+    full_archive = out_dir / f"civs-{version}-linux-x86_64-offline-full.tar.gz"
+    full_info = _write_checksums_and_tar(
+        full_stage,
+        full_stage_name,
+        full_archive,
+        {
+            "packageType": "full",
+            "applicationVersion": version,
+            "engineVersion": build_manifest["engineVersion"],
+            "gitCommitSha": build_manifest["gitCommitSha"],
+            "dirty": build_manifest["dirty"],
+            "platform": "linux-x86_64",
+            "minGlibc": "2.27",
+            "pythonVersion": "3.11.18",
+            "wheelCount": whl_count,
+        },
+    )
+    shutil.rmtree(full_stage)
+
+    # 2. Incremental Upgrade Tarball
+    upg_stage_name = "civs-linux-x86_64-offline-upgrade"
+    upg_stage = out_dir / f".stage-{upg_stage_name}"
+    if upg_stage.exists():
+        shutil.rmtree(upg_stage)
+    upg_stage.mkdir(parents=True)
+
+    _stage_common_runtime(src_root, dist_src, upg_stage, build_manifest)
+    upgrade_manifest = {
+        "schemaVersion": "civs-upgrade-manifest-v1.0",
+        "applicationVersion": version,
+        "engineVersion": build_manifest["engineVersion"],
+        "gitCommitSha": build_manifest["gitCommitSha"],
+        "dirty": build_manifest["dirty"],
+        "replacedPaths": [
+            "backend/app",
+            "backend/alembic",
+            "backend/alembic.ini",
+            "backend/pyproject.toml",
+            "dist",
+            "deploy",
+            "scripts",
+            "start.sh",
+            "BUILD_MANIFEST.json",
+        ],
+        "preservedPaths": [
+            ".env",
+            ".data",
+            "backend/.venv",
+            "backend/vendor/wheels",
+            "backend/vendor/paddleocr",
+            "backend/vendor/syslibs",
+            "vendor/python",
+        ],
+        "dependencyDelta": {
+            "newPackagesRequired": [],
+            "notes": "Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
+        },
+        "databaseMigrationRequired": {
+            "alembicRevisions": ["20261213_0003", "20261213_0004", "20261213_0005", "20261213_0006", "20261213_0007"],
+            "gateRequired": "Gate B DBA readonly SQL + approval required before executing alembic upgrade on production MySQL.",
+            "externalDatabases": "NEVER run CIVS Alembic migrations against external Oracle or external MySQL business databases.",
+        },
+        "newEnvVarsToReview": [
+            "SECRET_ENCRYPTION_KEY",
+            "SECRET_ENCRYPTION_KID",
+            "PDF_DOWNLOAD_ALLOWED_DOMAINS",
+            "OCR_DET_MAX_SIDE_LEN=2000",
+            "COOKIE_SECURE",
+            "S3_BYPASS_PROXY",
+            "S3_VERIFY_SSL",
+            "S3_CA_BUNDLE",
+            "DATABASE_AUTO_MIGRATE=false",
+        ],
+    }
+    (upg_stage / "UPGRADE_MANIFEST.json").write_bytes(
+        (json.dumps(upgrade_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    )
+    upg_archive = out_dir / f"civs-{version}-linux-x86_64-offline-upgrade.tar.gz"
+    upg_info = _write_checksums_and_tar(
+        upg_stage,
+        upg_stage_name,
+        upg_archive,
+        {
+            "packageType": "incremental_upgrade",
+            "applicationVersion": version,
+            "engineVersion": build_manifest["engineVersion"],
+            "gitCommitSha": build_manifest["gitCommitSha"],
+            "dirty": build_manifest["dirty"],
+            "platform": "linux-x86_64",
+            "minGlibc": "2.27",
+            "pythonVersion": "3.11.18",
+        },
+    )
+    shutil.rmtree(upg_stage)
+
+    summary = {"full": full_info, "upgrade": upg_info}
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "civs-engine-recovery-manifest-v1.0",
+  "candidateVersion": "engine-v3.1-recovery-rc1",
+  "replacesOriginalRc1": false,
+  "originalManifestPreserved": "docs/audit/M0_BASELINE_INTEGRITY_MANIFEST.json",
+  "generatedAt": "2026-12-14T05:28:07.814211Z",
+  "recoveryBranch": "candidate/engine-v3.1-recovery-win",
+  "summary": {
+    "purpose": "Independent Engine v3.1 recovery candidate restoring DocumentSession.telemetry_snapshot(), PyMuPDF get_texttrace() vector_occlusion, and native Windows conditional resource/Win32 Job Object governance without impersonating original engine-v3.1-accuracy-rc1.",
+    "controlledEvalMetrics": {
+      "recall": "19/19 (100%)",
+      "eventPrecision": "19/19 (100%)",
+      "f1": "100%",
+      "fragmentationRate": "0%",
+      "v31TestSuite": "29/29 passed (zero stubs)"
+    },
+    "linuxNativeVerification": "BLOCKED / NOT VERIFIED (no native Linux/WSL distro on build host)"
+  },
+  "files": [
+    {
+      "path": "backend/app/services/pdf_compare/session.py",
+      "sizeBytes": 14486,
+      "sha256": "ff713070665f5f60e932288ae5977c13ee493ce4bc957b653e6255cb929e9c01"
+    },
+    {
+      "path": "backend/app/services/pdf_compare/extract.py",
+      "sizeBytes": 70252,
+      "sha256": "8b5d606ddaf35711b63d2c7f32df34a24d8f6586cdfd7d655866cab3527c86db"
+    },
+    {
+      "path": "backend/app/services/pdf_compare/engine.py",
+      "sizeBytes": 98209,
+      "sha256": "e81e051b4d1fd0f084e68b12ff06dbb84e496dac3c5d40869481d60cae0e1de1"
+    },
+    {
+      "path": "backend/app/services/pdf_compare/coverage_contract.py",
+      "sizeBytes": 11703,
+      "sha256": "c007bc99168af8a3704beae4fd8d1713a37a5d4e01bc093d205e37ae7640d3f2"
+    },
+    {
+      "path": "backend/app/services/pdf_compare/difference_events.py",
+      "sizeBytes": 37256,
+      "sha256": "3036b7ec1bdce82790c3e3042b1e3fd07bbebb383f0b0f52ddc768402ad570b1"
+    },
+    {
+      "path": "backend/app/services/pdf_compare/formula_ir.py",
+      "sizeBytes": 10756,
+      "sha256": "7c94d4880dc42d1a65fcc2c332a3deaa701608acf49349216605edcc574b3332"
+    },
+    {
+      "path": "backend/app/services/pdf_compare/routing.py",
+      "sizeBytes": 10166,
+      "sha256": "6b3dbc3ee2b675d4fba5493e34bf47005ea280ef87e1ec35b6042fc949be2a42"
+    },
+    {
+      "path": "backend/app/services/pdf_compare/semantic_roi_visual.py",
+      "sizeBytes": 23130,
+      "sha256": "0ce6e114dd359678ed9d998f7f124430932cb814a28a33d8a36d50f28a8ca310"
+    },
+    {
+      "path": "backend/app/services/execution_governance.py",
+      "sizeBytes": 107439,
+      "sha256": "885f95d2f44e4ef5f39f13a89bbfa689f9c17d9adbeea8eb36c8d21c5ae94e74"
+    },
+    {
+      "path": "backend/app/services/engine_version.py",
+      "sizeBytes": 5033,
+      "sha256": "2bd554fac853c3b9c86eca9c098f9d884aba42c746407a88d65ae6a8a2478cf3"
+    }
+  ]
+}

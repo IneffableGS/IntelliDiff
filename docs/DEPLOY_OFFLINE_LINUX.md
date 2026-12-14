@@ -1,16 +1,16 @@
 # Print-Platform (CIVS) 无网络 Linux 服务器离线部署手册
 
-本文档面向**完全不联网（无外网访问）**的 Linux x86_64 生产或测试服务器，覆盖从**准备机离线打包**到**目标服务器安装、数据库初始化/升级、服务启动（systemd 服务名：`civs`）、Nginx 反向代理、健康检查、运维启停及故障排查**的完整操作流程。
+本文档面向**完全不联网（无外网访问）**的 Linux x86_64 生产或测试服务器（传统原生离线部署，**不使用 Docker / Docker Compose / CI-CD**，**不要求服务器联网、Git 或 Node.js**），覆盖从**准备机离线打包**到**目标服务器安装、数据库初始化/Alembic 审批升级、服务启动（支持 `systemd` 与非 root `nohup`）、健康检查、运维启停、增量升级/回滚及 V1/V2/V3 验收**的完整操作流程。
 
-已部署实例需要替换整版应用时，直接按[第九节第 4 项](#4-现有实例整包升级与回滚)执行。首装按第三至八节执行。
+已部署实例需要升级时，可直接按[第九节第 4 项](#4-现有实例增量升级整包升级与回滚)执行（推荐使用增量升级包 `civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz`）。首装按第三至八节执行。
 
 > **网络边界总览**
 >
 > | 阶段 | 执行位置 | 网络要求 | 说明 |
 > |---|---|---|---|
-> | 阶段 A：准备与构建 | 开发机 / 联网打包机 | **【需联网准备】**（离线素材齐备后可离线构建） | 构建前端 `dist/`，用 `build_offline_bundle.py` 校验 Linux wheels、Python 3.11.18、OCR 模型和 `libgomp.so.1` |
-> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `print-platform-linux-x86_64-offline.tar.gz` 和同名 `.sha256` 文件。已有实例先解压到独立目录。 |
-> | 阶段 C：安装、配置、建库、启动、验收、运维 | 目标 Linux 服务器 | **【完全离线】** | 全程不访问 PyPI、npm、GitHub、CDN 或任何外网地址 |
+> | 阶段 A：准备与构建 | 开发机 / 联网打包机 | **【需联网准备】**（离线素材齐备后可离线构建） | 构建前端 `dist/`，用 `scripts/build_civs_offline_packages.py` 校验 99 个 Linux wheels、Python 3.11.18、OCR 模型和 `libgomp.so.1`，生成全量包与增量升级包 |
+> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `civs-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（增量升级）及同名 `.sha256` 文件 |
+> | 阶段 C：安装、配置、建库、启动、验收、运维 | 目标 Linux 服务器 | **【完全离线】** | 全程不访问 PyPI、npm、GitHub、CDN 或任何外网地址；不使用 `--index-url`，全程 `--no-index` |
 
 ---
 
@@ -38,13 +38,25 @@
 
 ### 3. 执行用户与权限约定
 
-- 本手册全程使用 **`root`** 用户执行安装、解压、环境配置、服务启停及 `systemd` / Nginx 配置（无需额外创建运维账号）。
+CIVS 原生离线部署同时支持**有 root/sudo（systemd 托管）**与**无 root/sudo（普通业务账号 + `nohup` 后台托管）**两种模式：
+
+| 模式 | 执行账号 | 默认部署目录 | 服务管理方式 | 是否需要管理员配合 |
+|---|---|---|---|---|
+| 生产推荐（有 root/sudo） | `root` 或具备 `sudo` 权限账号 | `/civs` | `bash deploy/offline-service.sh {start\|restart\|deploy}`（`systemd` 单元 `civs.service`） | 仅需 DBA 配合主库 DDL 及运维开放端口 |
+| 非 root 业务账号模式 | 普通应用账号（如 `ruiapp`） | `/home/ruiapp/civs`（或业务用户可写目录） | `bash deploy/offline-nohup.sh {start\|stop\|restart\|status\|logs}` | **无需 root 即可安装 Python/wheels/OCR 并启动服务**；仅在缺少系统级 `libaio`/`libnsl`（Oracle Thick）或需开防火墙端口时联系管理员 |
+
+> **说明**：离线包内置 `Python 3.11.18` 与 `backend/vendor/syslibs/x86_64/libgomp.so.1`，非 root 用户解压至自有目录即可直接执行 `./deploy/offline-install.sh` 完成离线安装。
 
 ---
 
 ## 二、离线部署包结构说明
 
-解压 `print-platform-linux-x86_64-offline.tar.gz` 后，目录结构如下：
+本版本提供两类离线压缩包（均**不包含** Docker/Compose 文件、Windows wheel、真实保单 PDF、`.env` 凭据或 `.data` 本地数据）：
+
+1. **完整离线部署包**：`civs-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
+2. **增量升级包**：`civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
+
+解压完整部署包后，核心目录结构如下：
 
 ```text
 print-platform-offline/
@@ -106,40 +118,30 @@ print-platform-offline/
 - `backend/vendor/paddleocr/{det,rec,cls}/inference.pd{model,iparams}` 与 `ppocr_keys_v1.txt`
 - `backend/vendor/syslibs/x86_64/libgomp.so.1`
 
-### 2. 【准备机】生成最新离线部署包与校验文件
+### 2. 【准备机】生成最新全量部署包与增量升级包
 
 > **执行用户**：普通开发/构建用户（无需 root）；**前置条件**：准备机已安装 Python 3.11+ 和 Node.js 22+（若已提前 `npm run build` 生成最新 `dist/`，可加 `--skip-build`）。
 
 ```bash
-# 在仓库根目录执行（自动执行 npm run build、零外链校验、OCR 资产完整性校验、统一 LF 换行并打包）
-python3 scripts/build_offline_bundle.py
+# 在仓库根目录执行（自动构建前端、校验零外链、校验 99 个 Linux wheel 与 OCR 模型、剔除 Docker 文件、统一 LF 换行，同时产出全量包与增量升级包）
+python3 scripts/build_civs_offline_packages.py
 ```
 
 如已在准备机完成 `npm run build`，可跳过前端重构建直接打包：
 
 ```bash
-python3 scripts/build_offline_bundle.py --skip-build
+python3 scripts/build_civs_offline_packages.py --skip-build
 ```
 
 产物位于 `dist-offline/`：
-- `dist-offline/print-platform-linux-x86_64-offline.tar.gz`
-- `dist-offline/print-platform-linux-x86_64-offline.tar.gz.sha256`
+- `dist-offline/civs-1.0.0-linux-x86_64-offline-full.tar.gz` 与 `.sha256`（完整离线部署包）
+- `dist-offline/civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 与 `.sha256`（增量升级包）
 
-> **打包说明**：脚本内置硬校验，若 `dist/` 含任何外网 CDN 链接、或缺少任一字体/PDF.js/Tesseract/OCR 模型/关键 wheel/`libgomp.so.1`，会直接报错中止，防止产出残缺离线包。同时会强制将所有 `.sh` 脚本转为 Unix LF 换行并赋予 `0755` 权限。
+> **打包硬守卫**：脚本在打包前自动拦截任何外网 CDN 引用、Windows/macOS wheel、Docker/Compose 文件、`.env`、`.data/`、真实 `.pdf` 及缺失的 OCR 模型/`libgomp.so.1`，同时强制将所有 `.sh` 转为 Unix LF 并赋权 `0755`，生成 `BUILD_MANIFEST.json`、`RELEASE.json` 与完整 `SHA256SUMS`。
 
-### 3. 【可选·仅 Docker 离线场景，需联网构建镜像】
+### 3. 部署方式说明（非容器化）
 
-本手册默认且**强烈推荐宿主机离线包部署**（零容器依赖、自带完整 PaddleOCR）。如业务强制使用 Docker Compose，**严禁**在无网服务器上运行 `docker compose up --build`（`Dockerfile.backend` 含 `apt-get` 且默认不装 OCR 栈，`Dockerfile.frontend` 含 `npm ci`）。必须先在联网机器构建/拉取镜像并导出，再传入离线服务器加载：
-
-```bash
-# 【联网构建机】构建并导出镜像（示例）
-docker pull --platform linux/amd64 mysql:8.0
-docker compose --env-file .env -f deploy/docker-compose.yml build
-docker save -o print-platform-images.tar mysql:8.0 print-platform-api:latest print-platform-web:latest
-
-# 【完全离线目标服务器】加载镜像
-docker load -i print-platform-images.tar
-```
+公司内网统一采用上述**传统 Linux 原生离线压缩包部署**，**不使用 Docker、Docker Compose、容器镜像或 CI/CD**。仓库中保留的历史 Docker 文件仅供本地参考，不会打包进入内网部署压缩包。
 
 ---
 
@@ -261,6 +263,23 @@ PUB_EMAIL_USE_APP_DB=false
 # MODEL_APP_ID="aikb"
 # MODEL_CLIENT_KEY=""
 # MODEL_CLIENT_SEC=""
+
+# === 8. Phase 0–3 安全治理与 OCR/S3/数据库运行参数 ===
+# 禁止生产启动时隐式自动执行 DDL，须由 DBA 审批后通过 Alembic 迁移
+DATABASE_AUTO_MIGRATE="false"
+# PaddleOCR 文本检测最大边长（按 Roadmap / O1 契约恢复为 2000）
+OCR_DET_MAX_SIDE_LEN="2000"
+# SMTP / 敏感凭据 AES-256-GCM 加密主密钥（须由安全运维提供 32 字节 Base64 密钥，严禁使用示例值）
+# SECRET_ENCRYPTION_KEY=""
+# SECRET_ENCRYPTION_KID="k1"
+# SSRF 下载域名白名单（逗号分隔；未配置时按 Fail-Closed 拦截内网/环回/元数据地址）
+# PDF_DOWNLOAD_ALLOWED_DOMAINS=""
+# HTTPS 场景下开启 Secure Cookie（纯内网 HTTP 入口可设为 false）
+COOKIE_SECURE="false"
+# S3 代理绕过与 TLS 校验（私有 CA 证书路径按实际内网配置）
+S3_BYPASS_PROXY="true"
+S3_VERIFY_SSL="true"
+# S3_CA_BUNDLE="/etc/pki/tls/certs/ca-bundle.crt"
 ```
 
 > **说明**：`start.sh` 在脚本开头即自动加载 `.env`（且命令行显式传入的环境变量优先级更高），并会自动创建 `.data/diagnostics` 等本地目录；`PDF_COMPARE_DIR`、`EVIDENCE_DIR`、`DOWNLOADED_NEW_PDF_DIR` 均由应用在写入时自动创建。
@@ -371,12 +390,29 @@ mysql -h 127.0.0.1 -P 3306 -u root -p ppf < docs/mysql-migration-v2.sql
 3. **启动前复核架构**。使用发布包的 `doctor.py diagnose --check mysql` 检查登录和架构版本。默认 `DATABASE_AUTO_MIGRATE=false` 时启动会校验已部署的 MySQL 架构，迁移由 DBA 按该版本的 SQL 完成。
 
 4. **如需回滚**：仅支持用升级前 `mysqldump` 全量恢复。`docs/mysql-migration-v2-rollback.sql` **故意不执行 DROP COLUMN**；执行该文件只会输出备份恢复指引。
+### 场景 B-2：Alembic 统一迁移链（`20261213_0001` → `20261213_0007`，Gate B 审批后执行）
+
+> **强制红线**：
+> - CIVS Alembic 迁移**仅作用于 CIVS 自身远程 MySQL 运行库**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。
+> - 生产库执行 `alembic upgrade` 前，必须先由 DBA 在目标库执行 `docs/audit/m0_intranet_readonly_checks.sql`（零写只读 SQL 套件）并按 `docs/audit/M0_DBA_EXECUTION_GUIDE.md` 与 `docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md` 完成 Gate B 证据回收与变更审批。
+
+```bash
+cd /civs/backend
+# 1) 只读查看当前迁移状态（不修改库）
+.venv/bin/python -m alembic current
+.venv/bin/python -m alembic heads
+# 2) 离线导出待执行 DDL SQL 供 DBA 审核
+.venv/bin/python -m alembic upgrade head --sql > /tmp/civs_alembic_0007.sql
+# 3) 获 DBA 书面批准并完成 mysqldump 备份后执行升级
+# .venv/bin/python -m alembic upgrade head
+```
+
 ### 场景 C：无 MySQL 的纯离线单机验证（SQLite）
 
-无需手工建库。在 `.env` 中配置：
+无需手工建库。在 `.env` 中配置（注意 Linux 绝对路径为四斜杠）：
 
 ```dotenv
-DATABASE_URL="mysql+pymysql://verify:CHANGE_ME@10.0.141.83:3306/ppf?charset=utf8mb4"
+DATABASE_URL="sqlite+pysqlite:////civs/.data/print_platform.db"
 ```
 
 应用启动时 `ensure_schema()` 会自动建表并开启 WAL 模式。后续若切换回 MySQL，可用自带工具幂等迁移历史数据：
@@ -434,6 +470,19 @@ bash deploy/offline-service.sh start
 重复执行 `start` 会复用健康的、已由 `civs.service` 管理的实例。把已经解压并配置好的目录安装或升级到同一实例时，可执行 `./deploy/offline-install.sh --deploy`，将停止、释放端口、离线依赖安装、启动和健康检查串起来。该命令不会解压应用整包或执行数据库迁移。只改 `.env` 时使用 `bash deploy/offline-service.sh restart`。
 
 所有命令都以监听进程归属明确且 `/api/v1/health` 返回 `data.ok=true` 为启动成功标准。`systemctl status` 显示 `active (running)` 时，应用可能仍在初始化。应用就绪后继续执行第八节的全量离线验收。
+
+### 3.2 非 root / 无 systemd 环境后台常驻运行（`nohup` 模式）
+
+若部署账号无 `root`/`sudo` 权限，或服务器不使用 `systemd`，可使用内置 `deploy/offline-nohup.sh` 管理后台进程（PID 与日志位于 `.data/diagnostics/`）：
+
+```bash
+cd /home/ruiapp/civs   # 替换为实际部署目录
+bash deploy/offline-nohup.sh start
+bash deploy/offline-nohup.sh status
+bash deploy/offline-nohup.sh logs
+bash deploy/offline-nohup.sh restart
+bash deploy/offline-nohup.sh stop
+```
 
 ### 4. 前置 Nginx 反向代理（可选，宿主机配置）
 
@@ -563,6 +612,20 @@ backend/.venv/bin/python scripts/doctor.py diagnose --check policy --policy-file
 2. 打开浏览器开发者工具 **Network** 面板刷新页面，确认无指向公网域名的请求，所有 `/fonts/*`、`/pdfjs/*`、`assets/*` 状态为 `200`；
 3. 上传一对测试用旧/新保单 PDF 执行双版本比对，确认可正常完成并展示差异与页面渲染。
 
+### 5. Phase 3 正式验收工具（V1 / V2 / V3）
+
+按 `docs/audit/PHASE3_V1_V2_V3_ACCEPTANCE_RUNBOOK.md` 在目标内网环境执行三项正式验收（均支持 `--help` 查看参数）：
+
+```bash
+cd /civs
+# V2：内网全依赖联调与只读诊断（MySQL / Oracle / S3 / SMTP / AI）
+backend/.venv/bin/python scripts/intranet_v2_drill.py --env-file .env --output .data/diagnostics/v2_drill_report.json
+# V1：获批真实样本双盲 Pilot 精度评测
+backend/.venv/bin/python scripts/pilot_v1_evaluator.py --help
+# V3：目标机 4C/8GB 端到端 3 轮性能与资源验收
+backend/.venv/bin/python scripts/target_v3_perf_acceptance.py --help
+```
+
 ---
 
 ## 九、阶段 G：停止、重启、日志查看与版本升级（完全离线）
@@ -611,7 +674,37 @@ tail -n 100 /civs/.data/diagnostics/latest.txt
 tail -f /civs/.data/diagnostics/server.log
 ```
 
-### 4. 现有实例整包升级与回滚
+### 4. 现有实例增量升级、整包升级与回滚
+
+#### 4.0 推荐：使用增量升级包（保留 `.env`、`.data/`、OCR 模型与 `.venv`）
+
+当目标服务器已部署旧版 CIVS 且底层 Python 3.11.18 与 99 个离线 wheel 均已就绪时，优先上传增量升级包 `civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 及 `.sha256`：
+
+```bash
+cd /home/ruiapp
+sha256sum --check --strict civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
+mkdir -p /tmp/civs-upgrade
+tar -xzf civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/civs-upgrade --strip-components=1
+
+# 1) 停止旧服务（按实际运行方式二选一）
+#    systemd: sudo systemctl stop civs
+#    nohup  : cd /civs && bash deploy/offline-nohup.sh stop
+
+# 2) 执行增量升级（自动校验 SHA256SUMS、自动备份旧运行文件至 /civs/.upgrade_backups/<STAMP>，绝不触碰 .env / .data / OCR 模型）
+cd /tmp/civs-upgrade
+bash deploy/offline-upgrade.sh /civs
+
+# 3) 如需 MySQL 迁移，先由 DBA 按第六节 B-2 审批执行 Alembic 升级
+# 4) 重启服务并验收
+cd /civs
+bash deploy/offline-service.sh start    # 或非 root: bash deploy/offline-nohup.sh start
+./deploy/offline-verify.sh http://127.0.0.1:8011
+
+# 5) 若验收失败，一键回滚运行文件（保留 .env 与 .data；涉及 DB 迁移需 DBA 先核对兼容性）
+# cd /civs && bash deploy/offline-rollback.sh <STAMP>
+```
+
+以下为整包目录切换与回滚流程（适用于需重建 Python 虚拟环境或全量替换依赖的场景）：
 
 以下示例适用于由 systemd 托管、安装在普通目录 `/civs`、监听 `8011` 的 Linux x86_64 实例。维护命令在目标机的同一个 root Bash 会话中执行，任何一步失败先处理故障或按下文回滚。若现场使用其他路径、端口或运行账号，以实际 unit 为准。若应用目录本身是挂载点或软链接，保留现有存储布局，并按现场的挂载或版本切换方式替换应用。容器部署走第三节的镜像构建、导出和加载流程，切换已核验的新镜像并保留现有卷，勿使用下面的宿主机目录切换命令。
 

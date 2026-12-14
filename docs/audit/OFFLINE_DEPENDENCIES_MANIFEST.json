@@ -1,0 +1,2108 @@
+{
+  "schemaVersion": "civs-offline-deps-v1.0",
+  "generatedAt": "2026-12-14T05:25:37.765790Z",
+  "targetPlatform": {
+    "os": "Linux",
+    "arch": "x86_64",
+    "minGlibc": "2.27",
+    "testedDistros": [
+      "Kylin V10 SP2/SP3 (glibc 2.28)",
+      "Rocky/RHEL/Alma 8+",
+      "openEuler 20.03+",
+      "Ubuntu 18.04+"
+    ],
+    "pythonVersion": "3.11.18 (bundled standalone cp311)"
+  },
+  "summary": {
+    "wheelCount": 99,
+    "totalWheelBytes": 408708644,
+    "windowsWheelsCount": 0,
+    "corruptedWheelsCount": 0,
+    "missingDirectDependencies": [],
+    "missingTransitiveDependencies": [],
+    "intentionallyExcluded": [
+      "opencv-python",
+      "opencv-contrib-python (replaced by opencv-python-headless)"
+    ],
+    "ocrModelFilesCount": 10,
+    "totalOcrModelBytes": 18059095,
+    "runtimeAssetsCount": 2
+  },
+  "runtimeAssets": [
+    {
+      "category": "python_runtime",
+      "filename": "python-3.11.18-linux-x86_64.tar.gz",
+      "path": "offline_wheels/python-3.11.18-linux-x86_64.tar.gz",
+      "sizeBytes": 49244720,
+      "sha256": "ac0b758b6ae4ba1cb87f7091eb6bb17c9a383a9bcdb5c18493cdd4f34e35ae8c",
+      "compat": "linux-x86_64, glibc>=2.17",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "syslib",
+      "filename": "libgomp.so.1",
+      "path": "backend/vendor/syslibs/x86_64/libgomp.so.1",
+      "sizeBytes": 234600,
+      "sha256": "438a3ec777d48a120e21abc644a5e5f140831620dff0ad9f99b941ba9692a76d",
+      "compat": "linux-x86_64 (ELF64)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    }
+  ],
+  "ocrModels": [
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdiparams",
+      "path": "backend/vendor/paddleocr/cls/inference.pdiparams",
+      "sizeBytes": 539978,
+      "sha256": "d1efda1b80e174b4fcb168a035ac96c1af4938892bd86a55f300a6027105d08c",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdiparams.info",
+      "path": "backend/vendor/paddleocr/cls/inference.pdiparams.info",
+      "sizeBytes": 18545,
+      "sha256": "ee0c2eaa4c09814802bf520c01dfdbc1345dc2879dc9e67424d32c7b0ee88e59",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdmodel",
+      "path": "backend/vendor/paddleocr/cls/inference.pdmodel",
+      "sizeBytes": 1624487,
+      "sha256": "3c4337ec61722a20b1dca2e5bfaffc313c0592bc89ad6e0d45168224186f6683",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdiparams",
+      "path": "backend/vendor/paddleocr/det/inference.pdiparams",
+      "sizeBytes": 4692937,
+      "sha256": "49ee815e30cff43cb1057d33bf0d94193e4d4f1ae28451cad15b40be830df915",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdiparams.info",
+      "path": "backend/vendor/paddleocr/det/inference.pdiparams.info",
+      "sizeBytes": 23580,
+      "sha256": "4e0f29e5fa476126f9efe0dc69f7ca7be960705ad549385d30c9604193463e69",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdmodel",
+      "path": "backend/vendor/paddleocr/det/inference.pdmodel",
+      "sizeBytes": 166367,
+      "sha256": "2ad68ed2768fe6c41166a5bc64680cc9f445390acb6528da449a4db2f7b90e14",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "ppocr_keys_v1.txt",
+      "path": "backend/vendor/paddleocr/ppocr_keys_v1.txt",
+      "sizeBytes": 26250,
+      "sha256": "a1c84d9bdb9ab29043c58896224d32941783eb821629618416dcb08f12886492",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdiparams",
+      "path": "backend/vendor/paddleocr/rec/inference.pdiparams",
+      "sizeBytes": 10766823,
+      "sha256": "a6dbfa63e7ee161688523c954e9e293f77dc24044db81e836ff9c7f103fd191a",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdiparams.info",
+      "path": "backend/vendor/paddleocr/rec/inference.pdiparams.info",
+      "sizeBytes": 30643,
+      "sha256": "0706cc669bdce382f582c139906076b170b112c51bf32573fe43438025777f12",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    },
+    {
+      "category": "ocr_model",
+      "filename": "inference.pdmodel",
+      "path": "backend/vendor/paddleocr/rec/inference.pdmodel",
+      "sizeBytes": 169485,
+      "sha256": "bf78f3898a004615e69c676259d8171bd7ae99000653b41fd72aaa36ae8bd304",
+      "compat": "PaddleOCR PP-OCRv4 (platform-independent)",
+      "status": "DOWNLOADED_AND_VERIFIED",
+      "requiresRoot": false
+    }
+  ],
+  "wheels": [
+    {
+      "name": "albucore",
+      "version": "0.0.24",
+      "filename": "albucore-0.0.24-py3-none-any.whl",
+      "path": "backend/vendor/wheels/albucore-0.0.24-py3-none-any.whl",
+      "sizeBytes": 15372,
+      "sha256": "adef6e434e50e22c2ee127b7a3e71f2e35fa088bcf54431e18970b62d97d0005",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "albumentations",
+      "version": "2.0.8",
+      "filename": "albumentations-2.0.8-py3-none-any.whl",
+      "path": "backend/vendor/wheels/albumentations-2.0.8-py3-none-any.whl",
+      "sizeBytes": 369423,
+      "sha256": "c4c4259aaf04a7386ad85c7fdcb73c6c7146ca3057446b745cc035805acb1017",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "alembic",
+      "version": "1.20.1",
+      "filename": "alembic-1.20.1-py3-none-any.whl",
+      "path": "backend/vendor/wheels/alembic-1.20.1-py3-none-any.whl",
+      "sizeBytes": 270355,
+      "sha256": "9970712cfb81ea26c8658d378aaa5b8f6ff9146e5bb111d70497c164016cf598",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "annotated-doc",
+      "version": "0.0.7",
+      "filename": "annotated_doc-0.0.7-py3-none-any.whl",
+      "path": "backend/vendor/wheels/annotated_doc-0.0.7-py3-none-any.whl",
+      "sizeBytes": 5286,
+      "sha256": "6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "annotated-types",
+      "version": "0.8.0",
+      "filename": "annotated_types-0.8.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/annotated_types-0.8.0-py3-none-any.whl",
+      "sizeBytes": 13427,
+      "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "anyio",
+      "version": "4.16.0",
+      "filename": "anyio-4.16.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/anyio-4.16.0-py3-none-any.whl",
+      "sizeBytes": 134521,
+      "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "apscheduler",
+      "version": "3.11.3",
+      "filename": "apscheduler-3.11.3-py3-none-any.whl",
+      "path": "backend/vendor/wheels/apscheduler-3.11.3-py3-none-any.whl",
+      "sizeBytes": 66024,
+      "sha256": "bbeb2ec02d23d3c06a6c07ed7f0f3939ada6680eb121fae809a69bb42c537a30",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "astor",
+      "version": "0.8.1",
+      "filename": "astor-0.8.1-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/astor-0.8.1-py2.py3-none-any.whl",
+      "sizeBytes": 27488,
+      "sha256": "070a54e890cefb5b3739d19f30f5a5ec840ffc9c50ffa7d23cc9fc1a38ebbfc5",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "beautifulsoup4",
+      "version": "4.15.0",
+      "filename": "beautifulsoup4-4.15.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/beautifulsoup4-4.15.0-py3-none-any.whl",
+      "sizeBytes": 109924,
+      "sha256": "d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "boto3",
+      "version": "1.44.18",
+      "filename": "boto3-1.44.18-py3-none-any.whl",
+      "path": "backend/vendor/wheels/boto3-1.44.18-py3-none-any.whl",
+      "sizeBytes": 140590,
+      "sha256": "f5a718e7a500dbbaa4a229d64f60f3251f66b1d7923eafc7943ac35ffd156797",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "botocore",
+      "version": "1.44.18",
+      "filename": "botocore-1.44.18-py3-none-any.whl",
+      "path": "backend/vendor/wheels/botocore-1.44.18-py3-none-any.whl",
+      "sizeBytes": 17501549,
+      "sha256": "300bc45095e810c5d915cefacdd6ea9ef786fe566aa4e221bf0449b4e0e95076",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "certifi",
+      "version": "2026.11.20",
+      "filename": "certifi-2026.11.20-py3-none-any.whl",
+      "path": "backend/vendor/wheels/certifi-2026.11.20-py3-none-any.whl",
+      "sizeBytes": 127913,
+      "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "cffi",
+      "version": "2.1.1",
+      "filename": "cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 217807,
+      "sha256": "34e261f78cb6ceaaa36f42f2613f4380d94d9c759a9c73c769ee6e0247364632",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "charset-normalizer",
+      "version": "3.5.3",
+      "filename": "charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "path": "backend/vendor/wheels/charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sizeBytes": 263382,
+      "sha256": "2a6f937e0b70133d1f826d0a253331b6fe1a4c874808cc12e16f2fb8177042f4",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux1_x86_64",
+        "manylinux_2_28_x86_64",
+        "manylinux_2_5_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.28",
+        "glibc>=2.5",
+        "manylinux_2_5_x86_64"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "click",
+      "version": "8.5.1",
+      "filename": "click-8.5.1-py3-none-any.whl",
+      "path": "backend/vendor/wheels/click-8.5.1-py3-none-any.whl",
+      "sizeBytes": 126163,
+      "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "colorama",
+      "version": "0.4.6",
+      "filename": "colorama-0.4.6-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/colorama-0.4.6-py2.py3-none-any.whl",
+      "sizeBytes": 25335,
+      "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "coloredlogs",
+      "version": "15.0.1",
+      "filename": "coloredlogs-15.0.1-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/coloredlogs-15.0.1-py2.py3-none-any.whl",
+      "sizeBytes": 46018,
+      "sha256": "612ee75c546f53e92e70049c9dbfcc18c935a2b9a53b66085ce9ef6a6e5c0934",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "cryptography",
+      "version": "51.0.0",
+      "filename": "cryptography-51.0.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/cryptography-51.0.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 4885849,
+      "sha256": "d377381691102a232e35e8f9a2e43db430e059c62a4b39c747826e630ad694c4",
+      "abis": [
+        "cp311-abi3"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "cython",
+      "version": "3.3.2",
+      "filename": "cython-3.3.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/cython-3.3.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 3482201,
+      "sha256": "835fb36d75736f24792e4c056772dd920b037f0015cf7a618badcc1c8f52816c",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "decorator",
+      "version": "5.3.2",
+      "filename": "decorator-5.3.2-py3-none-any.whl",
+      "path": "backend/vendor/wheels/decorator-5.3.2-py3-none-any.whl",
+      "sizeBytes": 11830,
+      "sha256": "d3fb2a434ac31e231d14175ecbda823d83f26b7e45270cd7cd4d0350264b79e2",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "fastapi",
+      "version": "0.165.0",
+      "filename": "fastapi-0.165.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/fastapi-0.165.0-py3-none-any.whl",
+      "sizeBytes": 159475,
+      "sha256": "896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "fire",
+      "version": "0.7.1",
+      "filename": "fire-0.7.1-py3-none-any.whl",
+      "path": "backend/vendor/wheels/fire-0.7.1-py3-none-any.whl",
+      "sizeBytes": 115945,
+      "sha256": "e43fd8a5033a9001e7e2973bab96070694b9f12f2e0ecf96d4683971b5ab1882",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "flatbuffers",
+      "version": "25.12.19",
+      "filename": "flatbuffers-25.12.19-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/flatbuffers-25.12.19-py2.py3-none-any.whl",
+      "sizeBytes": 26661,
+      "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "fonttools",
+      "version": "4.69.1",
+      "filename": "fonttools-4.69.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/fonttools-4.69.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 6789594,
+      "sha256": "d1f2c6857c79609d3680efb63f8de06d4604752a8a57f6d684e8651b13d424f5",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "h11",
+      "version": "0.16.0",
+      "filename": "h11-0.16.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/h11-0.16.0-py3-none-any.whl",
+      "sizeBytes": 37515,
+      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "httpcore",
+      "version": "1.0.9",
+      "filename": "httpcore-1.0.9-py3-none-any.whl",
+      "path": "backend/vendor/wheels/httpcore-1.0.9-py3-none-any.whl",
+      "sizeBytes": 78784,
+      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "httptools",
+      "version": "0.9.0",
+      "filename": "httptools-0.9.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "path": "backend/vendor/wheels/httptools-0.9.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sizeBytes": 499139,
+      "sha256": "b68fb053b37c258a473ab67f4965c3b439500dc160fe364667035a6833eaf50a",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux1_x86_64",
+        "manylinux_2_28_x86_64",
+        "manylinux_2_5_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.28",
+        "glibc>=2.5",
+        "manylinux_2_5_x86_64"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "httpx",
+      "version": "0.29.0",
+      "filename": "httpx-0.29.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/httpx-0.29.0-py3-none-any.whl",
+      "sizeBytes": 73532,
+      "sha256": "6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "humanfriendly",
+      "version": "10.1",
+      "filename": "humanfriendly-10.1-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/humanfriendly-10.1-py2.py3-none-any.whl",
+      "sizeBytes": 86889,
+      "sha256": "4b81ab6caae69668d04ba85f5446bf193a96e98ecc585ed211043892e912ac87",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "idna",
+      "version": "3.20",
+      "filename": "idna-3.20-py3-none-any.whl",
+      "path": "backend/vendor/wheels/idna-3.20-py3-none-any.whl",
+      "sizeBytes": 69583,
+      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "imageio",
+      "version": "2.38.2",
+      "filename": "imageio-2.38.2-py3-none-any.whl",
+      "path": "backend/vendor/wheels/imageio-2.38.2-py3-none-any.whl",
+      "sizeBytes": 328689,
+      "sha256": "d71174e7af8369a4f73525c5b1c0d2621eb2827ed3cfd7327560be02ac1b4084",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "iniconfig",
+      "version": "2.3.1",
+      "filename": "iniconfig-2.3.1-py3-none-any.whl",
+      "path": "backend/vendor/wheels/iniconfig-2.3.1-py3-none-any.whl",
+      "sizeBytes": 7552,
+      "sha256": "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "jmespath",
+      "version": "1.1.0",
+      "filename": "jmespath-1.1.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/jmespath-1.1.0-py3-none-any.whl",
+      "sizeBytes": 20419,
+      "sha256": "a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "lazy-loader",
+      "version": "0.6",
+      "filename": "lazy_loader-0.6-py3-none-any.whl",
+      "path": "backend/vendor/wheels/lazy_loader-0.6-py3-none-any.whl",
+      "sizeBytes": 8791,
+      "sha256": "77253be3391b06124a0e16105bd663b6c54470af1a9ca8e1cf026f38d58ed056",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "lmdb",
+      "version": "3.0.0",
+      "filename": "lmdb-3.0.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/lmdb-3.0.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 564282,
+      "sha256": "5d66373b7ce51e8362ca677dfd6cf6b252fc6d64d8cf354b0aca1dd3b5c5bf8f",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "lxml",
+      "version": "6.2.1",
+      "filename": "lxml-6.2.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/lxml-6.2.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 5084431,
+      "sha256": "f8d64847129da7c488e481ce969a6e88d426bc4f882f74ca5daf7231ad3a4813",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "mako",
+      "version": "1.4.3",
+      "filename": "mako-1.4.3-py3-none-any.whl",
+      "path": "backend/vendor/wheels/mako-1.4.3-py3-none-any.whl",
+      "sizeBytes": 80164,
+      "sha256": "723296007c870bfd6b3f0c3230dba7198096e5269297ebf5e4eff9e7ffa39d4f",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "markupsafe",
+      "version": "3.0.4",
+      "filename": "markupsafe-3.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/markupsafe-3.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 22961,
+      "sha256": "6da83a088f8ef93b2d483a8232a4dbf4d69d3d8496b568a03c56becac43e1808",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "mpmath",
+      "version": "1.3.0",
+      "filename": "mpmath-1.3.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/mpmath-1.3.0-py3-none-any.whl",
+      "sizeBytes": 536198,
+      "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "networkx",
+      "version": "3.6.1",
+      "filename": "networkx-3.6.1-py3-none-any.whl",
+      "path": "backend/vendor/wheels/networkx-3.6.1-py3-none-any.whl",
+      "sizeBytes": 2068504,
+      "sha256": "d47fbf302e7d9cbbb9e2555a0d267983d2aa476bac30e90dfbe5669bd57f3762",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "numpy",
+      "version": "2.2.6",
+      "filename": "numpy-2.2.6-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "path": "backend/vendor/wheels/numpy-2.2.6-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sizeBytes": 16821570,
+      "sha256": "ba10f8411898fc418a521833e014a77d3ca01c15b0c6cdcce6a0d2897e6dbbdf",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "onnxruntime",
+      "version": "1.20.1",
+      "filename": "onnxruntime-1.20.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/onnxruntime-1.20.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 13331703,
+      "sha256": "5eec64c0269dcdb8d9a9a53dc4d64f87b9e0c19801d9321246a53b7eb5a7d1bc",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux_2_27_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.27",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "opencv-python-headless",
+      "version": "5.1.0.95",
+      "filename": "opencv_python_headless-5.1.0.95-cp37-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/opencv_python_headless-5.1.0.95-cp37-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 57722171,
+      "sha256": "93cc83677f07791a9d3284bb6b9bbf7c2ffcca05aabcee239e68ca4abaf50aa1",
+      "abis": [
+        "cp37-abi3"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "opentelemetry-api",
+      "version": "1.45.3",
+      "filename": "opentelemetry_api-1.45.3-py3-none-any.whl",
+      "path": "backend/vendor/wheels/opentelemetry_api-1.45.3-py3-none-any.whl",
+      "sizeBytes": 60336,
+      "sha256": "7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "opt-einsum",
+      "version": "3.3.0",
+      "filename": "opt_einsum-3.3.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/opt_einsum-3.3.0-py3-none-any.whl",
+      "sizeBytes": 65486,
+      "sha256": "2455e59e3947d3c275477df7f5205b30635e266fe6dc300e3d9f9646bfcea147",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "oracledb",
+      "version": "26.2.0",
+      "filename": "oracledb-26.2.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/oracledb-26.2.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 2920695,
+      "sha256": "3ff0602fb3cd9de606d76b6f8c2c47c028b48d8045ee6782dd682ab4d8db341d",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "packaging",
+      "version": "26.4",
+      "filename": "packaging-26.4-py3-none-any.whl",
+      "path": "backend/vendor/wheels/packaging-26.4-py3-none-any.whl",
+      "sizeBytes": 140049,
+      "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "paddleocr",
+      "version": "2.10.0",
+      "filename": "paddleocr-2.10.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/paddleocr-2.10.0-py3-none-any.whl",
+      "sizeBytes": 2364999,
+      "sha256": "38df818d87a00af854cbfd14e33615edc3c4fa2caeb662149d51e6f2e212013f",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "paddlepaddle",
+      "version": "2.6.2",
+      "filename": "paddlepaddle-2.6.2-cp311-cp311-manylinux1_x86_64.whl",
+      "path": "backend/vendor/wheels/paddlepaddle-2.6.2-cp311-cp311-manylinux1_x86_64.whl",
+      "sizeBytes": 125966665,
+      "sha256": "b090db204af19c0b1c187a72a2694faa008c22a4405942e8ea3946eae222be33",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux1_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.5"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pdfminer-six",
+      "version": "20260107",
+      "filename": "pdfminer_six-20260107-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pdfminer_six-20260107-py3-none-any.whl",
+      "sizeBytes": 6592252,
+      "sha256": "366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pdfplumber",
+      "version": "0.11.10",
+      "filename": "pdfplumber-0.11.10-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pdfplumber-0.11.10-py3-none-any.whl",
+      "sizeBytes": 60047,
+      "sha256": "7741ea81bf165b474b153e6789d10d18e06b6ddcf3ec84289c3ef2fed6802580",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pillow",
+      "version": "12.2.0",
+      "filename": "pillow-12.2.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/pillow-12.2.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 8088188,
+      "sha256": "8bd7903a5f2a4545f6fd5935c90058b89d30045568985a71c79f5fd6edf9b91e",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pip",
+      "version": "26.3",
+      "filename": "pip-26.3-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pip-26.3-py3-none-any.whl",
+      "sizeBytes": 1950951,
+      "sha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pluggy",
+      "version": "1.7.0",
+      "filename": "pluggy-1.7.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pluggy-1.7.0-py3-none-any.whl",
+      "sizeBytes": 27082,
+      "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "protobuf",
+      "version": "3.20.2",
+      "filename": "protobuf-3.20.2-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/protobuf-3.20.2-py2.py3-none-any.whl",
+      "sizeBytes": 162128,
+      "sha256": "c9cdf251c582c16fd6a9f5e95836c90828d51b0069ad22f463761d27c6c19019",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pyclipper",
+      "version": "1.4.0",
+      "filename": "pyclipper-1.4.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/pyclipper-1.4.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 989649,
+      "sha256": "1b6c8d75ba20c6433c9ea8f1a0feb7e4d3ac06a09ad1fd6d571afc1ddf89b869",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pycparser",
+      "version": "3.12",
+      "filename": "pycparser-3.12-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pycparser-3.12-py3-none-any.whl",
+      "sizeBytes": 62600,
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pydantic",
+      "version": "2.14.4",
+      "filename": "pydantic-2.14.4-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pydantic-2.14.4-py3-none-any.whl",
+      "sizeBytes": 494865,
+      "sha256": "653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pydantic-core",
+      "version": "2.50.5",
+      "filename": "pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 2257712,
+      "sha256": "488319076ec92908b91fc6265ce761f1d78748f69f85518564fd16bf333e1b70",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pydantic-settings",
+      "version": "2.16.3",
+      "filename": "pydantic_settings-2.16.3-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pydantic_settings-2.16.3-py3-none-any.whl",
+      "sizeBytes": 82679,
+      "sha256": "d1db16a2d34006323a1b42c0640898da58adfbad7ec30baaa9e2b18aafc08999",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pygments",
+      "version": "2.21.0",
+      "filename": "pygments-2.21.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pygments-2.21.0-py3-none-any.whl",
+      "sizeBytes": 1250147,
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pymupdf",
+      "version": "1.26.0",
+      "filename": "pymupdf-1.26.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "path": "backend/vendor/wheels/pymupdf-1.26.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sizeBytes": 24052460,
+      "sha256": "a3f6a45fcf8177763a2629a2ab2cad326e8950a0d120b174b56369365355a2a7",
+      "abis": [
+        "cp39-abi3"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pymysql",
+      "version": "1.2.4",
+      "filename": "pymysql-1.2.4-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pymysql-1.2.4-py3-none-any.whl",
+      "sizeBytes": 46892,
+      "sha256": "e169bed906168fffd0088925f45b3df024c2775c6fd128da0df773d47c458840",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pypdfium2",
+      "version": "5.15.2",
+      "filename": "pypdfium2-5.15.2-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "path": "backend/vendor/wheels/pypdfium2-5.15.2-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sizeBytes": 4020833,
+      "sha256": "dc31aea5b0fb9fefc9b537a65f4113980b2c40798445736a7e6565bc85161e37",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pytest",
+      "version": "9.2.0",
+      "filename": "pytest-9.2.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/pytest-9.2.0-py3-none-any.whl",
+      "sizeBytes": 411776,
+      "sha256": "07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "python-dateutil",
+      "version": "2.9.0.post0",
+      "filename": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+      "sizeBytes": 229892,
+      "sha256": "a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "python-docx",
+      "version": "1.2.0",
+      "filename": "python_docx-1.2.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/python_docx-1.2.0-py3-none-any.whl",
+      "sizeBytes": 252987,
+      "sha256": "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "python-dotenv",
+      "version": "1.2.4",
+      "filename": "python_dotenv-1.2.4-py3-none-any.whl",
+      "path": "backend/vendor/wheels/python_dotenv-1.2.4-py3-none-any.whl",
+      "sizeBytes": 23266,
+      "sha256": "42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "python-multipart",
+      "version": "0.0.34",
+      "filename": "python_multipart-0.0.34-py3-none-any.whl",
+      "path": "backend/vendor/wheels/python_multipart-0.0.34-py3-none-any.whl",
+      "sizeBytes": 32585,
+      "sha256": "ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "pyyaml",
+      "version": "6.0.4",
+      "filename": "pyyaml-6.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/pyyaml-6.0.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 828016,
+      "sha256": "622aa875fa6533f25fedcffe23079357d65a690d462200afed5d8e9d0e01ebee",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "rapidfuzz",
+      "version": "3.13.0",
+      "filename": "rapidfuzz-3.13.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "path": "backend/vendor/wheels/rapidfuzz-3.13.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sizeBytes": 3072160,
+      "sha256": "3b6f913ee4618ddb6d6f3e387b76e8ec2fc5efee313a128809fbd44e65c2bbb2",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "rapidocr-onnxruntime",
+      "version": "1.4.4",
+      "filename": "rapidocr_onnxruntime-1.4.4-py3-none-any.whl",
+      "path": "backend/vendor/wheels/rapidocr_onnxruntime-1.4.4-py3-none-any.whl",
+      "sizeBytes": 14915192,
+      "sha256": "971d7d5f223a7a808662229df1ef69893809d8457d834e6373d3854bc1782cbf",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "requests",
+      "version": "2.34.2",
+      "filename": "requests-2.34.2-py3-none-any.whl",
+      "path": "backend/vendor/wheels/requests-2.34.2-py3-none-any.whl",
+      "sizeBytes": 73075,
+      "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "s3transfer",
+      "version": "0.19.3",
+      "filename": "s3transfer-0.19.3-py3-none-any.whl",
+      "path": "backend/vendor/wheels/s3transfer-0.19.3-py3-none-any.whl",
+      "sizeBytes": 90252,
+      "sha256": "24eb7535804306355e31c952a90022bf5b2f9d760f9a11062c7493a217c08553",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "scikit-image",
+      "version": "0.26.0",
+      "filename": "scikit_image-0.26.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/scikit_image-0.26.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 13711217,
+      "sha256": "74aa5518ccea28121f57a95374581d3b979839adc25bb03f289b1bc9b99c58af",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux_2_24_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.28",
+        "manylinux_2_24_x86_64"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "scipy",
+      "version": "1.17.1",
+      "filename": "scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 35349300,
+      "sha256": "43af8d1f3bea642559019edfe64e9b11192a8978efbd1539d7bc2aaa23d92de4",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux_2_27_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.27",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "setuptools",
+      "version": "84.2.1",
+      "filename": "setuptools-84.2.1-py3-none-any.whl",
+      "path": "backend/vendor/wheels/setuptools-84.2.1-py3-none-any.whl",
+      "sizeBytes": 876263,
+      "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "shapely",
+      "version": "2.2.0",
+      "filename": "shapely-2.2.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/shapely-2.2.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 2307874,
+      "sha256": "5d61088e2ef71dafad0dd4fae8a521cc1f20da4a89d3096bab5b3260b39b3052",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux_2_24_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.28",
+        "manylinux_2_24_x86_64"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "simsimd",
+      "version": "6.5.16",
+      "filename": "simsimd-6.5.16-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/simsimd-6.5.16-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 583762,
+      "sha256": "34c34c95a32c881ce2d64cec445c82d33f2e350ca02ad50b053a78407d6163ba",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "six",
+      "version": "1.17.0",
+      "filename": "six-1.17.0-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/six-1.17.0-py2.py3-none-any.whl",
+      "sizeBytes": 11050,
+      "sha256": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "soupsieve",
+      "version": "2.10",
+      "filename": "soupsieve-2.10-py3-none-any.whl",
+      "path": "backend/vendor/wheels/soupsieve-2.10-py3-none-any.whl",
+      "sizeBytes": 38019,
+      "sha256": "8596eb8967d744174820280fa62b4542a2e955bfaccca73ed8a13c6eb8e9b502",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "sqlalchemy",
+      "version": "2.1.9",
+      "filename": "sqlalchemy-2.1.9-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/sqlalchemy-2.1.9-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 4679570,
+      "sha256": "3a24b459e52b3ac138f6a05e99a4bd0589443a1ae18041a59c1cfdee12134a2b",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "starlette",
+      "version": "1.10.0",
+      "filename": "starlette-1.10.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/starlette-1.10.0-py3-none-any.whl",
+      "sizeBytes": 80571,
+      "sha256": "478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "stringzilla",
+      "version": "5.3.2",
+      "filename": "stringzilla-5.3.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/stringzilla-5.3.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 4213326,
+      "sha256": "58971a4564459c095352a7918671992e2118b9057909d3e5f02e926eb0e65b64",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "sympy",
+      "version": "1.14.0",
+      "filename": "sympy-1.14.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/sympy-1.14.0-py3-none-any.whl",
+      "sizeBytes": 6299353,
+      "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "termcolor",
+      "version": "3.3.0",
+      "filename": "termcolor-3.3.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/termcolor-3.3.0-py3-none-any.whl",
+      "sizeBytes": 7734,
+      "sha256": "cf642efadaf0a8ebbbf4bc7a31cec2f9b5f21a9f726f4ccbb08192c9c26f43a5",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "tifffile",
+      "version": "2026.3.3",
+      "filename": "tifffile-2026.3.3-py3-none-any.whl",
+      "path": "backend/vendor/wheels/tifffile-2026.3.3-py3-none-any.whl",
+      "sizeBytes": 243960,
+      "sha256": "e8be15c94273113d31ecb7aa3a39822189dd11c4967e3cc88c178f1ad2fd1170",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "tqdm",
+      "version": "4.70.1",
+      "filename": "tqdm-4.70.1-py3-none-any.whl",
+      "path": "backend/vendor/wheels/tqdm-4.70.1-py3-none-any.whl",
+      "sizeBytes": 80199,
+      "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "typing-extensions",
+      "version": "4.16.0",
+      "filename": "typing_extensions-4.16.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/typing_extensions-4.16.0-py3-none-any.whl",
+      "sizeBytes": 45571,
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "typing-inspection",
+      "version": "0.4.5",
+      "filename": "typing_inspection-0.4.5-py3-none-any.whl",
+      "path": "backend/vendor/wheels/typing_inspection-0.4.5-py3-none-any.whl",
+      "sizeBytes": 14874,
+      "sha256": "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "tzdata",
+      "version": "2026.6",
+      "filename": "tzdata-2026.6-py2.py3-none-any.whl",
+      "path": "backend/vendor/wheels/tzdata-2026.6-py2.py3-none-any.whl",
+      "sizeBytes": 348210,
+      "sha256": "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec",
+      "abis": [
+        "py2-none",
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "tzlocal",
+      "version": "5.4.5",
+      "filename": "tzlocal-5.4.5-py3-none-any.whl",
+      "path": "backend/vendor/wheels/tzlocal-5.4.5-py3-none-any.whl",
+      "sizeBytes": 18215,
+      "sha256": "ecab534f6d65d9deb4c4ea52c121ab6dd5958e9b878e71dcb102578269752454",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "urllib3",
+      "version": "2.8.0",
+      "filename": "urllib3-2.8.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/urllib3-2.8.0-py3-none-any.whl",
+      "sizeBytes": 135717,
+      "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "uvicorn",
+      "version": "0.55.0",
+      "filename": "uvicorn-0.55.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/uvicorn-0.55.0-py3-none-any.whl",
+      "sizeBytes": 87457,
+      "sha256": "bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "uvloop",
+      "version": "0.23.0",
+      "filename": "uvloop-0.23.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "path": "backend/vendor/wheels/uvloop-0.23.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sizeBytes": 3956355,
+      "sha256": "ab17b3a8aa754be0de0e397f7b95f13b14e56f077a4c6ae295e3d4afd199b325",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64",
+        "manylinux_2_28_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17",
+        "glibc>=2.28"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "watchfiles",
+      "version": "1.3.0",
+      "filename": "watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "path": "backend/vendor/wheels/watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sizeBytes": 458353,
+      "sha256": "b5768b49e426fd5b550b012c866db347cdf15c398ef98dc557b6e6b72fa74cd1",
+      "abis": [
+        "cp310-abi3"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "websockets",
+      "version": "17.4",
+      "filename": "websockets-17.4-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "path": "backend/vendor/wheels/websockets-17.4-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sizeBytes": 226041,
+      "sha256": "cebad8f4796248b91fc2168515e507e5cb6b663a32befd09f3b1e7920acdcb1a",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux1_x86_64",
+        "manylinux_2_28_x86_64",
+        "manylinux_2_5_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.28",
+        "glibc>=2.5",
+        "manylinux_2_5_x86_64"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "wheel",
+      "version": "0.48.0",
+      "filename": "wheel-0.48.0-py3-none-any.whl",
+      "path": "backend/vendor/wheels/wheel-0.48.0-py3-none-any.whl",
+      "sizeBytes": 33320,
+      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab",
+      "abis": [
+        "py3-none"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "glibcCompat": [
+        "any (pure-python)"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    },
+    {
+      "name": "zxing-cpp",
+      "version": "2.2.0",
+      "filename": "zxing_cpp-2.2.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "path": "backend/vendor/wheels/zxing_cpp-2.2.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sizeBytes": 941408,
+      "sha256": "8602d7cad833007df497b8db7c1216fc7d21e077eb02206b45f4fc061b082913",
+      "abis": [
+        "cp311-cp311"
+      ],
+      "platforms": [
+        "manylinux2014_x86_64",
+        "manylinux_2_17_x86_64"
+      ],
+      "glibcCompat": [
+        "glibc>=2.17"
+      ],
+      "status": "DOWNLOADED_AND_VERIFIED_ZIP",
+      "requiresRoot": false
+    }
+  ]
+}
