@@ -44,19 +44,25 @@ import {
   CONTRACTS_ALIAS_PATH,
   LOGIN_PATH,
   TAB_PATH,
+  VERIFY_POLICY_PATH,
   WorkbenchTab,
   initialWorkbenchPath,
   isAnalyticsAliasPath,
   isCompareNewPath,
   isContractsAliasPath,
+  isPolicyVerifyPath,
+  isTasksHistoryPath,
   multiFormatRouteFromPath,
   normalizePath,
+  routeForFormatFamily,
   tabFromPath,
 } from './workbenchRoutes';
 import {
   AiInvocationRecord,
   AiTimelineEvent,
   DocumentTypeOption,
+  PdfCompareProgress,
+  PdfCompareProgressStep,
   PdfCompareTask,
 } from './types/pdfCompare';
 import {
@@ -74,6 +80,9 @@ import {
 } from './utils/pdfCompareHelpers';
 import { RealPdfDualViewer } from './components/RealPdfDualViewer';
 import { MultiFormatWorkbench } from './components/MultiFormatWorkbench';
+import { TaskCenterPanel } from './components/TaskCenterPanel';
+import { HelpCenterPanel } from './components/HelpCenterPanel';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ComparisonJsonPanel } from './components/ComparisonJsonPanel';
 import { AiObservabilityPanel } from './components/AiObservabilityPanel';
 import { EngineV31AuditPanel } from './components/EngineV31AuditPanel';
@@ -89,10 +98,8 @@ import { OperatorIdentityBar } from './components/OperatorIdentityBar';
 import { AuditLogsModal } from './components/AuditLogsModal';
 import { AppShell, AppShellStatusBarInfo } from './components/AppShell';
 import type { SidebarNavItem } from './components/SidebarNav';
-import { Layers, Loader2, ScrollText, Terminal } from 'lucide-react';
+import { Loader2, ScrollText, Terminal } from 'lucide-react';
 import {
-  DirectoryFooter,
-  GlassIconBadge,
   ScrollReveal,
   WorkbenchStepsStrip,
 } from './components/DirectoryPrimitives';
@@ -267,6 +274,7 @@ export default function App() {
   const [engineError, setEngineError] = useState<string | null>(null);
   const [engineElapsedSec, setEngineElapsedSec] = useState<number>(0);
   const [engineProgressText, setEngineProgressText] = useState<string>('');
+  const [engineProgress, setEngineProgress] = useState<PdfCompareProgress | null>(null);
   const [selectedDocumentType, setSelectedDocumentType] = useState<DocumentTypeOption>('auto');
   const [taskLlmEnabled, setTaskLlmEnabled] = useState<boolean>(true);
   const engineToken = useRef(0);
@@ -305,10 +313,27 @@ export default function App() {
     setRefreshingAiInvocations(true);
     try {
       const { response, data } = await apiJson<{
-        data?: { items?: AiInvocationRecord[] };
+        data?: {
+          invocations?: AiInvocationRecord[];
+          items?: AiInvocationRecord[];
+          platform?: { configured?: boolean; model?: string };
+        };
       }>('/api/v1/pdf-compare/ai-invocations?limit=50');
-      if (response.ok && Array.isArray(data?.data?.items)) {
-        setLiveAiInvocations(data.data.items);
+      if (response.ok) {
+        const list = Array.isArray(data?.data?.invocations)
+          ? data.data.invocations
+          : Array.isArray(data?.data?.items)
+            ? data.data.items
+            : null;
+        if (list) {
+          setLiveAiInvocations(list);
+        }
+        if (typeof data?.data?.platform?.configured === 'boolean') {
+          setModelPlatformConfigured(data.data.platform.configured);
+        }
+        if (typeof data?.data?.platform?.model === 'string' && data.data.platform.model) {
+          setModelPlatformModel(data.data.platform.model);
+        }
       }
     } catch {
       // keep existing real traces without fabricating data
@@ -518,7 +543,8 @@ export default function App() {
     void fetchVerificationRecords('exclude');
     void fetchIgnoreRules();
     void fetchLatestAuditLog();
-  }, [authSession, fetchLatestAuditLog]);
+    void fetchAiInvocations();
+  }, [authSession, fetchLatestAuditLog, fetchAiInvocations]);
 
   const parsedData = useMemo(() => parseInsuranceXml(''), []);
 
@@ -685,6 +711,7 @@ export default function App() {
       setEngineError(null);
       setEngineElapsedSec(0);
       setEngineProgressText('');
+      setEngineProgress(null);
       setVerifySettled(false);
       return;
     }
@@ -697,6 +724,79 @@ export default function App() {
     setEngineProgressText('正在提交全量比对任务...');
     setCompareDurationMs(null);
     const startedAt = performance.now();
+    const submitStartedIso = new Date().toISOString();
+    const oldKb = Math.max(1, Math.round(oldFile.size / 1024));
+    const newKb = Math.max(1, Math.round(newFile.size / 1024));
+    const initialSubmitStep: PdfCompareProgressStep = {
+      stage: 'submit',
+      label: '提交双版对比任务',
+      status: 'running',
+      message: `正在上传基准文档「${oldFile.name}」(${oldKb} KB) 与目标文档「${newFile.name}」(${newKb} KB)...`,
+      percent: 0,
+      startedAt: submitStartedIso,
+      updatedAt: submitStartedIso,
+      finishedAt: null,
+      elapsedMs: 0,
+      updates: [`上传基准文档「${oldFile.name}」(${oldKb} KB) 与目标文档「${newFile.name}」(${newKb} KB)`],
+    };
+    setEngineProgress({
+      stage: 'submit',
+      label: initialSubmitStep.label,
+      message: initialSubmitStep.message,
+      percent: 0,
+      startedAt: submitStartedIso,
+      updatedAt: submitStartedIso,
+      elapsedMs: 0,
+      steps: [initialSubmitStep],
+    });
+    let submitDoneStep: PdfCompareProgressStep | null = null;
+    const syncBackendProgress = (task: PdfCompareTask) => {
+      const nowIso = new Date().toISOString();
+      if (!submitDoneStep) {
+        submitDoneStep = {
+          ...initialSubmitStep,
+          status: 'completed',
+          message: `任务 ${task.id} 已受理，已交由后端引擎处理`,
+          finishedAt: nowIso,
+          updatedAt: nowIso,
+          elapsedMs: Math.max(1, Math.round(performance.now() - startedAt)),
+          updates: [`已提交至后端比对引擎（任务编号 ${task.id}）`],
+        };
+      }
+      const backendProg = task.progress;
+      const backendSteps = Array.isArray(backendProg?.steps) && backendProg.steps.length > 0
+        ? backendProg.steps
+        : [
+            {
+              stage: backendProg?.stage || task.status,
+              label: backendProg?.label || (task.status === 'queued' ? '任务排队调度' : '全量引擎比对中'),
+              status: 'running' as const,
+              message:
+                backendProg?.message ||
+                (task.status === 'queued' ? '比对任务排队执行中...' : '全量对比引擎扫描中...'),
+              percent: backendProg?.percent ?? 0,
+              startedAt: task.createdAt || nowIso,
+              updatedAt: nowIso,
+              finishedAt: null,
+              elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            },
+          ];
+      const msg =
+        backendProg?.message ||
+        (task.status === 'queued' ? '比对任务排队执行中...' : '全量对比引擎扫描中...');
+      setEngineProgressText(msg);
+      setEngineProgress({
+        stage: backendProg?.stage || task.status,
+        label: backendProg?.label || backendSteps[backendSteps.length - 1]?.label,
+        message: msg,
+        percent: backendProg?.percent ?? 0,
+        progressSeq: backendProg?.progressSeq,
+        startedAt: submitStartedIso,
+        updatedAt: backendProg?.updatedAt || nowIso,
+        elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        steps: [submitDoneStep, ...backendSteps],
+      });
+    };
     const form = new FormData();
     form.append('old_pdf', oldFile, oldFile.name);
     form.append('new_pdf', newFile, newFile.name);
@@ -721,7 +821,24 @@ export default function App() {
       const ok = task.status === 'succeeded';
       setEnginePhase(ok ? 'succeeded' : 'failed');
       if (!ok) {
-        setEngineError(task.statement || task.error || '后端比对失败，结论为无法判定');
+        const failMsg = task.statement || task.error || '后端比对失败，结论为无法判定';
+        setEngineError(failMsg);
+        setEngineProgress((prev) => {
+          if (!prev) return prev;
+          const prevSteps = [...(prev.steps || [])];
+          if (prevSteps.length > 0) {
+            const last = prevSteps[prevSteps.length - 1];
+            prevSteps[prevSteps.length - 1] = {
+              ...last,
+              status: 'failed',
+              message: failMsg,
+              finishedAt: new Date().toISOString(),
+            };
+          }
+          return { ...prev, message: failMsg, steps: prevSteps };
+        });
+      } else {
+        setEngineProgress(null);
       }
       void fetchLatestAuditLog();
       void fetchAiInvocations();
@@ -734,6 +851,24 @@ export default function App() {
       setEnginePhase('failed');
       setEngineTask(null);
       setEngineError(message);
+      setEngineProgress((prev) => {
+        const nowIso = new Date().toISOString();
+        const prevSteps = [...(prev?.steps || [initialSubmitStep])];
+        const last = prevSteps[prevSteps.length - 1];
+        prevSteps[prevSteps.length - 1] = {
+          ...last,
+          status: 'failed',
+          message,
+          finishedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        return {
+          ...(prev || { stage: 'submit', percent: 0 }),
+          message,
+          updatedAt: nowIso,
+          steps: prevSteps,
+        };
+      });
     };
 
     const pollTask = async (taskId: string) => {
@@ -753,10 +888,7 @@ export default function App() {
         }
         const task = data.data.task;
         if (task.status === 'queued' || task.status === 'running') {
-          setEngineProgressText(
-            task.progress?.message ||
-              (task.status === 'queued' ? '比对任务排队执行中...' : '全量对比引擎扫描中...')
-          );
+          syncBackendProgress(task);
           pollTimer = window.setTimeout(() => void pollTask(taskId), 1200);
           return;
         }
@@ -782,10 +914,7 @@ export default function App() {
         const task = data.data.task;
         activeTaskId = task.id;
         if (task.status === 'queued' || task.status === 'running') {
-          setEngineProgressText(
-            task.progress?.message ||
-              (task.status === 'queued' ? '比对任务排队执行中...' : '全量对比引擎扫描中...')
-          );
+          syncBackendProgress(task);
           pollTimer = window.setTimeout(() => void pollTask(task.id), 1000);
           return;
         }
@@ -1631,6 +1760,15 @@ export default function App() {
   };
 
   const [multiFormatResult, setMultiFormatResult] = useState<UnifiedComparisonResult | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
+  const [restoreMultiTaskId, setRestoreMultiTaskId] = useState<string | null>(null);
+
+  // When navigating to 保单核验 (/verify/policy), lock documentType to policy_contract
+  useEffect(() => {
+    if (isPolicyVerifyPath(routePath)) {
+      setSelectedDocumentType('policy_contract');
+    }
+  }, [routePath]);
 
   const handleSidebarNavigate = (item: SidebarNavItem) => {
     if (item.tab !== 'visual' && focusMode) {
@@ -1640,14 +1778,11 @@ export default function App() {
       openLedger('records');
       return;
     }
-    if (item.group === 'compare') {
-      go(item.path);
-      return;
-    }
-    setActiveTab(item.tab);
+    go(item.path);
   };
 
   const activeMultiFormatMode = multiFormatRouteFromPath(routePath);
+  const isPolicyVerifyMode = isPolicyVerifyPath(routePath);
   const activePdfEngine =
     platformCapabilities.engines.find((e) => e.formatFamilies.includes('pdf')) ||
     platformCapabilities.engines[0];
@@ -1657,17 +1792,6 @@ export default function App() {
     : 'pdf_v31 · engine-v3.1-recovery-rc1';
   const activePdfViewer = viewerRegistry.get('pdf');
 
-  const sidebarEngineStatusText = (() => {
-    if (capabilitiesStatus === 'loading') return '正在探测后端引擎能力…';
-    if (capabilitiesStatus === 'denied') return '引擎能力受权限限制（403）';
-    if (capabilitiesStatus === 'fallback_offline') return '后端能力未连通（本地默认配置）';
-    return activeEngineCount > 1
-      ? `${activeEngineCount} 大格式引擎已连通`
-      : activePdfEngine
-        ? `PDF 引擎 (${activePdfEngine.engineVersion}) 已连通`
-        : '比对引擎已连通';
-  })();
-
   // Display-only projection of legacy `/api/v1/pdf-compare/*` task into unified-diff-protocol-v1.0
   const unifiedEngineProjection = useMemo(
     () => (effectiveEngineTask ? adaptPdfTaskToUnifiedResult(effectiveEngineTask) : null),
@@ -1676,19 +1800,28 @@ export default function App() {
 
   const routeBreadcrumb: { group: string; title: string } = (() => {
     if (activeTab === 'visual') {
-      if (activeMultiFormatMode === 'auto') return { group: '对比工作区', title: '新建多格式对比' };
-      if (activeMultiFormatMode === 'image') return { group: '对比工作区', title: '图片视觉对比' };
-      if (activeMultiFormatMode === 'text') return { group: '对比工作区', title: '纯文本对比' };
-      if (activeMultiFormatMode === 'markdown') return { group: '对比工作区', title: 'Markdown 文档对比' };
-      if (activeMultiFormatMode === 'code') return { group: '对比工作区', title: '多语言代码对比' };
-      if (activeMultiFormatMode === 'structured_data') return { group: '对比工作区', title: '结构化数据对比' };
-      return { group: '对比工作区', title: activePdfViewer?.displayName || '双版文档对比' };
+      if (isPolicyVerifyMode) return { group: '业务核验', title: '保单核验' };
+      if (activeMultiFormatMode === 'auto') return { group: '内容对比', title: '新建对比' };
+      if (activeMultiFormatMode === 'image') return { group: '内容对比', title: '图片对比' };
+      if (activeMultiFormatMode === 'text') return { group: '内容对比', title: '文本对比' };
+      if (activeMultiFormatMode === 'markdown') return { group: '内容对比', title: 'Markdown 对比' };
+      if (activeMultiFormatMode === 'code') return { group: '内容对比', title: '代码对比' };
+      if (activeMultiFormatMode === 'structured_data') return { group: '内容对比', title: '结构化数据' };
+      return { group: '内容对比', title: activePdfViewer?.displayName || 'PDF 对比' };
     }
-    if (activeTab === 'batch') return { group: '质量与运维', title: '批量任务' };
-    if (activeTab === 'reconciliation') return { group: '质量与运维', title: '验收台账' };
-    if (activeTab === 'settings') return { group: '系统与文档', title: '系统设置' };
-    if (activeTab === 'methodology') return { group: '系统与文档', title: '实施指南' };
-    return { group: '系统与文档', title: '更新日志' };
+    if (activeTab === 'batch') return { group: '业务核验', title: '批量核验' };
+    if (activeTab === 'tasks') {
+      return {
+        group: '任务中心',
+        title: isTasksHistoryPath(routePath) ? '历史记录' : '任务管理',
+      };
+    }
+    if (activeTab === 'reconciliation') return { group: '任务中心', title: '验收台账' };
+    if (activeTab === 'settings') return { group: '系统管理', title: '系统设置' };
+    if (activeTab === 'help_guide') return { group: '帮助与文档', title: '使用指南' };
+    if (activeTab === 'methodology') return { group: '帮助与文档', title: '实施指南' };
+    if (activeTab === 'help_about') return { group: '帮助与文档', title: '关于系统' };
+    return { group: '帮助与文档', title: '更新日志' };
   })();
 
   const multiFormatDurationMs =
@@ -1770,12 +1903,13 @@ export default function App() {
         routePath={routePath}
         breadcrumbGroup={routeBreadcrumb.group}
         pageTitle={routeBreadcrumb.title}
+        userRole={authSession?.role}
         fullWidthContent={activeTab === 'visual'}
         showFocusToggle={activeTab === 'visual'}
         focusMode={focusMode}
         onToggleFocusMode={() => setFocusMode((v) => !v)}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onNavigate={handleSidebarNavigate}
-        engineStatusText={sidebarEngineStatusText}
         statusBar={shellStatusBar}
         topRightSlot={
           <OperatorIdentityBar
@@ -1792,6 +1926,8 @@ export default function App() {
         {activeTab === 'visual' && activeMultiFormatMode !== null && (
           <MultiFormatWorkbench
             initialFormat={activeMultiFormatMode}
+            initialTaskId={restoreMultiTaskId}
+            onClearInitialTaskId={() => setRestoreMultiTaskId(null)}
             onResultChange={setMultiFormatResult}
             onSwitchToPdf={(baseFile, targFile) => {
               go(COMPARE_PDF_PATH);
@@ -1866,14 +2002,19 @@ export default function App() {
             {/* Module 1: Frameless Top Title & Real-Time Verdict Bar directly on optical canvas */}
             <section
               aria-label="双版文档对比状态栏"
-              className="flex flex-wrap items-center gap-x-5 gap-y-3"
+              className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2"
             >
-              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                <h2 className="wb-title">双版文档对比</h2>
-                {hasUploadedPdf && (currentSnapshotPreview.documentKey || currentSnapshotPreview.policyNo) && (
-                  <span className="wb-mono text-ink-600">
-                    文档标识 {currentSnapshotPreview.documentKey || currentSnapshotPreview.policyNo}
-                  </span>
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                  <h2 className="wb-title">{isPolicyVerifyMode ? '保单核验' : '双版文档对比'}</h2>
+                  {isPolicyVerifyMode && (
+                    <span className="wb-badge wb-badge-brand">电子保单专项核验</span>
+                  )}
+                </div>
+                {isPolicyVerifyMode && (
+                  <p className="text-[12.5px] text-ink-500">
+                    已自动锁定「电子保单」策略：聚焦 16 项核心字段、附险保障表、现金价值表、国密签章与 AI 只读终验。
+                  </p>
                 )}
               </div>
             </section>
@@ -1991,6 +2132,7 @@ export default function App() {
                   engineError={engineError}
                   engineElapsedSec={engineElapsedSec}
                   engineProgressText={engineProgressText}
+                  engineProgress={engineProgress}
                   modelPlatformConfigured={modelPlatformConfigured}
                   modelPlatformModel={modelPlatformModel}
                   visionProviders={visionProviders}
@@ -2014,20 +2156,19 @@ export default function App() {
             ) : (
               <ScrollReveal delayMs={60}>
                 <section aria-label="验证对比展示">
-                  <div className="dir-sheet wb-studio-frame px-6 sm:px-10 py-14 sm:py-16 space-y-12">
-                    <div className="text-center space-y-4">
-                      <GlassIconBadge tone="brand" size="lg" className="mx-auto">
-                        <Layers className="w-5 h-5" strokeWidth={1.65} />
-                      </GlassIconBadge>
+                  <div className="dir-sheet wb-studio-frame px-6 sm:px-10 py-10 sm:py-12 space-y-9">
+                    <div className="text-center space-y-3">
                       <div className="space-y-2 max-w-2xl mx-auto">
-                        <p className="wb-subtitle">尚未上传比对文档</p>
+                        <p className="wb-subtitle">
+                          {isPolicyVerifyMode ? '尚未上传待核验电子保单' : '尚未上传比对文档'}
+                        </p>
                         <p className="wb-body text-ink-600">
                           请先在上方载入基准文档与目标文档。双版就绪后，工作台会收起上传区，并展开三栏语义对比、核心字段矩阵与终端审计条。
                         </p>
                       </div>
-                      <div className="pt-2 flex justify-center">
+                      <div className="pt-1 flex justify-center">
                         <CtaArrowButton
-                          label="前往批量任务"
+                          label="前往批量核验"
                           onClick={() => setActiveTab('batch')}
                         />
                       </div>
@@ -2129,6 +2270,27 @@ export default function App() {
           );
         })()}
 
+        {activeTab === 'tasks' && (
+          <ScrollReveal key="tasks">
+            <TaskCenterPanel
+              initialMode={isTasksHistoryPath(routePath) ? 'history' : 'all'}
+              onCreateNew={() => go(COMPARE_NEW_PATH)}
+              onRestoreTask={(task) => {
+                if (task.formatFamily === 'pdf') {
+                  openLedger('records');
+                  return;
+                }
+                setRestoreMultiTaskId(task.taskId);
+                go(routeForFormatFamily(task.formatFamily));
+              }}
+              onRecompareFormat={(formatFamily) => {
+                go(routeForFormatFamily(formatFamily));
+              }}
+              onOpenLedger={() => openLedger('records')}
+            />
+          </ScrollReveal>
+        )}
+
         {activeTab === 'reconciliation' && (
           <ScrollReveal key="reconciliation">
             <VerificationRecordsPanel
@@ -2194,16 +2356,27 @@ export default function App() {
               onAdminTokenStatus={setAdminTokenRequired}
               onOpenAuditLogs={() => setAuditModalOpen(true)}
               onIgnoreRulesChanged={() => void fetchIgnoreRules()}
+              capabilities={platformCapabilities}
+              capabilitiesStatus={capabilitiesStatus}
+            />
+          </ScrollReveal>
+        )}
+
+        {(activeTab === 'help_guide' || activeTab === 'help_about') && (
+          <ScrollReveal key={activeTab}>
+            <HelpCenterPanel
+              view={activeTab === 'help_about' ? 'about' : 'guide'}
+              capabilities={platformCapabilities}
+              capabilitiesStatus={capabilitiesStatus}
+              onNavigatePath={(p) => go(p)}
             />
           </ScrollReveal>
         )}
 
         {activeTab === 'methodology' && (
           <ScrollReveal key="methodology">
-            <div className="dir-tray">
-              <div className="dir-sheet wb-studio-frame wb-sheet-pad">
-                <MethodologyGuide />
-              </div>
+            <div className="dir-sheet wb-studio-frame wb-sheet-pad">
+              <MethodologyGuide />
             </div>
           </ScrollReveal>
         )}
@@ -2213,15 +2386,15 @@ export default function App() {
             <RoadmapPanel defaultAuthor={formatOperatorDisplay(operatorIdentity)} />
           </ScrollReveal>
         )}
-
-        <DirectoryFooter
-          templateCode={parsedData.control.template || '通用 PDF'}
-          onOpenMethodology={() => setActiveTab('methodology')}
-          onSelectTab={setActiveTab}
-        />
       </AppShell>
 
       <AuditLogsModal open={auditModalOpen} onClose={() => setAuditModalOpen(false)} />
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        userRole={authSession?.role}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectItem={handleSidebarNavigate}
+      />
     </>
   );
 }

@@ -158,6 +158,28 @@ def _check_pdf_page_limit(old_bytes: bytes, new_bytes: bytes, settings: Settings
             continue
 
 
+_PROGRESS_STAGE_LABELS: dict[str, str] = {
+    "queued": "任务排队调度",
+    "starting_engine": "启动隔离子进程",
+    "read_files": "读取双版 PDF 原件",
+    "extract": "解析文档结构与文本层",
+    "ocr_qr": "扫描页 OCR 与二维码识别",
+    "ocr": "扫描页 OCR 与二维码识别",
+    "match": "全局页面序列对齐",
+    "align_diff": "文本与表格结构化比对",
+    "visual_verify": "OCR 像素级视觉复核",
+    "visual_compare": "全页配准与局部视觉比对",
+    "finalize": "核验结论与核心字段生成",
+}
+
+
+def _canonical_progress_stage(stage: str) -> str:
+    norm = str(stage or "").strip()
+    if norm == "ocr":
+        return "ocr_qr"
+    return norm or "running"
+
+
 def _execute_compare_job_files(
     *,
     old_path_str: str,
@@ -174,19 +196,70 @@ def _execute_compare_job_files(
 ) -> None:
     progress_path = Path(progress_json_path_str)
     progress_seq = 0
+    job_started_mono = time.monotonic()
+    job_started_iso = datetime.now(timezone.utc).isoformat()
+    steps: list[dict[str, Any]] = []
+    step_start_mono: dict[str, float] = {}
 
     def _write_progress(stage: str, message: str, percent: int) -> None:
         nonlocal progress_seq
         progress_seq += 1
+        now_mono = time.monotonic()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        canon = _canonical_progress_stage(stage)
+        label = _PROGRESS_STAGE_LABELS.get(canon, canon)
+        clean_msg = str(message or "").strip()
+        pct = max(0, min(100, int(percent)))
+
+        if steps and steps[-1]["stage"] == canon:
+            active = steps[-1]
+            active["message"] = clean_msg
+            active["percent"] = pct
+            active["updatedAt"] = now_iso
+            active["elapsedMs"] = int(round(max(0.0, (now_mono - step_start_mono.get(canon, now_mono)) * 1000.0)))
+            if clean_msg:
+                updates = active["updates"]
+                if not updates or updates[-1] != clean_msg:
+                    updates.append(clean_msg)
+                    if len(updates) > 6:
+                        del updates[:-6]
+        else:
+            if steps and steps[-1]["status"] == "running":
+                prev = steps[-1]
+                prev_stage = prev["stage"]
+                prev["status"] = "completed"
+                prev["finishedAt"] = now_iso
+                prev["updatedAt"] = now_iso
+                prev["elapsedMs"] = int(round(max(0.0, (now_mono - step_start_mono.get(prev_stage, now_mono)) * 1000.0)))
+            step_start_mono[canon] = now_mono
+            steps.append(
+                {
+                    "stage": canon,
+                    "label": label,
+                    "status": "running",
+                    "message": clean_msg,
+                    "percent": pct,
+                    "startedAt": now_iso,
+                    "updatedAt": now_iso,
+                    "finishedAt": None,
+                    "elapsedMs": 0,
+                    "updates": [clean_msg] if clean_msg else [],
+                }
+            )
+
         try:
             payload = json.dumps(
                 {
-                    "stage": stage,
-                    "message": message,
-                    "percent": int(percent),
+                    "stage": canon,
+                    "label": label,
+                    "message": clean_msg,
+                    "percent": pct,
                     "progressSeq": progress_seq,
                     "pid": os.getpid(),
-                    "updatedAt": datetime.now(timezone.utc).isoformat(),
+                    "startedAt": job_started_iso,
+                    "updatedAt": now_iso,
+                    "elapsedMs": int(round(max(0.0, (now_mono - job_started_mono) * 1000.0))),
+                    "steps": steps,
                 },
                 ensure_ascii=False,
             )
@@ -196,9 +269,16 @@ def _execute_compare_job_files(
         except Exception:
             pass
 
-    _write_progress("starting_engine", "已加载工作进程，准备读取 PDF...", 2)
+    _write_progress("starting_engine", "已加载独立比对工作进程，准备读取双版原件...", 2)
     old_bytes = Path(old_path_str).read_bytes()
     new_bytes = Path(new_path_str).read_bytes()
+    old_kb = max(1, round(len(old_bytes) / 1024))
+    new_kb = max(1, round(len(new_bytes) / 1024))
+    _write_progress(
+        "read_files",
+        f"已读取基准文档「{old_name}」({old_kb} KB) 与目标文档「{new_name}」({new_kb} KB)",
+        4,
+    )
     result = compare_pdf_bytes(
         old_bytes,
         new_bytes,
@@ -1064,6 +1144,16 @@ def run_task(
     row.old_sha256 = str((result.get("oldFile") or {}).get("sha256") or "")
     row.new_sha256 = str((result.get("newFile") or {}).get("sha256") or "")
     row.result_json = result
+    try:
+        from app.services.ai_observability_store import persist_ai_traces
+
+        ai_obs = result.get("aiObservability") if isinstance(result.get("aiObservability"), dict) else {}
+        ai_calls = list(ai_obs.get("calls") or [])
+        if not ai_calls and isinstance(result.get("llmAssist"), dict):
+            ai_calls = list(result["llmAssist"].get("aiCalls") or [])
+        persist_ai_traces(session, ai_calls, task_id=task_id, operator="compare")
+    except Exception:
+        pass
     session.flush()
     return _public(row)
 
@@ -1120,6 +1210,36 @@ def _public(row: PdfCompareTaskRow) -> dict:
                     payload["statement"] = str(prog["message"])
             except Exception:
                 pass
+        if "progress" not in payload:
+            created_iso = row.created_at.isoformat()
+            q_msg = (
+                "比对任务已进入后台队列，等待工作进程分配..."
+                if row.status == "queued"
+                else "正在拉起隔离子进程并初始化比对引擎..."
+            )
+            q_stage = "queued" if row.status == "queued" else "starting_engine"
+            payload["progress"] = {
+                "stage": q_stage,
+                "label": _PROGRESS_STAGE_LABELS.get(q_stage, q_stage),
+                "message": q_msg,
+                "percent": 1 if row.status == "running" else 0,
+                "startedAt": created_iso,
+                "updatedAt": _now().isoformat(),
+                "steps": [
+                    {
+                        "stage": q_stage,
+                        "label": _PROGRESS_STAGE_LABELS.get(q_stage, q_stage),
+                        "status": "running",
+                        "message": q_msg,
+                        "percent": 1 if row.status == "running" else 0,
+                        "startedAt": created_iso,
+                        "updatedAt": _now().isoformat(),
+                        "finishedAt": None,
+                        "elapsedMs": 0,
+                        "updates": [q_msg],
+                    }
+                ],
+            }
     return payload
 
 
@@ -1303,6 +1423,16 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
         row.old_sha256 = str((result.get("oldFile") or {}).get("sha256") or "")
         row.new_sha256 = str((result.get("newFile") or {}).get("sha256") or "")
         row.result_json = result
+        try:
+            from app.services.ai_observability_store import persist_ai_traces
+
+            ai_obs = result.get("aiObservability") if isinstance(result.get("aiObservability"), dict) else {}
+            ai_calls = list(ai_obs.get("calls") or [])
+            if not ai_calls and isinstance(result.get("llmAssist"), dict):
+                ai_calls = list(result["llmAssist"].get("aiCalls") or [])
+            persist_ai_traces(session, ai_calls, task_id=task_id, operator="compare")
+        except Exception:
+            pass
         session.commit()
     _clear_cancelled(task_id)
 

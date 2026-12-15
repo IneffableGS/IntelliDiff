@@ -29,6 +29,13 @@ from app.models.batch import (  # noqa: F401 - register tables
 from app.models.compare import CompareTaskRow  # noqa: F401 - register tables
 from app.models.pdf_compare import PdfCompareTaskRow  # noqa: F401 - register tables
 from app.models.records import Base, VerificationRecordRow  # noqa: F401 - register tables
+from app.models.reliability import (  # noqa: F401 - register tables
+    AiInvocationLogRow,
+    DistributedLockRow,
+    FileCleanupAuditRow,
+    LegalHoldRow,
+    NotificationOutboxRow,
+)
 from app.models.roadmap import RoadmapEntryRow  # noqa: F401 - register tables
 from app.services.auth import ensure_bootstrap_admin
 from app.services.records import ApiError

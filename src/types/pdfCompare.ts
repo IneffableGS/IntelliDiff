@@ -239,18 +239,28 @@ export interface AiTokenUsage {
 }
 
 export interface AiInvocationRecord {
+  id?: string;
   traceId: string;
+  taskId?: string | null;
+  requestId?: string;
   stage: string;
   stageLabel: string;
   provider?: string;
   model: string;
+  domainCode?: string;
+  sceneVersion?: string;
   endpoint?: string;
+  endpointPath?: string;
   startedAt: string;
   finishedAt: string;
   elapsedMs: number;
   status: 'succeeded' | 'failed' | 'timeout' | 'skipped' | 'degraded_unconfigured' | string;
   httpStatus?: number | null;
+  retryCount?: number;
   requestAttempts?: number;
+  failureStage?: string;
+  upstreamCode?: string;
+  diagnosticHint?: string;
   tokenUsage?: AiTokenUsage;
   inputSummary?: string;
   outputSummary?: string;
@@ -260,6 +270,8 @@ export interface AiInvocationRecord {
   adoptionReason?: string;
   errorCode?: string;
   errorMessage?: string;
+  operator?: string;
+  persisted?: boolean;
   metadata?: Record<string, unknown>;
 }
 
@@ -428,6 +440,31 @@ export interface EvidenceIntegrityRef {
   verified?: boolean;
 }
 
+export interface PdfCompareProgressStep {
+  stage: string;
+  label: string;
+  status: 'running' | 'completed' | 'failed';
+  message: string;
+  percent: number;
+  startedAt: string;
+  updatedAt?: string;
+  finishedAt?: string | null;
+  elapsedMs?: number;
+  updates?: string[];
+}
+
+export interface PdfCompareProgress {
+  stage: string;
+  label?: string;
+  message: string;
+  percent: number;
+  progressSeq?: number;
+  startedAt?: string;
+  updatedAt?: string;
+  elapsedMs?: number;
+  steps?: PdfCompareProgressStep[];
+}
+
 export interface PdfCompareTask {
   id: string;
   status: string;
@@ -461,11 +498,7 @@ export interface PdfCompareTask {
   aiObservability?: AiObservability;
   stageTimingsMs?: StageTimingsMs;
   statement: string;
-  progress?: {
-    stage: string;
-    message: string;
-    percent: number;
-  };
+  progress?: PdfCompareProgress;
   createdAt: string;
   finishedAt: string | null;
   oldFile: PdfCompareFile;

@@ -237,10 +237,10 @@ flowchart TD
 - **单主表所有权与迁移（`backend/app/models/compare.py` + `20261214_0008_p1a_unified_compare_tasks.py`）**：新增 `compare_tasks` 表；PDF 任务仅写入轻量索引与归属元数据（`source_table="pdf_compare_tasks"`、`source_task_id="PC-..."`、`unified_result_json=NULL`），杜绝大 JSON 双写；未来 Phase 2–3 原生引擎直接以 `compare_tasks` 为主表。
 - **统一 API 路由（`backend/app/api/v1/compare.py`）**：提供 `/api/v1/compare/capabilities`、`/detect`、`/tasks`、`/tasks/{task_id}`、`/tasks/{task_id}/evidences`、`/tasks/{task_id}/diffs/{diff_id}`、`/tasks/{task_id}/cancel`，全部注册于默认拒绝型 `rbac_policy.py` 与 `upload_guard.py`（90 MB 流式上传限制），与既有 `/api/v1/pdf-compare/*` 100% 向后兼容。
 
-### 8.2 前端统一壳层与查看器注册表（`src/`）
+### 8.2 前端统一壳层、信息架构与查看器注册表（`src/`）
 
-- **左侧可折叠全局导航（`src/components/SidebarNav.tsx`）+ 五区应用壳层（`src/components/AppShell.tsx`）**：替代旧固定顶栏 `wb-topbar` / `DirectoryFloatingPillNav`，支持桌面端 `240px / 64px` 折叠、`localStorage` 持久化、`[` 快捷键、折叠悬停提示、`<1024px` 抽屉及对比工作台「专注模式」。
-- **前端统一协议与查看器注册表（`src/types/unifiedCompare.ts` + `src/utils/viewerRegistry.ts`）**：定义前端 `unified-diff-protocol-v1.0` 类型与无损适配器，通过 `ViewerRegistry` 注册全部 6 大正式查看器（`pdf`、`image`、`text`、`markdown`、`structured_data`、`code`）。
+- **左侧非覆盖式可折叠全局导航（`src/components/SidebarNav.tsx` + `src/utils/navPolicy.ts`）+ 五区应用壳层（`src/components/AppShell.tsx`）**：桌面端 `240px / 64px` 非覆盖式同步伸缩（`220ms` 过渡 + `resize` 同步通知）、`localStorage` 持久化分组与折叠态、`[` 侧栏快捷键、`Ctrl+K` 全局命令面板（`CommandPaletteModal.tsx`）、`<1024px` 248px 抽屉、按 RBAC 角色动态过滤导航，并移除大型网站式页脚与标题前装饰性 Icon。
+- **前端统一协议、工作台与任务中心（`src/types/unifiedCompare.ts` + `src/utils/viewerRegistry.ts` + `src/utils/compareWorkbenchPrefs.ts`）**：定义前端 `unified-diff-protocol-v1.0` 类型与无损适配器，通过 `ViewerRegistry` 注册全部 6 大正式查看器（`pdf`、`image`、`text`、`markdown`、`structured_data`、`code`）；`MultiFormatWorkbench.tsx` 支持专业路由引擎锁定、免建文件直接粘贴（复用同一 `/api/v1/compare/tasks` 引擎与安全链路）、基准/目标互换、参数记忆与常用模板；新增 `TaskCenterPanel.tsx`（`/tasks`、`/tasks/history`）、`SystemDiagnosticsSection.tsx`（设置内「系统诊断」实时探测）与 `HelpCenterPanel.tsx`（`/help/guide`、`/help/about`），并支持 `/verify/policy` 保单核验直达策略锁定。
 
 ---
 

@@ -71,15 +71,26 @@ def _ai(report, root, env_file):
             if not path.is_file():
                 continue
             for name, value in dotenv_values(path, encoding="utf-8-sig", interpolate=False).items():
-                if name.startswith("MODEL_") and value is not None and name not in os.environ:
+                if (name.startswith("MODEL_") or name.startswith("AI_")) and value is not None and name not in os.environ:
                     os.environ[name] = value
                     added.add(name)
         try:
             config = model_scene.audit_configuration()
         except model_scene.ModelSceneError as exc:
-            report.emit("FAIL", "ai.config", exc.error_code)
+            report.emit("FAIL", "ai.config", f"{exc.error_code} ({exc})")
+            if exc.diagnostic_hint:
+                report.emit("SKIP", "ai.hint", exc.diagnostic_hint)
             return
-        report.emit("PASS", "ai.scene", f"text audit version={config['version']}")
+        diag = model_scene.config_diagnostics()
+        report.emit(
+            "PASS",
+            "ai.scene",
+            f"text audit domain={diag['domainCode']} version={config['version']} "
+            f"tokenUrl={diag['resolvedTokenUrl']} callUrl={diag['resolvedCallUrl']} "
+            f"sendAppIdHeader={diag['sendAppIdHeader']}",
+        )
+        token_target, token_port = _http_target(diag["resolvedTokenUrl"])
+        _network(report, "ai", token_target.hostname, token_port, min(5, int(diag["timeoutSeconds"] or 30)), tls=token_target.scheme == "https")
         matrix = MatrixInput("policy_contract", (MatrixRow("Amnt", "100.00", "200.00", "NEW_PLATFORM_ERR"),))
         oversized = MatrixInput("policy_contract", (
             MatrixRow("Amnt", "预算" * int(config["maxChars"]), "200.00", "NEW_PLATFORM_ERR"),
@@ -100,11 +111,47 @@ def _ai(report, root, env_file):
                 model_scene.review_matrix(matrix, stage="matrix_review", max_retries=0)
             except model_scene.ModelSceneError as exc:
                 scene_attempted = bool(traces and traces[-1].get("requestAttempts"))
+                token_meta = dict(model_scene.config_diagnostics().get("lastTokenMeta") or {})
+                token_ok = bool(token_meta.get("fetchedAt"))
+                if token_ok:
+                    report.emit(
+                        "PASS",
+                        "ai.token",
+                        f"HTTP {token_meta.get('httpStatus', 200)} returnedAppId={token_meta.get('returnedAppId') or '-'} "
+                        f"ttl={token_meta.get('ttl')} traceId={token_meta.get('traceId') or '-'}",
+                    )
+                else:
+                    report.emit(
+                        "FAIL",
+                        "ai.token",
+                        f"{exc.error_code} http={exc.http_status} code={exc.upstream_code or '-'} traceId={exc.upstream_trace_id or '-'}",
+                    )
                 authenticated = scene_attempted and not exc.auth_expired and exc.error_code not in {"token_rejected", "missing_token"}
-                report.emit("PASS" if authenticated else "FAIL", "ai.auth",
-                            "Token obtained" if authenticated else exc.error_code)
-                report.emit("FAIL" if scene_attempted else "SKIP", "ai.contract", exc.error_code)
+                report.emit(
+                    "PASS" if authenticated else "FAIL",
+                    "ai.auth",
+                    "Token obtained" if authenticated else f"{exc.error_code} stage={exc.failure_stage or '-'} http={exc.http_status} code={exc.upstream_code or '-'}",
+                )
+                report.emit(
+                    "FAIL" if scene_attempted else "SKIP",
+                    "ai.contract",
+                    f"{exc.error_code} ({exc})",
+                )
+                if exc.http_status == 401 and token_ok and diag["sendAppIdHeader"]:
+                    ab_diag = model_scene.diagnose_ai_base(include_live_probe=True)
+                    ab_scene = next((s for s in (ab_diag.get("steps") or []) if s.get("id") == "scene"), None)
+                    if ab_scene and ab_scene.get("hint"):
+                        report.emit("FAIL", "ai.hint", str(ab_scene["hint"]))
+                elif exc.diagnostic_hint:
+                    report.emit("FAIL", "ai.hint", exc.diagnostic_hint)
                 return
+        token_meta = dict(model_scene.config_diagnostics().get("lastTokenMeta") or {})
+        report.emit(
+            "PASS",
+            "ai.token",
+            f"HTTP {token_meta.get('httpStatus', 200)} returnedAppId={token_meta.get('returnedAppId') or '-'} "
+            f"ttl={token_meta.get('ttl')} traceId={token_meta.get('traceId') or '-'}",
+        )
         report.emit("PASS", "ai.auth", "Token obtained and accepted")
         report.emit("PASS", "ai.contract", "synthetic matrix response matched matrixRef, fields and statuses")
     finally:

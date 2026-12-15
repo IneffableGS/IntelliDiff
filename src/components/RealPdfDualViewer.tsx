@@ -10,14 +10,13 @@ import {
   ParsedXmlDataset,
   DomesticVisionProviderInfo,
 } from '../types/contract';
-import { DocumentTypeOption, PdfBBoxPct, PdfCompareDiff, PdfCompareTask } from '../types/pdfCompare';
+import { DocumentTypeOption, PdfBBoxPct, PdfCompareDiff, PdfCompareProgress, PdfCompareTask } from '../types/pdfCompare';
 import { AnnotatedPdfCompareDiff } from '../utils/ignoreRules';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import { apiUrl } from '../utils/api';
 import {
   COVERAGE_STATUS_LABEL,
   DOCUMENT_TYPE_LABELS,
-  LLM_ASSIST_STATUS_LABEL,
   filterSidebarEngineDiffs,
   formatReadableDiffText,
   hasReflowOrMultiPageMatches,
@@ -34,7 +33,9 @@ import {
   AlertTriangle,
   Sparkles,
   BookmarkCheck,
+  CheckCircle2,
   ChevronDown,
+  XCircle,
 } from 'lucide-react';
 
 interface PdfHighlight {
@@ -335,6 +336,7 @@ interface RealPdfDualViewerProps {
   engineError?: string | null;
   engineElapsedSec?: number;
   engineProgressText?: string;
+  engineProgress?: PdfCompareProgress | null;
   visionConfigured?: boolean;
   modelPlatformConfigured: boolean;
   modelPlatformModel: string;
@@ -479,6 +481,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   engineError = null,
   engineElapsedSec = 0,
   engineProgressText = '',
+  engineProgress = null,
   visionConfigured: _visionConfigured,
   modelPlatformConfigured: _modelPlatformConfigured,
   modelPlatformModel: _modelPlatformModel,
@@ -509,7 +512,6 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   const [syncZoomOn, setSyncZoomOn] = useState(false);
   const [syncScrollOn, setSyncScrollOn] = useState(true);
   const [viewMode, setViewMode] = useState<'side' | 'reflow' | 'heatmap'>('side');
-  const [llmDrawerOpen, setLlmDrawerOpen] = useState(false);
   const [diffKind, setDiffKind] = useState<'all' | ChangeKind>('all');
   const [diffQuery, setDiffQuery] = useState('');
   const [focusSide, setFocusSide] = useState<'old' | 'new' | null>(null);
@@ -1199,14 +1201,8 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
           </div>
         </div>
 
-        {(enginePhase === 'running' || engineError || ocrInProgress.active || ocrError) && (
+        {(engineError || ocrInProgress.active || ocrError) && (
           <div className="px-4 sm:px-5 pb-3 flex flex-wrap items-center gap-2">
-            {enginePhase === 'running' && (
-              <span className="wb-meta text-ink-700">
-                {engineProgressText || '全量对比引擎扫描中...'}
-                {engineElapsedSec > 0 ? `（已用时 ${engineElapsedSec}s）` : ''}
-              </span>
-            )}
             {engineError && <span className="wb-meta text-danger">{engineError}</span>}
             {ocrInProgress.active && (
               <span className="wb-badge wb-badge-brand">
@@ -1223,8 +1219,8 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
           </div>
         )}
 
-        {engineTask && (
-          <div className="px-4 sm:px-5 pb-3 space-y-2">
+        {engineTask && (engineTask.documentType || engineTask.documentIdentity?.documentKey) && (
+          <div className="px-4 sm:px-5 pb-3">
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               {engineTask.documentType && (
                 <span className="wb-badge wb-badge-brand">
@@ -1236,106 +1232,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                   文档标识：{engineTask.documentIdentity.documentKey}
                 </span>
               )}
-              {(['text', 'tables', 'vectors', 'images', 'visual', 'ocr', 'qr', 'objects'] as const).map((channel) => {
-                const rawStatus = engineTask.summary?.coverage?.[channel];
-                if (!rawStatus) return null;
-                const statusText = COVERAGE_STATUS_LABEL[rawStatus] || rawStatus;
-                const tone =
-                  rawStatus === 'verified'
-                    ? 'wb-badge-success'
-                    : rawStatus === 'partially_verified' ||
-                        rawStatus === 'partial_gm' ||
-                        rawStatus === 'partial' ||
-                        rawStatus === 'degraded' ||
-                        rawStatus === 'skipped_by_mode'
-                      ? 'wb-badge-warning'
-                      : rawStatus === 'failed' || rawStatus === 'error'
-                        ? 'wb-badge-danger'
-                        : '';
-                const channelLabel: Record<string, string> = {
-                  text: '正文',
-                  tables: '表格',
-                  vectors: '矢量',
-                  images: '图像',
-                  visual: '视觉',
-                  ocr: 'OCR',
-                  qr: '二维码',
-                  objects: 'PDF对象',
-                };
-                return (
-                  <span key={channel} className={`wb-badge ${tone}`}>
-                    {channelLabel[channel]}：{statusText}
-                  </span>
-                );
-              })}
-              {engineTask.llmAssist && (
-                <button
-                  type="button"
-                  className="wb-badge wb-badge-brand cursor-pointer"
-                  aria-expanded={llmDrawerOpen}
-                  onClick={() => setLlmDrawerOpen((open) => !open)}
-                >
-                  AI 辅助分析：{LLM_ASSIST_STATUS_LABEL[engineTask.llmAssist.status] || engineTask.llmAssist.status}
-                  <ChevronDown className={`w-3 h-3 transition-transform ${llmDrawerOpen ? 'rotate-180' : ''}`} />
-                </button>
-              )}
             </div>
-
-            {llmDrawerOpen && engineTask.llmAssist && (
-              <div className="wb-glass-well p-3.5 space-y-2 text-[13px]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium text-ink-900">
-                    AI 辅助分析（只读建议，不改裁定）
-                  </span>
-                  <span className="wb-meta wb-num">
-                    状态：{LLM_ASSIST_STATUS_LABEL[engineTask.llmAssist.status] || engineTask.llmAssist.status}
-                    {typeof engineTask.llmAssist.elapsedMs === 'number' ? ` · ${engineTask.llmAssist.elapsedMs}ms` : ''}
-                  </span>
-                </div>
-                {engineTask.llmAssist.fallbackReason && (
-                  <p className="wb-meta text-ink-600">{engineTask.llmAssist.fallbackReason}</p>
-                )}
-                {engineTask.llmAssist.summary && (
-                  <p className="text-ink-700 leading-relaxed">{engineTask.llmAssist.summary}</p>
-                )}
-                {(engineTask.llmAssist.clusters?.length || 0) > 0 && (
-                  <div className="space-y-1">
-                    {engineTask.llmAssist.clusters?.map((cl, idx) => (
-                      <div key={cl.clusterId || idx} className="rounded-[2px] border border-border-subtle bg-surface-0/70 px-2.5 py-1.5">
-                        <span className="wb-badge wb-badge-brand mr-2">{cl.theme || cl.clusterId || `聚类 ${idx + 1}`}</span>
-                        <span className="text-ink-800">{cl.explanation || ''}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {(engineTask.llmAssist.suggestions?.length || 0) > 0 && (
-                  <ul className="space-y-1.5">
-                    {engineTask.llmAssist.suggestions?.map((item, idx) => (
-                      <li key={idx} className="rounded-[2px] border border-border-subtle bg-surface-0/70 px-2.5 py-1.5">
-                        <span className="wb-badge mr-1.5">{item.status || 'LLM_SUGGESTION'}</span>
-                        <span className={`wb-badge mr-2 ${item.quoteVerified ? 'wb-badge-success' : 'wb-badge-warning'}`}>
-                          {item.quoteVerified ? '原文已核验' : '原文未核验'}
-                        </span>
-                        <span className="text-ink-800">{item.claim || ''}</span>
-                        {item.quote ? <span className="block wb-meta mt-0.5">原件引用：{item.quote}</span> : null}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {(engineTask.llmAssist.conflicts?.length || 0) > 0 && (
-                  <div className="rounded-[2px] border border-warning-line bg-warning-soft/75 px-2.5 py-1.5 text-[12.5px] text-warning space-y-1">
-                    <div>
-                      存在 {engineTask.llmAssist.conflicts?.length} 条与确定性规则不一致的 AI 建议，系统已强制采信确定性裁定（deterministic_authoritative）。
-                    </div>
-                    {engineTask.llmAssist.conflicts?.slice(0, 3).map((cf, idx) => (
-                      <div key={idx} className="text-[12px] opacity-90">
-                        {cf.diffId ? `[${cf.diffId}] ` : ''}{cf.llmClaim || 'suggested_dismiss'} → 确定性风险：{cf.deterministicRisk || '—'}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
 
@@ -1380,7 +1277,166 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
             </div>
             <div ref={listRef} className="wb-bench-list-body">
               {!comparisonCompleted ? (
-                <p className="px-3 py-8 text-center wb-meta">比对完成后显示差异清单。</p>
+                enginePhase === 'running' || enginePhase === 'failed' ? (
+                  <div
+                    className="p-3 space-y-3"
+                    aria-live="polite"
+                    aria-label="实时比对执行过程"
+                  >
+                    {/* Live Agent-style Execution Header */}
+                    <div className="wb-glass-well border border-border-subtle p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {enginePhase === 'running' ? (
+                            <Loader2 className="w-3.5 h-3.5 text-brand-600 animate-spin shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-danger shrink-0" />
+                          )}
+                          <span className="text-[13px] font-semibold text-ink-900 truncate">
+                            {enginePhase === 'running' ? '引擎实时执行中' : '比对执行异常'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 wb-mono wb-num text-[12px] text-ink-600 shrink-0">
+                          {typeof engineProgress?.percent === 'number' && engineProgress.percent > 0 && (
+                            <span className="text-brand-700 font-semibold">{engineProgress.percent}%</span>
+                          )}
+                          {engineElapsedSec > 0 && <span>{engineElapsedSec}s</span>}
+                        </div>
+                      </div>
+                      <p className="text-[12.5px] text-ink-700 leading-relaxed break-words">
+                        {engineProgress?.message || engineProgressText || '正在执行双版文档比对...'}
+                      </p>
+                      <div className="h-[2px] w-full bg-surface-3 overflow-hidden" aria-hidden="true">
+                        <div
+                          className={`h-full transition-[width] duration-300 ${
+                            enginePhase === 'failed' ? 'bg-danger' : 'bg-brand-600'
+                          }`}
+                          style={{
+                            width: `${Math.max(
+                              enginePhase === 'running' ? 2 : 0,
+                              Math.min(100, engineProgress?.percent ?? 0)
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Procedural Step-by-Step Real Execution Trace */}
+                    <ol className="relative border-l border-border-strong ml-2.5 pl-4 space-y-3">
+                      {(engineProgress?.steps && engineProgress.steps.length > 0
+                        ? engineProgress.steps
+                        : [
+                            {
+                              stage: engineProgress?.stage || 'running',
+                              label: engineProgress?.label || '比对引擎处理中',
+                              status: enginePhase === 'failed' ? ('failed' as const) : ('running' as const),
+                              message: engineProgress?.message || engineProgressText || '等待后端返回阶段状态...',
+                              percent: engineProgress?.percent ?? 0,
+                              startedAt: new Date().toISOString(),
+                            },
+                          ]
+                      ).map((step, idx) => {
+                        const isDone = step.status === 'completed';
+                        const isFail = step.status === 'failed';
+                        const elapsedLabel =
+                          typeof step.elapsedMs === 'number' && step.elapsedMs > 0
+                            ? step.elapsedMs >= 1000
+                              ? `${(step.elapsedMs / 1000).toFixed(1)}s`
+                              : `${Math.round(step.elapsedMs)}ms`
+                            : null;
+                        const priorUpdates = (step.updates || []).filter(
+                          (u) => u && u !== step.message
+                        );
+
+                        return (
+                          <li key={`${step.stage}-${idx}`} className="relative">
+                            <span
+                              aria-hidden="true"
+                              className={`absolute -left-[22px] top-1.5 flex items-center justify-center w-3.5 h-3.5 bg-surface-0 ${
+                                isDone
+                                  ? 'text-success'
+                                  : isFail
+                                    ? 'text-danger'
+                                    : 'text-brand-600'
+                              }`}
+                            >
+                              {isDone ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              ) : isFail ? (
+                                <XCircle className="w-3.5 h-3.5" />
+                              ) : (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              )}
+                            </span>
+
+                            <div
+                              className={`border px-3 py-2 space-y-1 transition-colors ${
+                                isFail
+                                  ? 'border-danger/35 bg-danger-soft/50'
+                                  : isDone
+                                    ? 'border-border-subtle bg-white/75'
+                                    : 'border-brand-200 bg-brand-50/45'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[12.5px] font-semibold text-ink-900">
+                                  {step.label}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {elapsedLabel && (
+                                    <span className="wb-mono wb-num text-[12px] text-ink-500">
+                                      {elapsedLabel}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`wb-badge ${
+                                      isDone
+                                        ? 'wb-badge-success'
+                                        : isFail
+                                          ? 'wb-badge-danger'
+                                          : 'wb-badge-brand'
+                                    }`}
+                                  >
+                                    {isDone ? '已完成' : isFail ? '异常' : '执行中'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {step.message && (
+                                <p className="text-[12px] text-ink-700 leading-relaxed break-words">
+                                  {step.message}
+                                </p>
+                              )}
+
+                              {priorUpdates.length > 0 && (
+                                <div className="pt-1 border-t border-border-subtle/70 space-y-0.5">
+                                  {priorUpdates.slice(-3).map((u, uIdx) => (
+                                    <div
+                                      key={uIdx}
+                                      className="text-[12px] text-ink-500 leading-snug break-words"
+                                    >
+                                      · {u}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+
+                    {enginePhase === 'failed' && engineError && (
+                      <div className="border border-danger/40 bg-danger-soft/60 px-3 py-2 text-[12px] text-danger leading-relaxed break-words">
+                        失败详情：{engineError}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="px-3 py-8 text-center wb-meta">
+                    上传基准与目标文档后，将在此实时呈现各阶段解析、分析与比对过程。
+                  </p>
+                )
               ) : visibleCards.length === 0 ? (
                 <p className="px-3 py-8 text-center wb-meta">
                   {changeCards.length === 0

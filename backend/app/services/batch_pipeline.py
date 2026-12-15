@@ -877,6 +877,25 @@ def process_policy_bundle(
                 )
                 compare_row_id = compare_row.id
                 item.compare_task_id = compare_row_id
+            try:
+                from app.services.ai_observability_store import persist_ai_traces
+
+                batch_traces: list[dict] = []
+                if isinstance(compare_result, dict):
+                    obs = compare_result.get("aiObservability")
+                    if isinstance(obs, dict) and isinstance(obs.get("calls"), list):
+                        batch_traces.extend(c for c in obs["calls"] if isinstance(c, dict))
+                    fv = compare_result.get("finalVerify")
+                    if isinstance(fv, dict) and isinstance(fv.get("aiCalls"), list):
+                        batch_traces.extend(c for c in fv["aiCalls"] if isinstance(c, dict))
+                persist_ai_traces(
+                    session,
+                    batch_traces,
+                    task_id=compare_row_id or item_id,
+                    operator="batch",
+                )
+            except Exception:
+                pass
 
             item.mode = payload["mode"]
             item.contract_name = str(

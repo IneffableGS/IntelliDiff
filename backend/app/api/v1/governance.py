@@ -335,6 +335,33 @@ def read_persistent_ai_logs(
     }
 
 
+@router.post("/governance/ai-probe", dependencies=[Depends(require_admin_access)])
+def probe_ai_base_route(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """Execute a real, safe synthetic-matrix connectivity & auth probe against the configured AI base."""
+    from app.services import model_scene
+    from app.services.ai_observability_store import persist_ai_traces
+
+    operator = get_operator(request)
+    report = model_scene.diagnose_ai_base(include_live_probe=True)
+    persisted = persist_ai_traces(session, list(report.get("traces") or []), task_id=None, operator=operator)
+    record_audit_log(
+        session,
+        operator=operator,
+        action="AI_BASE_DIAGNOSTIC_PROBE",
+        target_type="ai_base",
+        target_id=str((report.get("config") or {}).get("domainCode") or "unconfigured"),
+        detail={
+            "ok": bool(report.get("ok")),
+            "stepCount": len(report.get("steps") or []),
+            "persistedTraces": persisted,
+        },
+    )
+    return {"data": {**report, "persistedTraces": persisted}}
+
+
 @router.get("/governance/legal-holds", dependencies=[Depends(require_admin_access)])
 def read_legal_holds(
     active_only: bool = Query(default=True, alias="activeOnly"),

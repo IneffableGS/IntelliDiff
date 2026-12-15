@@ -1,6 +1,6 @@
 # 瑞智核芯 • 智核比对（IntelliDiff）
 
-**RZCore · IntelliDiff**（中文简称：**智核比对**，英文简称：**IDiff**）是面向多格式内容对比与差异验证演进的统一 Web 工作台：当前已完整落地 **PDF 双版高精度比对引擎（`engine-v3.1-recovery-rc1`）**、**统一对比平台底座（`/api/v1/compare/*`、`unified-diff-protocol-v1.0`、格式识别注册表、资源预算守卫、左侧可折叠导航五区工作台）**、**Phase 2–3 全量多格式原生引擎与专业查看器**——覆盖 **PDF（`pdf_v31`）、图片（`image_v1`）、纯文本 TXT（`text_v1`）、Markdown（`markdown_v1`）、结构化数据 JSON/XML/YAML/CSV（`structured_v1`）与多语言代码（`code_v1`）** 共 6 大格式家族，并完成 **Phase 4 全系统独立事实审计、48 用例多格式 Ground Truth 准确性评估、安全 PoC 加固、性能优化与 RC 发布候选建设**（正式生产发布所需的宿主机真实 Git 基线、完整 `.venv` 全量 `pytest`、Linux 离线整包组装与 4C/8G/30s 真实内网实机验收留待 Phase 5 执行）。
+**RZCore · IntelliDiff**（中文简称：**智核比对**，英文简称：**IDiff**）是面向多格式内容对比与差异验证演进的统一 Web 工作台：当前已完整落地 **PDF 双版高精度比对引擎（`engine-v3.1-recovery-rc1`）**、**统一对比平台底座（`/api/v1/compare/*`、`unified-diff-protocol-v1.0`、格式识别注册表、资源预算守卫、左侧非覆盖式可折叠导航五区工作台与 RBAC 动态菜单）**、**Phase 2–3 全量多格式原生引擎与专业查看器**——覆盖 **PDF（`pdf_v31`）、图片（`image_v1`）、纯文本 TXT（`text_v1`）、Markdown（`markdown_v1`）、结构化数据 JSON/XML/YAML/CSV（`structured_v1`）与多语言代码（`code_v1`）** 共 6 大格式家族，支持专业工作台免建文件直接粘贴对比、基准/目标互换、参数记忆、常用模板、统一任务中心恢复/重比、`Ctrl+K` 快速跳转及「系统设置 → 系统诊断」实时引擎状态探测，并完成 **Phase 4 全系统独立事实审计、48 用例多格式 Ground Truth 准确性评估、安全 PoC 加固、性能优化与 RC 发布候选建设**（正式生产发布所需的宿主机真实 Git 基线、完整 `.venv` 全量 `pytest`、Linux 离线整包组装与 4C/8G/30s 真实内网实机验收留待 Phase 5 执行）。
 
 默认主库为 **MySQL 8.0+（`DATABASE_URL=mysql+pymysql://...`）**，默认启动校验已部署的 MySQL 架构，显式开启 `DATABASE_AUTO_MIGRATE` 时才自动迁移；无 MySQL 的本地离线调试环境可显式指定 SQLite（`DATABASE_URL=sqlite+pysqlite:///../.data/print_platform.db`），API 与构建后的前端静态页由同一进程托管。公司内网统一采用 **Linux 原生离线压缩包部署**（不使用 Docker / Docker Compose）。
 

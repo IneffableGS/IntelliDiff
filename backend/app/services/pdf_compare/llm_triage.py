@@ -17,7 +17,7 @@ DEFAULT_LLM_ASSIST_CONFIG: dict[str, Any] = {
     "enabled": True,
     "maxBatchSize": 12,
     "maxConcurrency": 2,
-    "timeoutSeconds": 8.0,
+    "timeoutSeconds": 30.0,
     "maxRetries": 1,
     "tokenBudget": 6000,
     "allowFallbackExtract": False,
@@ -62,10 +62,10 @@ def _env_ai_timeout_cap() -> float:
     raw = (os.environ.get("COMPARE_AI_REQUEST_TIMEOUT_SECONDS") or "").strip()
     if raw:
         try:
-            return max(1.0, min(60.0, float(raw)))
+            return max(1.0, min(120.0, float(raw)))
         except ValueError:
             pass
-    return 15.0
+    return 60.0
 
 
 def normalize_llm_assist_config(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -85,10 +85,10 @@ def normalize_llm_assist_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         cfg["maxConcurrency"] = 2
     env_cap = _env_ai_timeout_cap()
     try:
-        requested_timeout = float(cfg.get("timeoutSeconds") or 8.0)
-        cfg["timeoutSeconds"] = max(1.0, min(env_cap if "timeoutSeconds" not in src else 60.0, requested_timeout))
+        requested_timeout = float(cfg.get("timeoutSeconds") or 30.0)
+        cfg["timeoutSeconds"] = max(1.0, min(env_cap if "timeoutSeconds" not in src else 120.0, requested_timeout))
     except (TypeError, ValueError):
-        cfg["timeoutSeconds"] = min(8.0, env_cap)
+        cfg["timeoutSeconds"] = min(30.0, env_cap)
     try:
         cfg["maxRetries"] = max(0, min(3, int(cfg.get("maxRetries") if cfg.get("maxRetries") is not None else 1)))
     except (TypeError, ValueError):
@@ -128,18 +128,64 @@ def run_batch_llm_assist(
         if not cfg["enabled"] or task_override is False:
             status = "disabled_by_setting" if not cfg["enabled"] else "disabled_by_task"
             reason = "已关闭核心矩阵 AI 辅助"
+            model_scene.record_ai_event(
+                stage="matrix_review",
+                status="skipped",
+                input_summary=f"文档类型 {policy_id}，共 {len(diffs)} 条差异",
+                adopted=False,
+                adoption_reason=reason,
+                error_code=status,
+            )
         elif policy_id == "policy_contract" and any(
             row.get("fieldKey") == "ContNo" and different_policy_numbers(row.get("oldPdfValue"), row.get("newPdfValue"))
             for row in (core_checks or [])
         ):
             status = "degraded_error"
             reason = "基准和目标保单号不同，停止发送矩阵"
+            model_scene.record_ai_event(
+                stage="matrix_review",
+                status="failed",
+                input_summary=f"文档类型 {policy_id}，保单号不一致",
+                adopted=False,
+                adoption_reason=reason,
+                error_code="policy_identity_conflict",
+                error_message=reason,
+                failure_stage="precheck",
+            )
         elif not matrix.rows or policy_id not in FIELD_KEYS:
             status = "skipped_no_complex_diffs"
-            reason = "无可供 AI 复核的核心矩阵差异"
+            reason = (
+                f"当前文档类型（{policy_id}）无核心字段矩阵定义，未触发矩阵 AI 复核"
+                if policy_id not in FIELD_KEYS
+                else "核心字段全部一致（无非 MATCH 项），无需触发矩阵 AI 复核"
+            )
+            model_scene.record_ai_event(
+                stage="matrix_review",
+                status="skipped",
+                input_summary=f"文档类型 {policy_id}，差异 {len(diffs)} 条，非 MATCH 核心字段 0 项",
+                adopted=False,
+                adoption_reason=reason,
+                error_code="skipped_no_complex_diffs",
+            )
         elif client is None and not model_scene.configured():
             status = "degraded_unconfigured"
-            reason = "AI 基座文本场景未配置"
+            missing = model_scene.missing_config_keys()
+            reason = (
+                f"AI 基座文本场景未配齐（缺少：{', '.join(missing)}）"
+                if missing
+                else "AI 基座文本场景未配置"
+            )
+            model_scene.record_ai_event(
+                stage="matrix_review",
+                status="degraded_unconfigured",
+                input_summary=f"核心矩阵 {len(matrix.rows)} 项",
+                adopted=False,
+                adoption_reason="AI 基座未配置，降级使用确定性引擎结论",
+                error_code="unconfigured",
+                error_message=reason,
+                failure_stage="config",
+                diagnostic_hint=f"请在 .env 补齐 {', '.join(missing)} 并重启服务" if missing else "",
+            )
         else:
             try:
                 if client is None:
@@ -151,6 +197,15 @@ def run_batch_llm_assist(
                 elif not client.is_available():
                     status = "degraded_unconfigured"
                     reason = "本地测试复核器不可用"
+                    model_scene.record_ai_event(
+                        stage="matrix_review",
+                        status="degraded_unconfigured",
+                        input_summary=f"核心矩阵 {len(matrix.rows)} 项",
+                        adopted=False,
+                        adoption_reason=reason,
+                        error_code="unconfigured",
+                        error_message=reason,
+                    )
                 else:
                     matrix_ref = secrets.token_hex(12)
                     title, article = model_scene.matrix_prompt(matrix, matrix_ref, cfg["maxBatchSize"], cfg["tokenBudget"] * 2)
@@ -164,8 +219,18 @@ def run_batch_llm_assist(
                 reason = str(exc)
                 if not traces:
                     model_scene.record_ai_event(
-                        stage="matrix_review", status="failed", adopted=False,
-                        error_code=getattr(exc, "error_code", "matrix_review_error"), error_message=reason,
+                        stage="matrix_review",
+                        status="timeout" if status == "degraded_timeout" else "failed",
+                        input_summary=f"核心矩阵 {len(matrix.rows)} 项",
+                        adopted=False,
+                        adoption_reason="AI 复核失败，沿用确定性比对结果",
+                        error_code=getattr(exc, "error_code", "matrix_review_error"),
+                        error_message=reason,
+                        http_status=getattr(exc, "http_status", None),
+                        failure_stage=getattr(exc, "failure_stage", ""),
+                        upstream_code=getattr(exc, "upstream_code", ""),
+                        endpoint_path=getattr(exc, "endpoint_path", ""),
+                        diagnostic_hint=getattr(exc, "diagnostic_hint", ""),
                     )
     return {
         "enabled": cfg["enabled"] and task_override is not False,

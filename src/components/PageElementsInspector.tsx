@@ -279,9 +279,6 @@ export const PageElementsInspector: React.FC<PageElementsInspectorProps> = ({
           )}
           <div className="space-y-2 min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
-              <GlassIconBadge tone="brand" size="sm">
-                <Cpu className="w-4 h-4" strokeWidth={1.6} />
-              </GlassIconBadge>
               <h3 className="wb-subtitle">本页差异与概览</h3>
               <span className="wb-badge wb-num">
                 第 {currentPage} 页 · {comparison.sectionName}

@@ -213,4 +213,16 @@ def final_verify(
         llm_assist_config=get_llm_assist_config(session, request.app.state.settings) if task else None,
         confirmed_difference=floor["floorVerdict"] == "FAIL",
     )
+    try:
+        from app.api.deps import get_operator
+        from app.services.ai_observability_store import persist_ai_traces
+
+        persist_ai_traces(
+            session,
+            list(result.get("aiCalls") or []),
+            task_id=task_id if isinstance(task_id, str) and task_id else None,
+            operator=get_operator(request),
+        )
+    except Exception:
+        pass
     return JSONResponse(content={"data": {"finalVerify": result}})

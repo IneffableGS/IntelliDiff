@@ -82,6 +82,7 @@ idiff-linux-x86_64-offline-full/
 │   ├── mysql-schema.sql           # 全新部署完整 MySQL 8.0+ 建表脚本
 │   ├── mysql-migration-v2.sql     # 存量库幂等增量升级脚本
 │   ├── mysql-migration-v2-rollback.sql  # 增量回滚脚本
+│   ├── core-fields-reference.md   # 电子保单（16 项）与产品说明书（10 项）核心字段对照矩阵规范
 │   └── DEPLOY_OFFLINE_LINUX.md    # 本部署手册
 ├── scripts/
 │   ├── doctor.py                  # 启动前/后离线环境诊断脚本（输出脱敏报告）
@@ -90,6 +91,9 @@ idiff-linux-x86_64-offline-full/
 │   └── migrate_sqlite_to_mysql.py # 历史 SQLite 数据幂等迁入 MySQL 工具
 ├── deploy/
 │   ├── offline-install.sh         # 一键离线安装脚本（含 glibc 检查、venv、依赖、OCR 栈安装与冒烟测试）
+│   ├── offline-upgrade.sh         # 增量升级脚本（校验 SHA256SUMS、自动备份旧文件、不触碰 .env/.data）
+│   ├── offline-rollback.sh        # 增量升级一键回滚脚本（按 STAMP 恢复旧运行文件）
+│   ├── offline-nohup.sh           # 非 root / 无 systemd 环境后台运维脚本（start/stop/restart/status/logs）
 │   ├── install-ocr-offline.sh     # PaddleOCR 离线栈安装 + 冒烟测试（--no-index --no-deps，固定版本）
 │   ├── ocr-requirements-linux.txt # PaddleOCR 离线栈 29 个固定版本清单
 │   ├── offline-verify.sh          # 一键接口、零外链、7 套字体与离线资源自检脚本
@@ -108,14 +112,14 @@ idiff-linux-x86_64-offline-full/
 ## 三、阶段 A：部署包准备（在开发机 / 准备机执行）
 
 > **网络标记**：
-> - 若仓库中已有齐全的 `backend/vendor/wheels/`（99 个 `.whl`，详见 `docs/OFFLINE_DEPENDENCIES_MANIFEST.json`）、`backend/vendor/paddleocr/`、`backend/vendor/syslibs/x86_64/libgomp.so.1`、`offline_wheels/python-3.11.18-linux-x86_64.tar.gz` 与 `node_modules/`，重新构建与打包**可完全离线**完成。
+> - 若仓库中已有齐全的 `backend/vendor/wheels/`（99 个 `.whl`，详见 `docs/audit/OFFLINE_DEPENDENCIES_MANIFEST.json`）、`backend/vendor/paddleocr/`、`backend/vendor/syslibs/x86_64/libgomp.so.1`、`backend/vendor/python-3.11.18-linux-x86_64.tar.gz`（或 `offline_wheels/python-3.11.18-linux-x86_64.tar.gz`）与 `node_modules/`，重新构建与打包**可完全离线**完成。
 > - 若在全新克隆的仓库中首次补齐 wheel / Python 归档 / npm 依赖，则该准备步骤**【需要联网】**（仅在准备机执行，绝不在离线目标服务器上执行）。
 
 ### 1. 【按需联网】确认准备机离线素材齐全
 
 在仓库根目录确认以下目录/文件存在且完整：
 - `node_modules/`（如缺失需在准备机联网执行 `npm ci`）
-- `offline_wheels/python-3.11.18-linux-x86_64.tar.gz`（Linux x86_64 standalone Python 3.11.18）
+- `backend/vendor/python-3.11.18-linux-x86_64.tar.gz`（或 `offline_wheels/python-3.11.18-linux-x86_64.tar.gz`，Linux x86_64 standalone Python 3.11.18）
 - `backend/vendor/wheels/*.whl`（Linux x86_64 `cp311`，覆盖核心、`[dev,mysql,s3,oracle,batch,pdf]` 和 OCR 两份固定依赖清单）
 - `backend/vendor/paddleocr/{det,rec,cls}/inference.pd{model,iparams}` 与 `ppocr_keys_v1.txt`
 - `backend/vendor/syslibs/x86_64/libgomp.so.1`
@@ -257,14 +261,20 @@ ORACLE_EDOR_URL_COLUMN="EDOR_URL"
 # 仅经确认业务表确实位于主库的兼容部署可设 PUB_EMAIL_USE_APP_DB=true。
 PUB_EMAIL_USE_APP_DB=false
 
-# === 7. 可选私有化 AI 基座（内网 GLM-5.3-Flash，留空不影响 PDF 比对与 OCR） ===
+# === 7. 可选私有化 AI 基座（内网瑞博士 AI 场景接口，留空不影响 PDF 比对与 OCR） ===
+# 支持填写裸地址 http://10.0.131.90（后端自动补全 /api/domain/call/ 与 /api/getToken）
 # MODEL_BASE_URL="http://10.0.131.90/api/domain/call/"
 # MODEL_TOKEN_URL="http://10.0.131.90/api/getToken"
 # MODEL_DOMAIN_AUDIT="<已发布核心矩阵提示词的文本场景 domainCode>"
 # MODEL_VERSION="1.0"
-# MODEL_APP_ID="aikb"
+# MODEL_APP_ID="rizecore-aip"
 # MODEL_CLIENT_KEY=""
 # MODEL_CLIENT_SEC=""
+# MODEL_USER_INFO='{"userId":1,"appId":"rizecore-aip","businessId":1,"orgId":1,"channelId":1}'
+# 调用场景接口时是否同时发送 appId 请求头（若遇 HTTP 401，可用系统诊断「实测 AI 基座连通性」自动做 A/B 排查）
+# MODEL_SEND_APP_ID_HEADER="true"
+# AI 场景接口超时秒数（默认 30，上限 120）
+# MODEL_TIMEOUT_SECONDS="30"
 
 # === 8. Phase 0–3 安全治理与 OCR/S3/数据库运行参数 ===
 # 禁止生产启动时隐式自动执行 DDL，须由 DBA 审批后通过 Alembic 迁移
@@ -392,11 +402,12 @@ mysql -h 127.0.0.1 -P 3306 -u root -p ppf < docs/mysql-migration-v2.sql
 3. **启动前复核架构**。使用发布包的 `doctor.py diagnose --check mysql` 检查登录和架构版本。默认 `DATABASE_AUTO_MIGRATE=false` 时启动会校验已部署的 MySQL 架构，迁移由 DBA 按该版本的 SQL 完成。
 
 4. **如需回滚**：仅支持用升级前 `mysqldump` 全量恢复。`docs/mysql-migration-v2-rollback.sql` **故意不执行 DROP COLUMN**；执行该文件只会输出备份恢复指引。
-### 场景 B-2：Alembic 统一迁移链（`20261213_0001` → `20261213_0007`，Gate B 审批后执行）
+### 场景 B-2：Alembic 统一迁移链（`20261116_0001` → `20261214_0008`，Gate B 审批后执行）
 
 > **强制红线**：
-> - IntelliDiff Alembic 迁移**仅作用于 CIVS 自身远程 MySQL 运行库**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。
-> - 生产库执行 `alembic upgrade` 前，必须先由 DBA 在目标库执行 `docs/audit/m0_intranet_readonly_checks.sql`（零写只读 SQL 套件）并按 `docs/audit/M0_DBA_EXECUTION_GUIDE.md` 与 `docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md` 完成 Gate B 证据回收与变更审批。
+> - IntelliDiff Alembic 迁移**仅作用于应用自身主库（MySQL）**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。
+> - 生产库执行 `alembic upgrade` 前，须由 DBA 先运行 `backend/.venv/bin/python scripts/doctor.py diagnose --env-file .env --check mysql` 及只读表结构核对，并按 `docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md` 完成审批与 `mysqldump` 备份。
+> - 其中 `20261213_0007` 创建 `ai_invocation_logs`（AI 基座调用持久化台账）等表，`20261214_0008` 创建 `compare_tasks`（多格式统一比对任务表）。
 
 ```bash
 cd /idiff/backend
@@ -456,9 +467,9 @@ OFFLINE_MODE=1 SKIP_BUILD=1 HOST_ADDRESS=0.0.0.0 PORT=8011 ./start.sh
 
 看到 `Uvicorn running on http://0.0.0.0:8011` 后，新开终端完成第八节健康检查，确认无误后 `Ctrl+C` 停止前台进程，再切换为 `systemd` 托管。
 
-> **重要提示**：直接运行 `./start.sh` 属于**前台启动**，附属于当前 SSH 终端会话。一旦关闭 SSH 窗口，前台进程会被系统自动终止。生产环境务必按下方第 3 步切换为 `systemd` 后台常驻服务 `civs`。
+> **重要提示**：直接运行 `./start.sh` 属于**前台启动**，附属于当前 SSH 终端会话。一旦关闭 SSH 窗口，前台进程会被系统自动终止。生产环境务必按下方第 3 步切换为 `systemd` 后台常驻服务 `idiff`（或第 3.2 节 `offline-nohup.sh`）。
 
-### 3. 注册为 systemd 后台常驻服务 `civs`（生产推荐）
+### 3. 注册为 systemd 后台常驻服务 `idiff`（生产推荐）
 
 完成 `/idiff/.env` 配置和数据库准备后，以 root 执行：
 
@@ -606,7 +617,7 @@ backend/.venv/bin/python scripts/doctor.py diagnose --check ai --env-file .env
 backend/.venv/bin/python scripts/doctor.py diagnose --check policy --policy-file /secure/policy-number.txt --env-file .env
 ```
 
-发布和配置 `MODEL_DOMAIN_AUDIT` 与 `MODEL_VERSION_AUDIT` 对应的文本场景后再执行 AI 检查。该检查发送一条合成金额矩阵。上线验收记录需包含授权样本的手动比对、手动跑批、定时执行和失败续跑记录，以及数据库、平台 Token 与配额验证。
+发布和配置 `MODEL_DOMAIN_AUDIT` 与 `MODEL_VERSION`（或 `MODEL_VERSION_AUDIT`）对应的文本场景后再执行 AI 检查。`doctor.py diagnose --check ai --env-file .env` 会逐段输出 `ai.dns`、`ai.tcp`、`ai.token`、`ai.contract` 及 `ai.hint`（遇 HTTP 401 时自动做请求头 A/B 排查）；也可在 Web 控制台「系统设置 → 系统诊断」点击「实测 AI 基座连通性」（调用 `POST /api/v1/governance/ai-probe`）并直接查看持久化 `ai_invocation_logs` 调用台账。上线验收记录需包含授权样本的手动比对、手动跑批、定时执行和失败续跑记录，以及数据库、平台 Token 与配额验证。
 
 ### 4. 浏览器端抽检（内网终端浏览器）
 
@@ -632,7 +643,7 @@ backend/.venv/bin/python scripts/target_v3_perf_acceptance.py --help
 
 ## 九、阶段 G：停止、重启、日志查看与版本升级（完全离线）
 
-### 1. systemd 托管方式（推荐，服务名：`civs`）
+### 1. systemd 托管方式（推荐，服务名：`idiff`）
 
 > **执行用户**：`root` 或 `sudo` 用户
 
@@ -715,7 +726,7 @@ bash deploy/offline-service.sh start    # 或非 root: bash deploy/offline-nohup
 #### 4.1 准备机锁定版本并构建整包
 
 1. 确认本次要部署的完整提交 SHA，在干净的发布检出中构建。若目标改动仍在开发机工作区，先将拟发布改动整理成经审核的提交。拉取远程 `main` 只能得到已经推送的内容。用 `git log -1 --oneline` 和 `git status --short` 核对源码。
-2. 按第三节补齐本次源码对应的 npm 依赖、Linux x86_64 Python 归档、wheel、OCR 模型和系统库。准备机运行 `npm run check` 和本次改动涉及的后端回归，再运行 `python3 scripts/build_offline_bundle.py`。如果使用 `--skip-build`，应先确认 `dist/` 刚由同一提交构建。用于本流程的包必须有 `RELEASE.json` 和 `SHA256SUMS`。旧脚本产物缺少这两份文件时，改用包含新版打包流程的候选源码重新构建。
+2. 按第三节补齐本次源码对应的 npm 依赖、Linux x86_64 Python 归档、wheel、OCR 模型和系统库。准备机运行 `npm run check` 和本次改动涉及的后端回归，再运行 `python3 scripts/build_idiff_offline_packages.py`。如果使用 `--skip-build`，应先确认 `dist/` 刚由同一提交构建。用于本流程的包必须有 `RELEASE.json` 和 `SHA256SUMS`。旧脚本产物缺少这两份文件时，改用包含新版打包流程的候选源码重新构建。
 3. 核对输出的部署包版本和 SHA-256，记录源码提交 SHA、`bundleVersion` 和归档 SHA-256。将 `dist-offline/idiff-1.0.0-linux-x86_64-offline-full.tar.gz` 及同名 `.sha256` 一起传入目标机的 `/home/ruiapp/`。随变更单交接本手册和[内网验收清单](INTRANET_ACCEPTANCE_1.0.0.md)。目标机的 `.env`、数据库备份及真实保单留在受控环境。
 
 #### 4.2 目标机预检和暂存
@@ -880,6 +891,7 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 | 大体积 PDF 上传报 `413` 或长合同比对报 `504 Gateway Time-out` | Nginx 上传上限或代理超时小于后端设置 | 确认 Nginx 中 `client_max_body_size 100m;`、`proxy_read_timeout 540s;`、`proxy_send_timeout 540s;` 与后端 `COMPARE_TASK_TIMEOUT_SECONDS=480` 对齐 |
 | 打开 `/docs`（Swagger UI）白屏 | FastAPI 默认 Swagger UI 引用公网 CDN（`cdn.jsdelivr.net`） | 属于开发接口文档页，**完全不影响**业务前端与 `/api/v1/*` 接口离线运行；离线环境无需访问 `/docs` |
 | 离线环境执行 `./start.sh` 时仍试图运行 `npm ci` | `.env` 未设置 `OFFLINE_MODE=1` 且机器恰巧装了 Node 22 | 在 `/idiff/.env` 显式写入 `OFFLINE_MODE=1` 和 `SKIP_BUILD=1` 后重启 |
+| AI 基座调用报 `HTTP 401` / 超时，或「AI 调用情况」无历史记录 | 常见原因：`MODEL_APP_ID` 与 `MODEL_USER_INFO.appId` 不匹配、网关对 `appId` 请求头敏感、默认超时过短，或 MySQL 尚未执行 `20261213_0007` 迁移（缺 `ai_invocation_logs` 表） | 执行 `backend/.venv/bin/python scripts/doctor.py diagnose --check ai --env-file .env` 或在 Web「系统设置 → 系统诊断」点击「实测 AI 基座连通性」查看 `ai.token` / 401 请求头 A/B 诊断建议；按需调整 `MODEL_SEND_APP_ID_HEADER`、`MODEL_TIMEOUT_SECONDS` 并确认 Alembic 已升级至 `20261214_0008` |
 | 需要把故障现场带回定位 | — | 导出 `/idiff/.data/diagnostics/latest.txt` 与 `/idiff/.data/diagnostics/server.log`（密钥已自动脱敏） |
 
 ---

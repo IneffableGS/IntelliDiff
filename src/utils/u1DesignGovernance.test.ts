@@ -55,6 +55,24 @@ test('Phase 2-3 governance: AppShell + SidebarNav expose all 6 active format rou
   }
   assert.ok(sidebarSrc.includes('w-[248px]'), 'SidebarNav mobile drawer width must match DESIGN.md (248px)');
   assert.ok(!sidebarSrc.includes('PDF 引擎 v3.1 已就绪'), 'SidebarNav must not hardcode engine readiness without backend capability status');
+  assert.ok(!sidebarSrc.includes('engineStatusText'), 'SidebarNav must not embed engine connection status in sidebar footer (belongs in System Diagnostics)');
+  assert.ok(!appSrc.includes('<DirectoryFooter'), 'App.tsx must not mount retired website-style DirectoryFooter on workbench pages');
+
+  const noHeadingBadgeFiles = [
+    'src/components/MultiFormatWorkbench.tsx',
+    'src/components/ComparisonJsonPanel.tsx',
+    'src/components/AiObservabilityPanel.tsx',
+    'src/components/EngineV31AuditPanel.tsx',
+    'src/components/AuditLogsModal.tsx',
+    'src/components/MethodologyGuide.tsx',
+    'src/components/TaskCenterPanel.tsx',
+    'src/components/HelpCenterPanel.tsx',
+    'src/components/SystemDiagnosticsSection.tsx',
+  ];
+  for (const rel of noHeadingBadgeFiles) {
+    const content = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
+    assert.ok(!content.includes('<GlassIconBadge'), `${rel} must not render decorative GlassIconBadge before headings`);
+  }
 });
 
 test('Brand governance: IntelliDiff / 瑞智核芯 • 智核比对 naming is consistent across active UI shells', () => {

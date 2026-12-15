@@ -16,10 +16,28 @@ import {
   COMPARE_PDF_PATH,
   COMPARE_STRUCTURED_PATH,
   COMPARE_TEXT_PATH,
+  HELP_ABOUT_PATH,
+  HELP_GUIDE_PATH,
+  TASKS_HISTORY_PATH,
+  TASKS_PATH,
+  VERIFY_POLICY_PATH,
   isCompareNewPath,
+  isPolicyVerifyPath,
+  isTasksHistoryPath,
   multiFormatRouteFromPath,
+  routeForFormatFamily,
   tabFromPath,
 } from '../workbenchRoutes';
+import {
+  canRoleCreateCompare,
+  filterNavItemsByRole,
+  hasMinRole,
+} from './navPolicy';
+import {
+  buildPastedFile,
+  getTemplatesForFormat,
+  supportsDirectPaste,
+} from './compareWorkbenchPrefs';
 import type { PdfCompareTask } from '../types/pdfCompare';
 
 test('Multi-format routes: /compare/* routes map to visual workspace and correct format mode', () => {
@@ -45,6 +63,71 @@ test('Multi-format routes: /compare/* routes map to visual workspace and correct
   assert.equal(tabFromPath('/verification-records'), 'reconciliation');
   assert.equal(tabFromPath('/analytics'), 'reconciliation');
   assert.equal(tabFromPath('/contracts'), 'reconciliation');
+  assert.equal(tabFromPath(VERIFY_POLICY_PATH), 'visual');
+  assert.equal(isPolicyVerifyPath(VERIFY_POLICY_PATH), true);
+  assert.equal(tabFromPath(TASKS_PATH), 'tasks');
+  assert.equal(tabFromPath(TASKS_HISTORY_PATH), 'tasks');
+  assert.equal(isTasksHistoryPath(TASKS_HISTORY_PATH), true);
+  assert.equal(tabFromPath(HELP_GUIDE_PATH), 'help_guide');
+  assert.equal(tabFromPath(HELP_ABOUT_PATH), 'help_about');
+  assert.equal(routeForFormatFamily('structured_data'), COMPARE_STRUCTURED_PATH);
+});
+
+test('IA RBAC navigation policy filters items by role cleanly', () => {
+  const sample = [
+    { id: 'compare-text', group: 'compare' as const, minRole: 'reviewer' as const },
+    { id: 'tasks-manage', group: 'tasks' as const, minRole: 'viewer' as const },
+    { id: 'settings', group: 'system' as const, minRole: 'admin' as const },
+  ];
+  assert.deepEqual(
+    filterNavItemsByRole(sample, 'viewer').map((i) => i.id),
+    ['tasks-manage']
+  );
+  assert.deepEqual(
+    filterNavItemsByRole(sample, 'reviewer').map((i) => i.id),
+    ['compare-text', 'tasks-manage']
+  );
+  assert.deepEqual(
+    filterNavItemsByRole(sample, 'admin').map((i) => i.id),
+    ['compare-text', 'tasks-manage', 'settings']
+  );
+  assert.equal(canRoleCreateCompare('viewer'), false);
+  assert.equal(canRoleCreateCompare('reviewer'), true);
+  assert.equal(canRoleCreateCompare('admin'), true);
+  assert.equal(hasMinRole('admin', 'reviewer'), true);
+});
+
+test('Direct paste builder & templates cover text, structured data, markdown, and code', () => {
+  assert.equal(supportsDirectPaste('text'), true);
+  assert.equal(supportsDirectPaste('structured_data'), true);
+  assert.equal(supportsDirectPaste('markdown'), true);
+  assert.equal(supportsDirectPaste('code'), true);
+  assert.equal(supportsDirectPaste('image'), false);
+  assert.equal(supportsDirectPaste('pdf'), false);
+
+  const jsonBuilt = buildPastedFile({
+    content: '{"a":1}',
+    side: 'baseline',
+    format: 'structured_data',
+    structuredSub: 'json',
+    codeLang: 'auto',
+  });
+  assert.equal(jsonBuilt.resolvedFormat, 'structured_data');
+  assert.equal(jsonBuilt.file.name, 'pasted-baseline.json');
+
+  const pyBuilt = buildPastedFile({
+    content: 'def f(): return 1',
+    side: 'target',
+    format: 'code',
+    structuredSub: 'json',
+    codeLang: 'python',
+  });
+  assert.equal(pyBuilt.resolvedFormat, 'code');
+  assert.equal(pyBuilt.file.name, 'pasted-target.py');
+
+  assert.ok(getTemplatesForFormat('text').length >= 2);
+  assert.ok(getTemplatesForFormat('structured_data').length >= 2);
+  assert.ok(getTemplatesForFormat('code').length >= 2);
 });
 
 test('Phase 2-3 ViewerRegistry: all 6 active format viewers are registered', () => {

@@ -18,6 +18,10 @@ import { AuditLogsModal } from './AuditLogsModal';
 import { BatchEmailAttachmentSummaryCard } from './BatchEmailAttachmentSummaryCard';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import { CtaArrowButton } from './CtaArrowButton';
+import { SystemDiagnosticsSection } from './SystemDiagnosticsSection';
+import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
+
+type SettingsTabId = 'all' | 'fields' | 'batch' | 'whitelist' | 'alerts' | 'llm' | 'diagnostics';
 
 export interface AlertEvents {
   batchJobErrors: boolean;
@@ -88,6 +92,8 @@ interface WorkbenchSettingsPanelProps {
   onAdminTokenStatus?: (required: boolean) => void;
   onOpenAuditLogs?: () => void;
   onIgnoreRulesChanged?: () => void;
+  capabilities?: PlatformCapabilitiesResponse;
+  capabilitiesStatus?: 'loading' | 'live' | 'fallback_offline' | 'denied';
 }
 
 interface SettingsSnapshot {
@@ -116,7 +122,7 @@ const DEFAULT_LLM_ASSIST: LlmAssistSettings = {
   enabled: true,
   maxBatchSize: 12,
   maxConcurrency: 2,
-  timeoutSeconds: 8,
+  timeoutSeconds: 30,
   maxRetries: 1,
   tokenBudget: 6000,
   allowFallbackExtract: false,
@@ -273,7 +279,10 @@ export function WorkbenchSettingsPanel({
   onAdminTokenStatus,
   onOpenAuditLogs,
   onIgnoreRulesChanged,
+  capabilities,
+  capabilitiesStatus,
 }: WorkbenchSettingsPanelProps) {
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('all');
   const [focusFields, setFocusFields] = useState<string[]>(() => defaultCoreFieldKeys());
   const [fieldQuery, setFieldQuery] = useState('');
   const [fieldGuardNotice, setFieldGuardNotice] = useState<string | null>(null);
@@ -911,12 +920,38 @@ export function WorkbenchSettingsPanel({
   return (
     <div className="space-y-8 sm:space-y-9">
       {/* Frameless Page Header directly on optical canvas */}
-      <header className="flex flex-wrap items-center justify-between gap-4 pt-1">
-        <h2 className="wb-title">系统设置</h2>
-        <CtaArrowButton label="查看操作审计日志" onClick={openAudit} />
+      <header className="space-y-3 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h2 className="wb-title">系统设置</h2>
+          <CtaArrowButton label="查看操作审计日志" onClick={openAudit} />
+        </div>
+        <div className="overflow-x-auto pb-1">
+          <GlassRadioGroup
+            ariaLabel="系统设置分区切换"
+            value={settingsTab}
+            onChange={(v) => setSettingsTab(v as SettingsTabId)}
+            options={[
+              { value: 'all', label: '全部配置' },
+              { value: 'fields', label: '核验字段' },
+              { value: 'batch', label: '批量调度' },
+              { value: 'whitelist', label: '忽略白名单' },
+              { value: 'alerts', label: '告警与推送' },
+              { value: 'llm', label: 'AI 辅助' },
+              { value: 'diagnostics', label: '系统诊断' },
+            ]}
+          />
+        </div>
       </header>
 
+      {settingsTab === 'diagnostics' && (
+        <SystemDiagnosticsSection
+          initialCapabilities={capabilities}
+          capabilitiesStatus={capabilitiesStatus}
+        />
+      )}
+
       {/* Section 1: Default Focus Fields (2x2 Hairline Semantic Grid, Zero Checkmarks) */}
+      {(settingsTab === 'all' || settingsTab === 'fields') && (
       <section
         id="settings-fields"
         className="glass-panel scroll-mt-32"
@@ -1056,8 +1091,10 @@ export function WorkbenchSettingsPanel({
           })}
         </div>
       </section>
+      )}
 
       {/* Section 2: Batch Jobs (Linked Schedule State) */}
+      {(settingsTab === 'all' || settingsTab === 'batch') && (
       <section
         id="settings-batch"
         className="glass-panel scroll-mt-32"
@@ -1163,8 +1200,10 @@ export function WorkbenchSettingsPanel({
           </div>
         </div>
       </section>
+      )}
 
       {/* Section 3: Tolerance & Ignore Whitelist (Rules First + Collapsible Add Form + 2-Step Delete) */}
+      {(settingsTab === 'all' || settingsTab === 'whitelist') && (
       <section
         id="settings-whitelist"
         className="glass-panel wb-sheet-pad space-y-5 scroll-mt-32"
@@ -1426,8 +1465,10 @@ export function WorkbenchSettingsPanel({
           </div>
         )}
       </section>
+      )}
 
       {/* Section 4: Alerts & Push (Default Expanded Smooth Accordion + Smart Validation) */}
+      {(settingsTab === 'all' || settingsTab === 'alerts') && (
       <section
         id="settings-alerts"
         className="glass-panel wb-sheet-pad scroll-mt-32"
@@ -1759,8 +1800,10 @@ export function WorkbenchSettingsPanel({
           </div>
         </div>
       </section>
+      )}
 
       {/* Section 5: Default-On Guardrailed Batch LLM Assist */}
+      {(settingsTab === 'all' || settingsTab === 'llm') && (
       <section
         id="settings-llm-assist"
         className="glass-panel scroll-mt-32"
@@ -1793,16 +1836,16 @@ export function WorkbenchSettingsPanel({
 
         <div className="px-6 sm:px-8 py-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
           <label className="space-y-1.5 block">
-            <span className="wb-meta block">单次调用超时（秒，1–60）</span>
+            <span className="wb-meta block">单次调用超时（秒，1–120）</span>
             <input
               type="number"
               min={1}
-              max={60}
+              max={120}
               value={llmAssist.timeoutSeconds}
               onChange={(e) =>
                 setLlmAssist((prev) => ({
                   ...prev,
-                  timeoutSeconds: Math.max(1, Math.min(60, Number(e.target.value) || 8)),
+                  timeoutSeconds: Math.max(1, Math.min(120, Number(e.target.value) || 30)),
                 }))
               }
               className="wb-input h-9 w-full px-3 wb-num text-[13.5px]"
@@ -1839,6 +1882,14 @@ export function WorkbenchSettingsPanel({
           </label>
         </div>
       </section>
+      )}
+
+      {settingsTab === 'all' && (
+        <SystemDiagnosticsSection
+          initialCapabilities={capabilities}
+          capabilitiesStatus={capabilitiesStatus}
+        />
+      )}
 
       {/* Global Sticky Bottom Dirty-State Save Bar */}
       <div

@@ -22,13 +22,19 @@ if [ -f "$ROOT/.env" ]; then
 fi
 
 is_running() {
-  if [ -f "$PID_FILE" ]; then
-    local pid
-    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      return 0
+  local pf
+  for pf in "$PID_FILE" "$LEGACY_PID_FILE"; do
+    if [ -f "$pf" ]; then
+      local pid
+      pid="$(cat "$pf" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        if [ "$pf" = "$LEGACY_PID_FILE" ] && [ ! -f "$PID_FILE" ]; then
+          mv -f "$LEGACY_PID_FILE" "$PID_FILE" 2>/dev/null || true
+        fi
+        return 0
+      fi
     fi
-  fi
+  done
   return 1
 }
 

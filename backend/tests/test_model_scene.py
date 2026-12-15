@@ -501,3 +501,130 @@ def test_scheduled_batch_callback_uses_same_http_boundary(scene_server, tmp_path
         assert business(events)
         for event in business(events):
             assert any(row["fieldKey"] == "Amnt" for row in assert_matrix_http(event)["checks"])
+
+
+def test_bare_origin_base_url_auto_derives_token_and_call_paths(scene_server, monkeypatch):
+    _, events = scene_server
+    origin = os.environ["MODEL_TOKEN_URL"].rsplit("/api/getToken", 1)[0]
+    monkeypatch.setenv("MODEL_BASE_URL", origin)
+    monkeypatch.delenv("MODEL_TOKEN_URL", raising=False)
+    monkeypatch.setenv("MODEL_SEND_APP_ID_HEADER", "false")
+    monkeypatch.setenv(
+        "MODEL_USER_INFO",
+        json.dumps({"userId": 1, "appId": "pic_check", "businessId": 1, "orgId": 1, "channelId": 1}),
+    )
+    model_scene.clear_token_cache()
+    result = model_scene.review_matrix(matrix(), stage="matrix_review")
+    assert result["verdict"] == "PASS"
+    call = business(events)[-1]
+    assert call[0] == "/api/domain/call/matrix-text"
+    assert call[2] is None  # appId header omitted when MODEL_SEND_APP_ID_HEADER=false
+    assert call[3]["userInfo"]["appId"] == "pic_check"
+
+
+def test_http_401_captures_upstream_code_trace_and_probe_header_ab(monkeypatch):
+    received_raw_headers: list[list[tuple[str, str]]] = []
+    mode = {"reject_app_id_header": True}
+
+    class HeaderCheckHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            _ = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            received_raw_headers.append(list(self.headers.items()))
+            if self.path == "/api/getToken":
+                raw = json.dumps({"code": 1, "traceId": "tok-trace-1", "data": {"token": "t-123", "appId": "aikb", "ttl": 86400}}).encode()
+                self.send_response(200)
+            elif mode["reject_app_id_header"] and self.headers.get("appId"):
+                raw = json.dumps({"code": 401, "traceId": "err-trace-401", "message": "invalid appId header"}).encode()
+                self.send_response(401)
+            else:
+                raw = json.dumps({"code": 401, "traceId": "err-trace-perm", "message": "scene unauthorized"}).encode()
+                self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), HeaderCheckHandler) as server:
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            origin = f"http://127.0.0.1:{server.server_port}"
+            monkeypatch.setenv("MODEL_BASE_URL", origin)
+            monkeypatch.delenv("MODEL_TOKEN_URL", raising=False)
+            monkeypatch.setenv("MODEL_APP_ID", "aikb")
+            monkeypatch.setenv("MODEL_CLIENT_KEY", "k-test")
+            monkeypatch.setenv("MODEL_CLIENT_SEC", "s-test")
+            monkeypatch.setenv("MODEL_DOMAIN_AUDIT", "dyptcj-test")
+            monkeypatch.setenv("MODEL_VERSION", "1.0")
+            monkeypatch.delenv("MODEL_SEND_APP_ID_HEADER", raising=False)
+            model_scene.clear_token_cache()
+
+            report = model_scene.diagnose_ai_base(include_live_probe=True)
+            assert report["ok"] is False
+            step_map = {s["id"]: s for s in report["steps"]}
+            assert step_map["config"]["status"] == "pass"
+            assert step_map["network"]["status"] == "pass"
+            assert step_map["token"]["status"] == "pass"
+            assert step_map["scene"]["status"] == "fail"
+            assert step_map["scene"]["httpStatus"] == 401
+            assert step_map["scene"]["upstreamCode"] == "401"
+            assert step_map["scene"]["traceId"] == "err-trace-401"
+            assert "外部系统管理" in step_map["scene"]["hint"]
+            # Confirm exact wire header casing preserved ("token", not "Token")
+            scene_hdr_names = [k for k, _ in received_raw_headers[1]]
+            assert "token" in scene_hdr_names
+            assert "appId" in scene_hdr_names
+        finally:
+            server.shutdown()
+            t.join()
+            model_scene.clear_token_cache()
+
+
+def test_ai_invocations_persist_in_db_and_probe_endpoint_works(scene_server, tmp_path):
+    app = app_for_matrix(tmp_path, compare_use_subprocess=False)
+    old, new = pdf("1200", "MARKER_OLD"), pdf("2400", "MARKER_NEW")
+    with TestClient(app) as client:
+        # 1. vision-health exposes both modelPlatformConfigured and configured alias
+        vh = client.get("/api/v1/pdf/vision-health")
+        assert vh.status_code == 200
+        vdata = vh.json()["data"]
+        assert vdata["modelPlatformConfigured"] is True
+        assert vdata["configured"] is True
+        assert vdata["resolvedCallUrl"].endswith("/api/domain/call/matrix-text")
+
+        # 2. Live AI probe persists to DB
+        probe = client.post("/api/v1/governance/ai-probe")
+        assert probe.status_code == 200, probe.text
+        pdata = probe.json()["data"]
+        assert pdata["ok"] is True
+        assert pdata["persistedTraces"] >= 1
+
+        # 3. Manual compare persists AI traces to DB
+        resp = client.post(
+            "/api/v1/pdf-compare/tasks",
+            files={"old_pdf": ("old.pdf", old), "new_pdf": ("new.pdf", new)},
+            data={"documentType": "policy_contract", "llmEnabled": "true"},
+        )
+        assert resp.status_code == 201, resp.text
+        task_id = resp.json()["data"]["task"]["id"]
+
+        # 4. Clear in-memory ring buffer and confirm /ai-invocations still reads persisted DB rows
+        with model_scene._RECENT_LOCK:
+            model_scene._RECENT_INVOCATIONS.clear()
+
+        inv = client.get("/api/v1/pdf-compare/ai-invocations?limit=20")
+        assert inv.status_code == 200
+        idata = inv.json()["data"]
+        assert idata["persistedCount"] >= 2
+        assert len(idata["invocations"]) >= 2
+        assert idata["items"] == idata["invocations"]
+        assert any(item.get("taskId") == task_id for item in idata["invocations"])
+        assert any(item.get("stage") == "ai_probe" for item in idata["invocations"])
+
+        # 5. Governance persistent AI logs endpoint returns the same rows
+        glogs = client.get("/api/v1/governance/ai-logs?limit=20")
+        assert glogs.status_code == 200
+        assert glogs.json()["data"]["total"] >= 2

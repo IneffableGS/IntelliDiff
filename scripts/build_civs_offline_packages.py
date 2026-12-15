@@ -81,6 +81,7 @@ FORBIDDEN_ARCHIVE_PATTERNS = (
 DEPLOY_DOCS = (
     "DEPLOY_OFFLINE_LINUX.md",
     "INTRANET_ACCEPTANCE_1.0.0.md",
+    "core-fields-reference.md",
     "mysql-schema.sql",
     "mysql-migration-v2.sql",
     "mysql-migration-v2-rollback.sql",
@@ -420,6 +421,10 @@ def main(argv: list[str] | None = None) -> int:
             "externalDatabases": "NEVER run IntelliDiff Alembic migrations against external Oracle or external MySQL business databases.",
         },
         "newEnvVarsToReview": [
+            "MODEL_APP_ID=rizecore-aip",
+            "MODEL_USER_INFO",
+            "MODEL_SEND_APP_ID_HEADER=true",
+            "MODEL_TIMEOUT_SECONDS=30",
             "SECRET_ENCRYPTION_KEY",
             "SECRET_ENCRYPTION_KID",
             "PDF_DOWNLOAD_ALLOWED_DOMAINS",

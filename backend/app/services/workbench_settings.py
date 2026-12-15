@@ -297,6 +297,11 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
         if getattr(row, "llm_assist_json", None) is None:
             row.llm_assist_json = dict(DEFAULT_LLM_ASSIST_CONFIG)
             dirty = True
+        elif isinstance(row.llm_assist_json, dict) and row.llm_assist_json.get("timeoutSeconds") in (8, 8.0):
+            upgraded_llm = dict(row.llm_assist_json)
+            upgraded_llm["timeoutSeconds"] = DEFAULT_LLM_ASSIST_CONFIG["timeoutSeconds"]
+            row.llm_assist_json = upgraded_llm
+            dirty = True
         if getattr(row, "file_retention_days", None) is None:
             row.file_retention_days = _default_retention_days(settings)
             dirty = True

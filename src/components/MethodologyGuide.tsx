@@ -11,7 +11,7 @@ import {
   Workflow,
   FileSearch2,
 } from 'lucide-react';
-import { GlassIconBadge, WorkbenchStepsStrip } from './DirectoryPrimitives';
+import { WorkbenchStepsStrip } from './DirectoryPrimitives';
 
 export const MethodologyGuide: React.FC = () => {
   const [copiedScript, setCopiedScript] = useState<boolean>(false);
@@ -142,10 +142,7 @@ if __name__ == "__main__":
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-5">
-          <GlassIconBadge tone="brand" size="sm">
-            <Layers className="w-4 h-4" strokeWidth={1.6} />
-          </GlassIconBadge>
+        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-3">
           <div className="space-y-2">
             <div className="wb-card-title text-ink-900">四层融合比对</div>
             <p className="wb-meta text-ink-600 leading-[1.68]">
@@ -153,10 +150,7 @@ if __name__ == "__main__":
             </p>
           </div>
         </div>
-        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-5">
-          <GlassIconBadge tone="brand" size="sm">
-            <Crosshair className="w-4 h-4" strokeWidth={1.6} />
-          </GlassIconBadge>
+        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-3">
           <div className="space-y-2">
             <div className="wb-card-title text-ink-900">双版定位溯源</div>
             <p className="wb-meta text-ink-600 leading-[1.68]">
@@ -164,10 +158,7 @@ if __name__ == "__main__":
             </p>
           </div>
         </div>
-        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-5">
-          <GlassIconBadge tone="brand" size="sm">
-            <Workflow className="w-4 h-4" strokeWidth={1.6} />
-          </GlassIconBadge>
+        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-3">
           <div className="space-y-2">
             <div className="wb-card-title text-ink-900">批处理流水线</div>
             <p className="wb-meta text-ink-600 leading-[1.68]">
@@ -175,10 +166,7 @@ if __name__ == "__main__":
             </p>
           </div>
         </div>
-        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-5">
-          <GlassIconBadge tone="brand" size="sm">
-            <FileSearch2 className="w-4 h-4" strokeWidth={1.6} />
-          </GlassIconBadge>
+        <div className="wb-glass-card wb-feature-card p-6 flex flex-col justify-between gap-3">
           <div className="space-y-2">
             <div className="wb-card-title text-ink-900">供应商定责</div>
             <p className="wb-meta text-ink-600 leading-[1.68]">
@@ -190,10 +178,7 @@ if __name__ == "__main__":
 
       {/* Technical Detail Section 1: Comparison Stack Breakdown */}
       <div className="wb-glass-card p-6 sm:p-7 space-y-5">
-        <div className="flex items-center gap-3 border-b border-border-subtle pb-4">
-          <GlassIconBadge tone="brand" size="sm">
-            <Layers className="w-4 h-4" />
-          </GlassIconBadge>
+        <div className="border-b border-border-subtle pb-4">
           <h3 className="wb-subtitle">
             一、为什么单纯的“PDF转图片像素对比”会失败？技术选型深入剖析
           </h3>
@@ -278,10 +263,7 @@ if __name__ == "__main__":
 
       {/* Technical Detail Section 3: Vendor Negotiation & Cutover Standard */}
       <div className="wb-glass-card p-6 sm:p-7 space-y-6">
-        <div className="flex items-center gap-3 border-b border-border-subtle pb-4">
-          <GlassIconBadge tone="brand" size="sm">
-            <Target className="w-4 h-4" strokeWidth={1.6} />
-          </GlassIconBadge>
+        <div className="border-b border-border-subtle pb-4">
           <h3 className="wb-subtitle">
             三、外采软件供应商攻坚与上线验收流程 (作战路线图)
           </h3>

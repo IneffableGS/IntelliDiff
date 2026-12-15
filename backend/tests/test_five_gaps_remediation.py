@@ -453,7 +453,7 @@ def test_gap4_uppercase_cny_wan_cv_date_bnf_shares_and_multi_rider() -> None:
     b2 = canonicalize_policy_field_value("BnfNames", "李四（第一顺位80%）、张三（第二顺位20%）")
     assert b1 != b2
 
-    # Multi-rider schedule check detects rider edit even when main risk matches
+    # RiderSchedule has been retired from the core field comparison matrix
     old_pages = [
         (
             1,
@@ -482,8 +482,7 @@ def test_gap4_uppercase_cny_wan_cv_date_bnf_shares_and_multi_rider() -> None:
     ]
     checks, _, _, _ = extract_policy_core_checks(policy_no="8808128327101488", old_pages=old_pages, new_pages=new_pages)
     by_key = {c["fieldKey"]: c for c in checks}
-    assert "RiderSchedule" in by_key
-    assert by_key["RiderSchedule"]["status"] == "NEW_PLATFORM_ERR"
+    assert "RiderSchedule" not in by_key
 
     # tables._key_column must NOT key a multi-rider table by 交费年期
     kc = _key_column(

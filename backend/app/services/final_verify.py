@@ -87,7 +87,7 @@ def _rule_final(checks: list[dict[str, Any]], focus: list[str]) -> dict[str, Any
 
 def _has_complete_matrix(checks: list[dict[str, Any]], document_type: str) -> bool:
     allowed = FIELD_KEYS.get(document_type, frozenset())
-    required = allowed - {"RiderSchedule"} if document_type == "policy_contract" else allowed
+    required = allowed
     keys = set()
     for row in checks:
         if not isinstance(row, dict) or not all(
@@ -160,6 +160,16 @@ def final_verify_with_ai(
     with model_scene.capture_ai_traces() as traces:
         if identity_conflict:
             reason = "基准和目标保单号不同，停止发送矩阵"
+            model_scene.record_ai_event(
+                stage="final_verify",
+                status="failed",
+                input_summary=f"文档类型 {document_type}，双侧保单号冲突",
+                adopted=False,
+                adoption_reason=reason,
+                error_code="policy_identity_conflict",
+                error_message=reason,
+                failure_stage="precheck",
+            )
         elif comparison is not None and changed and llm_enabled and model_scene.configured():
             try:
                 matrix = MatrixInput.from_core_checks(comparison.get("documentType") or "generic_doc", changed)
@@ -172,12 +182,68 @@ def final_verify_with_ai(
             except model_scene.ModelSceneError as exc:
                 ai_error = str(exc)
                 reason = "AI 终验不可用，采用确定性规则"
+                if not traces:
+                    model_scene.record_ai_event(
+                        stage="final_verify",
+                        status="timeout" if exc.error_code == "timeout" else "failed",
+                        input_summary=f"核心矩阵 {len(changed)} 项",
+                        adopted=False,
+                        adoption_reason=reason,
+                        error_code=exc.error_code,
+                        error_message=ai_error,
+                        http_status=exc.http_status,
+                        failure_stage=exc.failure_stage,
+                        upstream_code=exc.upstream_code,
+                        endpoint_path=exc.endpoint_path,
+                        diagnostic_hint=exc.diagnostic_hint,
+                    )
         elif comparison is None:
             reason = "旧版快照仅用于本地规则终验"
+            model_scene.record_ai_event(
+                stage="final_verify",
+                status="skipped",
+                input_summary=f"旧版快照 {len(checks)} 项",
+                adopted=False,
+                adoption_reason=reason,
+                error_code="legacy_snapshot_local_only",
+            )
         elif not llm_enabled:
             reason = "本次任务已关闭核心矩阵 AI 辅助"
+            model_scene.record_ai_event(
+                stage="final_verify",
+                status="skipped",
+                input_summary=f"核心矩阵 {len(changed)} 项",
+                adopted=False,
+                adoption_reason=reason,
+                error_code="disabled_by_setting",
+            )
         elif changed and not model_scene.configured():
-            reason = "AI 基座文本场景未配置，采用确定性规则"
+            missing = model_scene.missing_config_keys()
+            reason = (
+                f"AI 基座文本场景未配齐（缺少：{', '.join(missing)}），采用确定性规则"
+                if missing
+                else "AI 基座文本场景未配置，采用确定性规则"
+            )
+            model_scene.record_ai_event(
+                stage="final_verify",
+                status="degraded_unconfigured",
+                input_summary=f"核心矩阵 {len(changed)} 项",
+                adopted=False,
+                adoption_reason=reason,
+                error_code="unconfigured",
+                error_message=reason,
+                failure_stage="config",
+                diagnostic_hint=f"请在 .env 补齐 {', '.join(missing)} 并重启服务" if missing else "",
+            )
+        else:
+            model_scene.record_ai_event(
+                stage="final_verify",
+                status="skipped",
+                input_summary=f"核心字段 {len(engine_checks)} 项（无非 MATCH 差异）",
+                adopted=False,
+                adoption_reason=reason,
+                error_code="skipped_no_core_diff",
+            )
     last_trace = traces[-1] if traces else None
     if last_trace is not None:
         last_trace["verdictConclusion"] = f"AI 建议={candidate.get('verdict', '无')} / 规则={res['verdict']}"

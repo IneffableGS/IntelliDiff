@@ -64,6 +64,7 @@ def vision_health() -> dict[str, Any]:
     scene = model_scene_status()
     scene_ready = bool(scene["configured"])
     return {
+        "configured": scene_ready,
         "visionConfigured": False,
         "imageEnabled": False,
         "pageAuditEnabled": False,
@@ -72,6 +73,15 @@ def vision_health() -> dict[str, Any]:
         "modelPlatformConfigured": scene_ready,
         "modelPlatformModel": scene["model"],
         "modelPlatformName": scene["name"],
+        "missingKeys": scene.get("missingKeys") or [],
+        "invalidReason": scene.get("invalidReason") or "",
+        "resolvedTokenUrl": scene.get("resolvedTokenUrl") or "",
+        "resolvedCallUrl": scene.get("resolvedCallUrl") or "",
+        "sendAppIdHeader": bool(scene.get("sendAppIdHeader", True)),
+        "timeoutSeconds": scene.get("timeoutSeconds"),
+        "circuitOpen": bool(scene.get("circuitOpen", False)),
+        "circuitRemainingSeconds": scene.get("circuitRemainingSeconds") or 0,
+        "tokenCached": bool(scene.get("tokenCached", False)),
         "recognizePrefer": "none",
         "recognizeFallback": "none",
         "maxBatchPages": MAX_BATCH_PAGES,

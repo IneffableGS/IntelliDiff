@@ -5,6 +5,108 @@
 
 ---
 
+## 2026-12-15 — 内网 AI 基座全链路修复与可观测性持久化、工作台 Agent 过程式进度、核心字段矩阵收敛及离线部署包复核重构
+
+### 一、需求背景与改造目标
+
+1. **内网 AI 基座调用失败与监控空白排查修复**：公司内网 Linux 服务器（`/civs`，`deploy/offline-nohup.sh` 启动）部署后，调用公司瑞博士 AI 基座（`http://10.0.131.90`）在场景接口阶段返回 `HTTP 401`，且前端「AI 调用情况」无任何记录、「系统诊断」误判未配置，无法有效定位故障。需端到端审查配置加载、URL 归一化、鉴权请求头大小写、超时上限、异常捕获、数据库持久化及前端诊断展示，确保所有成功、失败及降级调用均可追溯，严禁使用模拟数据或测试桩。
+2. **双版文档对比工作台精简与 Agent 过程式实时进度**：
+   - 删除画布上方运行中进度文案；工作台元信息条仅保留「文档类型」与「文档标识」；删除顶部状态栏重复展示的「文档标识」。
+   - 在右侧「差异清单」区域，比对进行中以类似 AI Agent 的中文过程式时间线动态呈现任务读取、解析、分析、比对与结果生成各阶段的真实执行状态与操作摘要，严禁虚构进度。
+   - 切换公司 AI 基座应用标识为 `rizecore-aip`（真实密钥仅保存在本地/服务器 `.env`，绝不入库 Git）。
+3. **核心字段对照矩阵收敛与规范落盘**：从核心字段对照矩阵中移除「附加险保障表（`RiderSchedule`）」；完整梳理电子保单（16 项）与产品说明书（10 项）核心字段清单并形成 `docs/core-fields-reference.md`。
+4. **Linux 离线部署手册与离线包全面复核重构**：全面核对 `docs/DEPLOY_OFFLINE_LINUX.md`、打包脚本与运维脚本（全量安装、增量升级、版本回滚、`nohup` 与 `/civs → /idiff` 迁移），修正过时项并重新构建、校验全量与增量离线压缩包。
+
+### 二、架构设计与技术改造
+
+1. **AI 基座协议对齐与精确请求头通道（`backend/app/services/model_scene.py`）**：
+   - 补齐 `.env` 兜底加载（测试环境自动禁用防污染）、`AI_*` 兼容环境变量别名，以及裸地址 `MODEL_BASE_URL` 自动补全 `/api/domain/call/` 与推导 `MODEL_TOKEN_URL`（`/api/getToken`）。
+   - 针对 Python `urllib.request` 会将自定义 HTTP 头自动 Title-Case（导致 `token` → `Token`、`appId` → `Appid` 触发内网网关 `401`）的问题，实现 `_ExactHeaderHTTPConnection` / `_ExactHeaderHTTPSConnection` 保留原始大小写线缆请求头，同时不破坏既有 `_HTTP.open` 测试钩子；新增 `MODEL_SEND_APP_ID_HEADER` 开关与 `MODEL_USER_INFO` 独立 `appId` 支持。
+   - 将 AI 场景调用默认超时由 `8s` 提升至 `30s`（环境变量上限 `120s`），并在 `workbench_settings.py` 自动升级历史默认值 `8.0 → 30.0`。
+   - 新增 `config_diagnostics()` 与 `diagnose_ai_base()`（含 DNS/TCP/getToken/场景调用分段探针，遇 `HTTP 401` 时自动执行携带与不携带 `appId` 头 A/B 诊断并输出脱敏排障建议）。
+2. **AI 调用全链路持久化与实时诊断（`ai_observability_store.py`、`main.py`、`governance.py`、`doctor_diagnose.py`）**：
+   - 在 `backend/app/main.py` 显式导入 `app.models.reliability` 确保 `ai_invocation_logs` 等表随 ORM 元数据注册。
+   - 在 `ai_observability_store.py` 新增幂等落库 `persist_ai_traces()`（按 `traceId` 去重、带 savepoint 防缺表崩溃）与 `list_persistent_ai_invocations()`，并接入同步/异步 PDF 比对（`pdf_compare_store.py`）、批量流水线（`batch_pipeline.py`）与终验接口（`api/v1/pdf.py`）；`llm_triage.py` 与 `final_verify.py` 在未配置、禁用、跳过、策略冲突等路径均补齐真实事件记录。
+   - `GET /api/v1/pdf-compare/ai-invocations` 融合数据库持久化台账与内存环形缓冲，同时返回 `invocations` 与 `items` 字段；新增 `POST /api/v1/governance/ai-probe`（管理员权限，已纳入 `rbac_policy.py`）供「系统设置 → 系统诊断」一键实测连通性与 401 排查；升级 `scripts/doctor_diagnose.py` 的 `--check ai` 分段输出。
+3. **工作台精简与真实 Agent 过程式进度（`pdf_compare_store.py`、`RealPdfDualViewer.tsx`、`App.tsx`、`AiObservabilityPanel.tsx`、`SystemDiagnosticsSection.tsx`）**：
+   - `pdf_compare_store.py` 的 `_write_progress` 与 `_public` 真实记录按时间顺序推进的 `progress.steps[]`（阶段名称、状态、百分比、耗时 `elapsedMs` 及真实操作明细 `updates[]`）。
+   - `RealPdfDualViewer.tsx` 删除画布上方进度文本、将元信息条收敛为仅保留「文档类型 / 文档标识」，并在右侧「差异清单」侧栏实现基于 `progress.steps[]` 的中文 Agent 过程式执行时间线；`App.tsx` 删除顶部状态栏重复的「文档标识」并修复登录态下自动拉取 `invocations ?? items`。
+   - `AiObservabilityPanel.tsx` 与 `SystemDiagnosticsSection.tsx` 修复状态计数与配置判断，展示 HTTP 状态码、重试次数、上游错误码、平台 traceId、接口路径、失败阶段与诊断提示，并集成「实测 AI 基座连通性」按钮与持久化调用日志检索表。
+4. **核心字段对照矩阵收敛与规范文档（`policy_contract.py`、`ai_matrix.py`、`final_verify.py`、`docs/core-fields-reference.md`）**：
+   - 移除电子保单核心字段矩阵中的 `RiderSchedule`（附加险保障表），保单核心字段收敛为 16 项、产品说明书保持 10 项；多附险明细差异继续由正文/表格比对层完整承载。
+   - 新建 `docs/core-fields-reference.md`，完整记录电子保单 16 项与产品说明书 10 项核心字段的 `fieldKey`、中文名称、默认关注状态、AI 出站脱敏标记、抽取归一化规则及 Fail-Closed 终验护栏。
+5. **Linux 离线部署手册、运维脚本与离线包复核重构（`docs/DEPLOY_OFFLINE_LINUX.md`、`scripts/build_civs_offline_packages.py`、`deploy/offline-upgrade.sh`、`deploy/offline-nohup.sh`）**：
+   - 修正部署手册中残留的 `civs` 服务名、`MODEL_APP_ID="aikb"`、`build_offline_bundle.py` 旧脚本名、缺失的 `20261214_0008` 迁移链及不存在的 `m0_intranet_readonly_checks.sql` 引用；补充 `MODEL_APP_ID="rizecore-aip"` / `MODEL_USER_INFO` / `MODEL_SEND_APP_ID_HEADER` / `MODEL_TIMEOUT_SECONDS` 配置示例、目录树中 `offline-nohup.sh` / `offline-upgrade.sh` / `offline-rollback.sh` / `core-fields-reference.md` 说明及 AI 401/超时/无日志排障条目。
+   - 打包脚本 `DEPLOY_DOCS` 纳入 `core-fields-reference.md`，`UPGRADE_MANIFEST.json` 纳入新增 AI 环境变量提示；`deploy/offline-nohup.sh` 兼容识别历史 `civs.pid`；`deploy/offline-upgrade.sh` 同步迁移范围提示至 `20261214_0008`。
+
+### 三、测试验证与验收结果
+
+| 验证项 | 命令 / 范围 | 实测结果 |
+|---|---|---|
+| 后端 AI 基座、可观测性、RBAC、终验与核心矩阵回归 | `pytest`（`test_model_scene.py`、`test_ai_matrix_boundary.py`、`test_llm_triage_failed_trace.py`、`test_vision.py`、`test_track_s1_rbac_and_sessions.py`、`test_track_l1_logging_outbox_and_lifecycle.py`、`test_track_b_audit_fixes.py`、`test_track_b2_product_manual_and_llm.py`、`test_batch_verify.py`、`test_five_gaps_remediation.py`） | **PASS**（首批 66/66 + `RiderSchedule` 移除后 60/60 全部通过） |
+| 前端类型检查、单测、设计治理与生产构建 | `npm run check`（`tsc --noEmit` + `tsx --test` + `vite build`） | **PASS**（0 TS 错误，**72/72** 单测通过，`dist/` 构建成功） |
+| Linux x86_64 离线全量包 & 增量升级包构建与校验 | `scripts/build_idiff_offline_packages.py --skip-build` + 压缩包完整校验脚本 | **PASS**：全量包 `idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`1869` 文件 / 99 wheels / Python 3.11.18 / `bundleVersion=1.0.0+dc73e8c3ad01`）与增量包 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`1759` 文件 / `bundleVersion=1.0.0+af019e9a2052`）的 `.sha256`、`SHA256SUMS`、零违禁文件、`.sh` LF+`0755` 及最新源码校验全部通过 |
+| 公司内网 Linux 实机 AI 基座（`http://10.0.131.90`，`rizecore-aip`）联调与离线包实机安装验收 | 目标内网服务器 `/civs` 或 `/idiff` | **NOT VERIFIED**（待将新版离线增量包或全量包部署至公司内网 Linux 服务器后执行 `doctor.py diagnose --check ai --env-file .env` 及 Web「实测 AI 基座连通性」现场实测） |
+
+---
+
+## 2026-12-15 — IntelliDiff 信息架构、全局导航、工作台 UI/UX 系统化升级与运行环境问题修复
+
+### 一、需求背景与改造目标
+
+- 基于 IntelliDiff 现有 6 大格式对比引擎（PDF、图片、纯文本、结构化数据 JSON/XML/YAML/CSV、Markdown、代码）与保险电子保单专项核验能力，全面重构信息架构、左侧全局导航与工作台交互，解决分组职责模糊、专业工作台格式选择冗余、标题装饰性图标干扰、大型网站式页脚占屏及跨任务恢复不便等问题。
+- 在严格保留既有品牌体系、六字体排版、Cut-Glass 视觉规范、冻结 PDF 引擎与单源任务/协议底座的前提下，提升桌面端复杂比对场景的操作效率、信息密度与长期可扩展性。
+
+### 二、架构与信息架构设计
+
+1. **五组一体化导航与职责分层**：
+   - 独立主入口：**＋ 新建对比**（`/compare/new`），统一承接多格式上传、自动格式识别、兼容性校验与直接粘贴比对。
+   - **内容对比**：`PDF 对比`（`/`、`/compare/pdf`）、`图片对比`（`/compare/image`）、`文本对比`（`/compare/text`）、`结构化数据`（`/compare/structured`，统一覆盖 JSON/XML/YAML/CSV）、`Markdown 对比`（`/compare/markdown`）、`代码对比`（`/compare/code`）。
+   - **业务核验**：`保单核验`（`/verify/policy`，复用现有 PDF 引擎并自动锁定 `policy_contract` 策略）与 `批量核验`（`/batch-jobs`）。
+   - **任务中心**：`任务管理`（`/tasks`）、`历史记录`（`/tasks/history`）与保留独立双轨核算、回收站、审计与图文报告导出职责的 `验收台账`（`/verification-records`，兼容 `/analytics` 与 `/contracts`）。
+   - **系统管理**：`系统设置`（`/settings`，采用内部标签页收口配置与实时「系统诊断」）。
+   - **帮助与文档**：`使用指南`（`/help/guide`）、`实施指南`（`/guides`）、`更新日志`（`/roadmap`）、`关于系统`（`/help/about`）。
+2. **RBAC 权限联动与单一事实来源**：
+   - 通过 `src/utils/navPolicy.ts` 按 `viewer / reviewer / admin` 角色动态过滤新建入口与菜单分组（非 `admin` 隐藏系统管理，`viewer` 隐藏写入创建入口）。
+   - 「任务中心」直接读取统一任务接口 `/api/v1/compare/tasks`，「系统诊断」直接探测 `/api/v1/health`、`/api/v1/compare/capabilities` 与 `/api/v1/pdf/vision-health`，不新增重复任务表、引擎或接口。
+
+### 三、技术改造与代码实现
+
+1. **左侧非覆盖式伸缩导航与五区壳层（`src/workbenchRoutes.ts`、`src/utils/navPolicy.ts`、`src/components/SidebarNav.tsx`、`src/components/AppShell.tsx`、`src/index.css`）**：
+   - 桌面端（`≥1024px`）采用非覆盖式 Flex 布局，展开 `240px` / 折叠 `64px`，`220ms cubic-bezier(0.22, 1, 0.36, 1)` 平滑过渡，并在过渡结束后自动派发 `resize` 事件通知画布、图表及查看器重算；折叠态仅展示图标与完整悬停提示；支持分组折叠状态持久化（`localStorage`）、`[` 键快捷切换侧栏与专注模式；窄屏（`<1024px`）保留 `248px` 抽屉导航并优化抽屉头品牌标题字号避免截断。
+   - 移除侧边栏底部的引擎状态文案，迁至「系统设置 → 系统诊断」集中展示真实探测状态。
+   - 新增全局快速跳转面板 `src/components/CommandPaletteModal.tsx`（`Ctrl+K` / `⌘+K` 触发，支持关键字检索、方向键与回车跳转）。
+2. **统一对比工作台与 P0/P1 实用功能（`src/components/MultiFormatWorkbench.tsx`、`src/utils/compareWorkbenchPrefs.ts`）**：
+   - 专业格式路由默认锁定对应引擎，移除冗余「格式路由」下拉（仅 `/compare/new` 保留路由选择；结构化数据工作台保留 JSON/XML/YAML/CSV 子格式选择）。
+   - 落地 **直接粘贴对比**（覆盖纯文本、JSON/XML/YAML/CSV、Markdown、代码，前端构造标准 `File` 复用同一 `/api/v1/compare/tasks` 引擎、安全守卫与证据协议）、**一键互换基准/目标**、**各格式参数自动记忆**（`intellidiff_compare_params_v1`）、**常用对比模板预设**、**最近对比恢复**与**一键重新比对**。
+3. **统一任务中心、系统诊断与帮助中心（`src/components/TaskCenterPanel.tsx`、`src/components/SystemDiagnosticsSection.tsx`、`src/components/HelpCenterPanel.tsx`、`src/components/WorkbenchSettingsPanel.tsx`）**：
+   - `TaskCenterPanel.tsx` 承接「任务管理」「历史记录」「待复核与差异」三态切换、格式/状态/关键字筛选，支持一键恢复结果至专业工作台与重新发起对比。
+   - `WorkbenchSettingsPanel.tsx` 升级为 7 个内部标签页（全部配置 / 核验字段 / 批量调度 / 忽略白名单 / 告警与推送 / AI 辅助 / 系统诊断），接入 `SystemDiagnosticsSection.tsx` 实时呈现后端 API、6 大格式引擎注册表与 AI 基座只读状态。
+   - `HelpCenterPanel.tsx` 提供实用型「使用指南」（三步上手、支持格式表、快捷键）与真实能力清单驱动的「关于系统」。
+4. **视觉精简与设计治理固化（`src/App.tsx`、各工作台与面板、`src/utils/u1DesignGovernance.test.ts`）**：
+   - 移除工作台页面大型网站式 `DirectoryFooter`，仅保留 `AppShell` 底部紧凑状态栏；移除 `MethodologyGuide` 遗留 `.dir-tray` 嵌套。
+   - 全站清除页面主标题、工作台标题及内容区章节标题前的装饰性图标 / `GlassIconBadge`（覆盖 `MultiFormatWorkbench`、`ComparisonJsonPanel`、`AiObservabilityPanel`、`EngineV31AuditPanel`、`AuditLogsModal`、`PageElementsInspector`、`MethodologyGuide` 及 `App.tsx`），并在 `u1DesignGovernance.test.ts` 固化防回归断言。
+
+### 四、问题定位与修复
+
+1. **隔离子进程 PDF 比对报错 `AttributeError: 'DocumentSession' object has no attribute 'telemetry_snapshot'`**：
+   - **根因**：项目目录从 `Print-Platform` 重命名为 `IntelliDiff` 后，本地虚拟环境可编辑安装映射文件 `backend/.venv/Lib/site-packages/__editable___print_platform_api_1_0_0_finder.py` 与 `print_platform_api-1.0.0.dist-info/direct_url.json` 仍指向旧路径；当 `multiprocessing.get_context("spawn")` 启动隔离子进程时加载了旧路径的历史 `DocumentSession` 类，触发 Fail-Closed 报错拦截。
+   - **修复**：修正 `.venv` 可编辑映射与包元数据路径指向当前仓库 `backend/app`（不改动任何受保护 PDF 引擎源码），热池 `spawn` 子进程实测恢复正常。
+2. **浏览器提示 `Setting up fake worker failed: Failed to fetch dynamically imported module: .../pdfjs/pdf.worker.min.mjs`**：
+   - **根因**：自动化验证后临时服务停止导致已打开页面拉取 Worker 失败；同时核验确认 `dist/pdfjs/pdf.worker.min.mjs` 产物完整且后端 `main.py` 正确以 `application/javascript` 托管 `/pdfjs/`。
+   - **修复**：重启本地服务并完成双 PDF 上传、PDF.js Worker 客户端渲染与后端隔离子进程比对全链路实测。
+
+### 五、测试验证与验收结果
+
+| 验证项 | 实测结果 |
+|---|---|
+| TypeScript 类型检查 / 前端单测 / 生产构建 | `tsc --noEmit` 0 错误；`npm test` **72/72 PASS**（含 RBAC 过滤、直接粘贴构造、模板预设、无装饰标题 Icon 与无大型 Footer 守卫）；`vite build` **PASS**（1.80s） |
+| 实机浏览器 4 视口布局与功能验收（`1920×1080` / `1440×900` / `1280×800` / `768×900`） | 全部 **PASS**：侧栏 `240px ↔ 64px` 非覆盖同步伸缩、0 横向溢出、0 控制台错误、0 失败请求；文本直接粘贴比对（`90 → 180` 检出 `FAIL`）、基准/目标互换、任务中心恢复、保单核验、系统诊断（6 大引擎在线）、帮助页及 `248px` 窄屏抽屉全部通过 |
+| 双 PDF 上传与隔离子进程端到端验收（`http://127.0.0.1:18011/`） | **PASS**：`/pdfjs/pdf.worker.min.mjs` 返回 `HTTP 200`、双屏 `<canvas>` 完整渲染无 Worker 报错；异步任务 `PC-71701ED0`（`spawn` 隔离子进程）1.4s 完成，准确输出裁定 `不一致 (FAIL)` 与差异标记 `DIFF-0001`（`90 days` vs `180 days`），无 `telemetry_snapshot` 异常 |
+| 核心文档与站内更新日志同步 | 同步更新 `DESIGN.md`、`PRODUCT.md`、`ARCHITECTURE.md`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/development-log.md` 及 `src/data/roadmapSeed.ts` / `backend/app/services/roadmap.py`，受保护冻结文件零改动 |
+
+---
+
 ## 2026-12-15 — IntelliDiff 全系统品牌更名与项目重命名
 
 ### 一、统一品牌命名规范

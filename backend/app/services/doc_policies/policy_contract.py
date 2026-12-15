@@ -1616,35 +1616,6 @@ def extract_policy_core_checks(
             }
         )
 
-    def _rider_blob(pages: list[tuple[int, str]]) -> tuple[str, int | None]:
-        rows: list[str] = []
-        page_no: int | None = None
-        for page_number, text in pages:
-            for line in str(text or "").splitlines():
-                if "附加" not in line:
-                    continue
-                rows.append(re.sub(r"\s+", "", line))
-                page_no = page_no or page_number
-        return "\n".join(rows), page_no
-
-    old_riders, old_rider_page = _rider_blob(old_pages)
-    new_riders, new_rider_page = _rider_blob(new_pages)
-    if old_riders or new_riders:
-        same = old_riders == new_riders
-        checks.append(
-            {
-                "fieldKey": "RiderSchedule",
-                "fieldLabel": "附加险保障表",
-                "xmlValue": "",
-                "oldPdfValue": old_riders,
-                "newPdfValue": new_riders,
-                "oldPage": old_rider_page,
-                "newPage": new_rider_page,
-                "status": "MATCH" if same else "NEW_PLATFORM_ERR",
-                "note": "附加险保障表一致" if same else "附加险保障表存在差异",
-            }
-        )
-
     return checks, product_name, applicant_name, prt_no
 
 

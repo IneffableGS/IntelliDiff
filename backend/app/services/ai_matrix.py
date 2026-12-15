@@ -7,7 +7,7 @@ import re
 FIELD_KEYS = {
     'policy_contract': frozenset({
         'ContNo', 'PrtNo', 'AppntName', 'AppntIDNo', 'InsuredName', 'InsuredIDNo',
-        'InsuredIdTypeValidDate', 'RiskName', 'RiderSchedule', 'Amnt', 'PayIntv',
+        'InsuredIdTypeValidDate', 'RiskName', 'Amnt', 'PayIntv',
         'PayYears', 'Years', 'ShiftPremAndPrem', 'CValiDate', 'AppntBankAccNo', 'BnfNames',
     }),
     'product_manual': frozenset({

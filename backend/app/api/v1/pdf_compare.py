@@ -316,17 +316,42 @@ def read_compare_report(task_id: str, request: Request, session: Session = Depen
 @router.get("/ai-invocations")
 def read_ai_invocations(
     limit: int = Query(default=100, ge=1, le=500),
+    task_id: str | None = Query(default=None, alias="taskId"),
     stage: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    session: Session = Depends(get_session),
 ) -> dict:
     from app.services import model_scene
+    from app.services.ai_observability_store import list_persistent_ai_invocations
 
-    items = model_scene.list_recent_ai_invocations(limit=limit, stage=stage, status=status)
+    persisted = list_persistent_ai_invocations(
+        session, task_id=task_id, stage=stage, status=status, limit=limit
+    )
+    mem_items = (
+        []
+        if task_id
+        else model_scene.list_recent_ai_invocations(limit=limit, stage=stage, status=status)
+    )
+    merged_map: dict[str, dict] = {}
+    for rec in persisted:
+        tid = str(rec.get("traceId") or "") or f"db-{len(merged_map)}"
+        merged_map[tid] = rec
+    for rec in mem_items:
+        tid = str(rec.get("traceId") or "") or f"mem-{len(merged_map)}"
+        if tid not in merged_map:
+            merged_map[tid] = rec
+    merged = sorted(
+        merged_map.values(),
+        key=lambda item: str(item.get("finishedAt") or item.get("startedAt") or ""),
+        reverse=True,
+    )[:limit]
     return {
         "data": {
             "platform": model_scene.status(),
-            "invocations": items,
-            "total": len(items),
+            "invocations": merged,
+            "items": merged,
+            "total": len(merged),
+            "persistedCount": len(persisted),
         }
     }
 

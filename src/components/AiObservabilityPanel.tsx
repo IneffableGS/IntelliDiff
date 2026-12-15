@@ -19,7 +19,6 @@ import {
   PdfCompareTask,
   StageTimingsMs,
 } from '../types/pdfCompare';
-import { GlassIconBadge } from './DirectoryPrimitives';
 import { GlassRadioGroup } from './GlassRadioGroup';
 
 type ObsTab = 'overview' | 'calls' | 'timeline';
@@ -50,8 +49,18 @@ const STATUS_META: Record<
     badgeClass: 'wb-badge-danger',
     icon: <XCircle className="w-3.5 h-3.5 text-danger" />,
   },
+  degraded_error: {
+    label: '调用异常 · 已降级',
+    badgeClass: 'wb-badge-danger',
+    icon: <XCircle className="w-3.5 h-3.5 text-danger" />,
+  },
   timeout: {
     label: '请求超时',
+    badgeClass: 'wb-badge-danger',
+    icon: <Clock className="w-3.5 h-3.5 text-danger" />,
+  },
+  degraded_timeout: {
+    label: '请求超时 · 已降级',
     badgeClass: 'wb-badge-danger',
     icon: <Clock className="w-3.5 h-3.5 text-danger" />,
   },
@@ -209,9 +218,13 @@ export const AiObservabilityPanel: React.FC<AiObservabilityPanelProps> = ({
       (c.requestAttempts ?? (c.httpStatus != null ? 1 : 0)) > 0
     );
     const succeededCalls = calls.filter((c) => c.status === 'succeeded');
-    const failedCalls = executedCalls.filter((c) => ['failed', 'timeout'].includes(c.status));
+    const failedCalls = calls.filter((c) =>
+      ['failed', 'timeout', 'degraded_error', 'degraded_timeout'].includes(c.status)
+    );
     const totalElapsedMs = Math.round(
-      executedCalls.reduce((acc, c) => acc + (Number(c.elapsedMs) || 0), 0) * 100
+      calls
+        .filter((c) => (c.requestAttempts ?? (c.httpStatus != null ? 1 : 0)) > 0 || ['failed', 'timeout'].includes(c.status))
+        .reduce((acc, c) => acc + (Number(c.elapsedMs) || 0), 0) * 100
     ) / 100;
 
     // Aggregate real token usage without fabricating any counts
@@ -323,38 +336,27 @@ export const AiObservabilityPanel: React.FC<AiObservabilityPanelProps> = ({
           data-panel-toggle="ai-observability"
           className="flex flex-1 min-w-0 items-start justify-between gap-4 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 rounded-[3px]"
         >
-          <div className="flex items-start gap-3 min-w-0">
-            <GlassIconBadge
-              tone={
-                mergedObs.executed
-                  ? mergedObs.failedCount > 0
-                    ? 'danger'
-                    : 'success'
-                  : mergedObs.configured
-                    ? 'brand'
-                    : 'warning'
-              }
-              size="md"
-            >
-              <Activity className="w-4 h-4" strokeWidth={1.75} />
-            </GlassIconBadge>
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="wb-title">AI 调用情况</h2>
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="wb-title">AI 调用情况</h2>
                 <span
                   className={`wb-badge ${
                     mergedObs.processingEngines.aiBaseUsed
                       ? 'wb-badge-success'
-                      : mergedObs.configured
-                        ? 'wb-badge-brand'
-                        : 'wb-badge-warning'
+                      : mergedObs.failedCount > 0
+                        ? 'wb-badge-danger'
+                        : mergedObs.configured
+                          ? 'wb-badge-brand'
+                          : 'wb-badge-warning'
                   }`}
                 >
                   {mergedObs.processingEngines.aiBaseUsed
                     ? 'AI 基座已实际执行'
-                    : mergedObs.configured
-                      ? '已配置 · 本次未触发 AI'
-                      : '未配置模型凭证 · 规则/本地引擎降级'}
+                    : mergedObs.failedCount > 0
+                      ? `AI 调用异常 (${mergedObs.failedCount} 次失败/超时)`
+                      : mergedObs.configured
+                        ? '已配置 · 本次未触发 AI'
+                        : '未配置模型凭证 · 规则/本地引擎降级'}
                 </span>
                 <span className="wb-badge wb-num text-[12px]">
                   {mergedObs.calls.length} 条调用 · {mergedObs.timeline.length} 条时间线
@@ -367,7 +369,6 @@ export const AiObservabilityPanel: React.FC<AiObservabilityPanelProps> = ({
                 全部记录均来自真实后端执行追踪与接口响应，严格区分 AI 基座、传统 OCR 与确定性规则引擎，严禁虚构调用或 Token 数据。
               </p>
             </div>
-          </div>
 
           <span className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1 shrink-0 pointer-events-none">
             <span>{panelExpanded ? '收起' : '展开详情'}</span>
@@ -582,8 +583,19 @@ export const AiObservabilityPanel: React.FC<AiObservabilityPanelProps> = ({
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <div className="text-[12px] font-medium text-ink-500">Token 用量与异常审计</div>
-                          <div className="wb-mono text-[12px] text-ink-700 space-y-0.5">
+                          <div className="text-[12px] font-medium text-ink-500">协议链路与异常审计</div>
+                          <div className="wb-mono text-[12px] text-ink-700 space-y-1">
+                            <div>
+                              HTTP：{rec.httpStatus != null ? `HTTP ${rec.httpStatus}` : '未发起'} · 尝试 {rec.requestAttempts ?? 0} 次 · 重试 {rec.retryCount ?? 0} 次
+                              {rec.upstreamCode ? ` · 业务码 ${rec.upstreamCode}` : ''}
+                            </div>
+                            {(rec.domainCode || rec.endpointPath || rec.requestId) && (
+                              <div className="text-ink-600 break-all">
+                                {rec.domainCode ? `场景 ${rec.domainCode}${rec.sceneVersion ? ` v${rec.sceneVersion}` : ''}` : ''}
+                                {rec.endpointPath ? ` · ${rec.endpointPath}` : ''}
+                                {rec.requestId ? ` · 平台 TraceId: ${rec.requestId}` : ''}
+                              </div>
+                            )}
                             <div>
                               Token：
                               {rec.tokenUsage?.supported
@@ -591,8 +603,14 @@ export const AiObservabilityPanel: React.FC<AiObservabilityPanelProps> = ({
                                 : rec.tokenUsage?.note || '不支持 / 未消耗'}
                             </div>
                             {(rec.errorCode || rec.errorMessage) && (
-                              <div className="text-danger">
-                                异常：[{rec.errorCode || 'error'}] {rec.errorMessage}
+                              <div className="text-danger break-words">
+                                异常：[{rec.errorCode || 'error'}{rec.failureStage ? `/${rec.failureStage}` : ''}] {rec.errorMessage}
+                              </div>
+                            )}
+                            {rec.diagnosticHint && (
+                              <div className="text-ink-800 bg-surface-1 border border-border-subtle px-2.5 py-1.5 font-sans text-[12.5px] leading-relaxed">
+                                <span className="font-semibold text-brand-700">排查建议：</span>
+                                {rec.diagnosticHint}
                               </div>
                             )}
                           </div>

@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { History, Loader2, RefreshCw, X } from 'lucide-react';
 import { AuditLogEntry } from '../types/contract';
 import { apiJson } from '../utils/api';
-import { GlassIconBadge } from './DirectoryPrimitives';
 import { GlassRadioGroup } from './GlassRadioGroup';
 
 const ACTION_OPTIONS = [
@@ -149,17 +148,12 @@ export const AuditLogsModal: React.FC<{
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 sm:px-7 py-5 border-b border-border-strong/75 flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <GlassIconBadge tone="brand" size="md">
-              <History className="w-4 h-4" strokeWidth={1.65} />
-            </GlassIconBadge>
-            <div className="min-w-0 space-y-0.5">
-              <h3 className="wb-subtitle text-ink-900">操作审计日志 (audit_logs)</h3>
-              <p className="wb-meta text-[13px]">
-                记录归档、软删除、恢复、导出清单、批量跑批、配置变更及本地保单文件清理轨迹 · 共{' '}
-                <span className="wb-num font-semibold text-ink-900">{total}</span> 条
-              </p>
-            </div>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <h3 className="wb-subtitle text-ink-900">操作审计日志 (audit_logs)</h3>
+            <p className="wb-meta text-[13px]">
+              记录归档、软删除、恢复、导出清单、批量跑批、配置变更及本地保单文件清理轨迹 · 共{' '}
+              <span className="wb-num font-semibold text-ink-900">{total}</span> 条
+            </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">

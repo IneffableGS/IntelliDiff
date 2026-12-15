@@ -18,7 +18,6 @@ import {
   UploadedPdfDoc,
 } from '../types/contract';
 import { PdfCompareTask } from '../types/pdfCompare';
-import { GlassIconBadge } from './DirectoryPrimitives';
 import { GlassRadioGroup } from './GlassRadioGroup';
 
 type JsonScope = 'full' | 'pages' | 'regions' | 'fields';
@@ -458,24 +457,19 @@ export const ComparisonJsonPanel: React.FC<ComparisonJsonPanelProps> = ({
           data-panel-toggle="comparison-json"
           className="flex flex-1 min-w-0 items-start justify-between gap-4 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 rounded-[3px]"
         >
-          <div className="flex items-start gap-3 min-w-0">
-            <GlassIconBadge tone="brand" size="md">
-              <FileJson className="w-4 h-4" strokeWidth={1.75} />
-            </GlassIconBadge>
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="wb-title">JSON 对比结果</h2>
-                <span className="wb-badge wb-badge-neutral wb-mono text-[12px]">
-                  {engineTask?.id ? `任务 ${engineTask.id}` : '浏览器矢量比对快照'}
-                </span>
-                <span className="wb-badge wb-num text-[12px]">
-                  {totalPages} 页 · {totalRegions} 区域 · {totalFields} 字段 · {formatBytes(jsonByteSize)}
-                </span>
-              </div>
-              <p className="wb-meta text-ink-600">
-                真实汇总后端引擎任务响应与前端矢量逐页比对结构，支持页面级、区域级、字段级切换及格式化导出。
-              </p>
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="wb-title">JSON 对比结果</h2>
+              <span className="wb-badge wb-badge-neutral wb-mono text-[12px]">
+                {engineTask?.id ? `任务 ${engineTask.id}` : '浏览器矢量比对快照'}
+              </span>
+              <span className="wb-badge wb-num text-[12px]">
+                {totalPages} 页 · {totalRegions} 区域 · {totalFields} 字段 · {formatBytes(jsonByteSize)}
+              </span>
             </div>
+            <p className="wb-meta text-ink-600">
+              真实汇总后端引擎任务响应与前端矢量逐页比对结构，支持页面级、区域级、字段级切换及格式化导出。
+            </p>
           </div>
 
           <span className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1 shrink-0 pointer-events-none">

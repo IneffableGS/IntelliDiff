@@ -8,26 +8,37 @@ export const COMPARE_TEXT_PATH = '/compare/text';
 export const COMPARE_MARKDOWN_PATH = '/compare/markdown';
 export const COMPARE_CODE_PATH = '/compare/code';
 export const COMPARE_STRUCTURED_PATH = '/compare/structured';
+export const VERIFY_POLICY_PATH = '/verify/policy';
+export const TASKS_PATH = '/tasks';
+export const TASKS_HISTORY_PATH = '/tasks/history';
+export const HELP_GUIDE_PATH = '/help/guide';
+export const HELP_ABOUT_PATH = '/help/about';
 export const ANALYTICS_ALIAS_PATH = '/analytics';
 /** Legacy「合同文件」入口；重定向到验收台账归档文件视图。 */
 export const CONTRACTS_ALIAS_PATH = '/contracts';
 
 export type WorkbenchTab =
   | 'visual'
+  | 'tasks'
   | 'reconciliation'
   | 'batch'
   | 'settings'
   | 'methodology'
-  | 'roadmap';
+  | 'roadmap'
+  | 'help_guide'
+  | 'help_about';
 
 /** Resource paths for workbench views. `/` is the PDF comparison workspace. */
 export const TAB_PATH: Record<WorkbenchTab, string> = {
   visual: '/',
+  tasks: TASKS_PATH,
   reconciliation: '/verification-records',
   batch: '/batch-jobs',
   settings: '/settings',
   methodology: '/guides',
   roadmap: '/roadmap',
+  help_guide: HELP_GUIDE_PATH,
+  help_about: HELP_ABOUT_PATH,
 };
 
 const PATH_TAB = new Map<string, WorkbenchTab>([
@@ -41,6 +52,11 @@ const PATH_TAB = new Map<string, WorkbenchTab>([
   [COMPARE_MARKDOWN_PATH, 'visual'],
   [COMPARE_CODE_PATH, 'visual'],
   [COMPARE_STRUCTURED_PATH, 'visual'],
+  [VERIFY_POLICY_PATH, 'visual'],
+  [TASKS_PATH, 'tasks'],
+  [TASKS_HISTORY_PATH, 'tasks'],
+  [HELP_GUIDE_PATH, 'help_guide'],
+  [HELP_ABOUT_PATH, 'help_about'],
   [ANALYTICS_ALIAS_PATH, 'reconciliation'],
   [CONTRACTS_ALIAS_PATH, 'reconciliation'],
 ]);
@@ -68,9 +84,17 @@ export function isCompareNewPath(pathname: string): boolean {
   return normalizePath(pathname) === COMPARE_NEW_PATH;
 }
 
+export function isPolicyVerifyPath(pathname: string): boolean {
+  return normalizePath(pathname) === VERIFY_POLICY_PATH;
+}
+
+export function isTasksHistoryPath(pathname: string): boolean {
+  return normalizePath(pathname) === TASKS_HISTORY_PATH;
+}
+
 /**
  * Returns the active multi-format workbench mode for `/compare/new` and the 5 non-PDF format routes.
- * Returns `null` for `/` and `/compare/pdf`, which render the dedicated PDF dual workbench.
+ * Returns `null` for `/`, `/compare/pdf`, and `/verify/policy`, which render the dedicated PDF dual workbench.
  */
 export function multiFormatRouteFromPath(pathname: string): FormatFamily | 'auto' | null {
   return MULTI_FORMAT_ROUTE_MAP.get(normalizePath(pathname)) ?? null;
@@ -82,6 +106,25 @@ export function isAnalyticsAliasPath(pathname: string): boolean {
 
 export function isContractsAliasPath(pathname: string): boolean {
   return normalizePath(pathname) === CONTRACTS_ALIAS_PATH;
+}
+
+export function routeForFormatFamily(formatFamily: FormatFamily): string {
+  switch (formatFamily) {
+    case 'pdf':
+      return COMPARE_PDF_PATH;
+    case 'image':
+      return COMPARE_IMAGE_PATH;
+    case 'text':
+      return COMPARE_TEXT_PATH;
+    case 'markdown':
+      return COMPARE_MARKDOWN_PATH;
+    case 'code':
+      return COMPARE_CODE_PATH;
+    case 'structured_data':
+      return COMPARE_STRUCTURED_PATH;
+    default:
+      return COMPARE_NEW_PATH;
+  }
 }
 
 /** Unauthenticated entry is always `/login`. Unknown paths fall back to `/` after login. */

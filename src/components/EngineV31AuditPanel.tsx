@@ -14,7 +14,6 @@ import {
   fetchPagedRawEvidences,
   normalizeEngineV31ViewModel,
 } from '../utils/engineV31Contract';
-import { GlassIconBadge } from './DirectoryPrimitives';
 
 export interface EngineV31AuditPanelProps {
   engineTask: PdfCompareTask | null;
@@ -78,12 +77,9 @@ export const EngineV31AuditPanel: React.FC<EngineV31AuditPanelProps> = ({
           className="flex items-center gap-3 text-left group"
           aria-expanded={expanded}
         >
-          <GlassIconBadge tone="brand" size="sm">
-            <Layers className="w-4 h-4 text-brand-700" />
-          </GlassIconBadge>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-base font-semibold text-ink-900">
+              <h3 className="wb-subtitle">
                 引擎证据契约与覆检审计
               </h3>
               {vm.usingLegacyFallback ? (
