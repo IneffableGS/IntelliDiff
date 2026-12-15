@@ -322,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     build_manifest = _git_build_identity(src_root, args.engine_version)
 
     # 1. Full Offline Deployment Tarball
-    full_stage_name = "intellidiff-linux-x86_64-offline-full"
+    full_stage_name = "idiff-linux-x86_64-offline-full"
     full_stage = out_dir / f".stage-{full_stage_name}"
     if full_stage.exists():
         shutil.rmtree(full_stage)
@@ -347,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     (full_stage / "vendor").mkdir(parents=True, exist_ok=True)
     shutil.copy2(py_tar, full_stage / "vendor" / py_tar.name)
 
-    full_archive = out_dir / f"intellidiff-{version}-linux-x86_64-offline-full.tar.gz"
+    full_archive = out_dir / f"idiff-{version}-linux-x86_64-offline-full.tar.gz"
     full_info = _write_checksums_and_tar(
         full_stage,
         full_stage_name,
@@ -355,7 +355,10 @@ def main(argv: list[str] | None = None) -> int:
         {
             "packageType": "full",
             "productName": "IntelliDiff",
+            "shortName": "idiff",
             "brandName": "瑞智核芯 • 智核比对",
+            "serviceName": "idiff.service",
+            "defaultDeployDir": "/idiff",
             "applicationVersion": version,
             "engineVersion": build_manifest["engineVersion"],
             "gitCommitSha": build_manifest["gitCommitSha"],
@@ -369,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     shutil.rmtree(full_stage)
 
     # 2. Incremental Upgrade Tarball
-    upg_stage_name = "intellidiff-linux-x86_64-offline-upgrade"
+    upg_stage_name = "idiff-linux-x86_64-offline-upgrade"
     upg_stage = out_dir / f".stage-{upg_stage_name}"
     if upg_stage.exists():
         shutil.rmtree(upg_stage)
@@ -379,7 +382,10 @@ def main(argv: list[str] | None = None) -> int:
     upgrade_manifest = {
         "schemaVersion": "civs-upgrade-manifest-v1.0",
         "productName": "IntelliDiff",
+        "shortName": "idiff",
         "brandName": "瑞智核芯 • 智核比对",
+        "serviceName": "idiff.service",
+        "defaultDeployDir": "/idiff",
         "applicationVersion": version,
         "engineVersion": build_manifest["engineVersion"],
         "gitCommitSha": build_manifest["gitCommitSha"],
@@ -428,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
     (upg_stage / "UPGRADE_MANIFEST.json").write_bytes(
         (json.dumps(upgrade_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     )
-    upg_archive = out_dir / f"intellidiff-{version}-linux-x86_64-offline-upgrade.tar.gz"
+    upg_archive = out_dir / f"idiff-{version}-linux-x86_64-offline-upgrade.tar.gz"
     upg_info = _write_checksums_and_tar(
         upg_stage,
         upg_stage_name,
@@ -436,7 +442,10 @@ def main(argv: list[str] | None = None) -> int:
         {
             "packageType": "incremental_upgrade",
             "productName": "IntelliDiff",
+            "shortName": "idiff",
             "brandName": "瑞智核芯 • 智核比对",
+            "serviceName": "idiff.service",
+            "defaultDeployDir": "/idiff",
             "applicationVersion": version,
             "engineVersion": build_manifest["engineVersion"],
             "gitCommitSha": build_manifest["gitCommitSha"],

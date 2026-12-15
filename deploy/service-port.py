@@ -1,4 +1,4 @@
-"""Linux port ownership and readiness checks for the offline IntelliDiff service (compatible with /civs)."""
+"""Linux port ownership and readiness checks for the offline IntelliDiff (idiff) service."""
 
 import argparse
 import ctypes
@@ -15,7 +15,7 @@ from urllib.request import ProxyHandler, build_opener
 
 
 PROC = Path("/proc")
-SERVICE_UNITS = {"civs.service", "print-platform.service", "intellidiff.service"}
+SERVICE_UNITS = {"idiff.service", "civs.service", "print-platform.service", "intellidiff.service"}
 ALREADY_RUNNING = 10
 
 

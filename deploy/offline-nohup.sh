@@ -8,7 +8,8 @@ cd "$ROOT"
 
 ACTION="${1:-status}"
 DIAG_DIR="$ROOT/.data/diagnostics"
-PID_FILE="$DIAG_DIR/civs.pid"
+PID_FILE="$DIAG_DIR/idiff.pid"
+LEGACY_PID_FILE="$DIAG_DIR/civs.pid"
 LOG_FILE="$DIAG_DIR/nohup.log"
 mkdir -p "$DIAG_DIR"
 
@@ -58,9 +59,12 @@ do_start() {
 }
 
 do_stop() {
+  if ! is_running && [ -f "$LEGACY_PID_FILE" ]; then
+    mv -f "$LEGACY_PID_FILE" "$PID_FILE" 2>/dev/null || true
+  fi
   if ! is_running; then
     echo "IntelliDiff 当前未运行。"
-    rm -f "$PID_FILE"
+    rm -f "$PID_FILE" "$LEGACY_PID_FILE"
     bash "$ROOT/start.sh" --release-port >/dev/null 2>&1 || true
     exit 0
   fi

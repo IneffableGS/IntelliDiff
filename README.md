@@ -37,12 +37,12 @@ Oracle 默认使用 Thin。连接兼容的 Oracle 11.2 实例时，在后端运�
 
 `BATCH_SCHEDULE_ENABLED`、`BATCH_CRON` 和 `BATCH_SCHEDULE_INTERVAL_MINUTES` 初始化工作台调度设置。已有数据库以已保存的工作台设置为准。默认调度时区为 `Asia/Shanghai`。
 
-用 systemd 常驻时，单元文件见 `deploy/print-platform.service`。把 `WorkingDirectory` 改成实际目录后：
+用 systemd 常驻时，单元文件见 `deploy/idiff.service`（默认目录 `/idiff`，或用 `bash deploy/offline-service.sh deploy` 自动注册为 `idiff.service`）：
 
 ```bash
-sudo cp deploy/print-platform.service /etc/systemd/system/
+sudo cp deploy/idiff.service /etc/systemd/system/idiff.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now print-platform
+sudo systemctl enable --now idiff
 ```
 
 也可以用 Docker。镜像会安装批量依赖；OCR 扩展装不上时镜像仍然能构建，扫描页识别不可用：

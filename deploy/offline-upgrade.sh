@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# IntelliDiff（瑞智核芯 • 智核比对）Linux 离线增量升级脚本（安全保留 .env、.data、归档、日志、OCR 模型及密钥，兼容 /civs 部署路径）
+# IntelliDiff（瑞智核芯 • 智核比对）Linux 离线增量升级脚本（安全保留 .env、.data、归档、日志、OCR 模型及密钥，默认部署目录 /idiff）
 # 用法：在解压后的增量升级包根目录执行：
-#   bash deploy/offline-upgrade.sh /civs
+#   bash deploy/offline-upgrade.sh /idiff
 set -euo pipefail
 
 PKG_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 TARGET_DIR="${1:-}"
 if [ -z "$TARGET_DIR" ]; then
-  echo "用法：bash deploy/offline-upgrade.sh <现有部署根目录，例如 /civs>" >&2
+  echo "用法：bash deploy/offline-upgrade.sh <现有部署根目录，例如 /idiff>" >&2
   exit 2
 fi
 if [ ! -d "$TARGET_DIR" ]; then

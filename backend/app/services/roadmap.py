@@ -29,7 +29,7 @@ SEED_ROADMAP_ENTRIES: list[dict[str, Any]] = [
         "highlights": [
             "前端登录页、左侧导航栏、页脚、页面标题与多格式对比报告导出统一切换为「瑞智核芯 • 智核比对（IntelliDiff）」，补充自动化品牌治理单测，并精简更新日志仅展示有实际工作内容的日期",
             "后端接口文档、引擎展示名、邮件告警模板、HTML 证据报告与场景提示词同步更名，既有 API 路径、Cookie、环境变量、加密上下文与数据库结构保持完全兼容",
-            "新增 IntelliDiff 离线打包入口并生成全新命名的全量包与增量升级包，同时完整兼容现有内网 /civs 目录、systemd 服务与增量升级回滚机制",
+            "统一 Linux 离线部署目录为 /idiff、服务名为 idiff.service、离线整包与增量包命名为 idiff-1.0.0-linux-x86_64-offline-{full,upgrade}.tar.gz，并在离线部署手册补齐从旧 /civs 实例安全迁移至 /idiff 的完整操作与回滚方案",
             "完成本地项目目录与远程 Git 仓库重命名至 IntelliDiff，经指纹校验全部九十六个受保护冻结文件零字节改动",
         ],
         "affectedPaths": [

@@ -2,14 +2,14 @@
 
 本文档面向**完全不联网（无外网访问）**的 Linux x86_64 生产或测试服务器（传统原生离线部署，**不使用 Docker / Docker Compose / CI-CD**，**不要求服务器联网、Git 或 Node.js**），覆盖从**准备机离线打包**到**目标服务器安装、数据库初始化/Alembic 审批升级、服务启动（支持 `systemd` 与非 root `nohup`）、健康检查、运维启停、增量升级/回滚及 V1/V2/V3 验收**的完整操作流程。
 
-已部署实例需要升级时，可直接按[第九节第 4 项](#4-现有实例增量升级整包升级与回滚)执行（推荐使用增量升级包 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`）。首装按第三至八节执行。
+已部署实例需要升级时，可直接按[第九节第 4 项](#4-现有实例增量升级整包升级与回滚)执行（推荐使用增量升级包 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`）。首装按第三至八节执行。
 
 > **网络边界总览**
 >
 > | 阶段 | 执行位置 | 网络要求 | 说明 |
 > |---|---|---|---|
-> | 阶段 A：准备与构建 | 开发机 / 联网打包机 | **【需联网准备】**（离线素材齐备后可离线构建） | 构建前端 `dist/`，用 `scripts/build_intellidiff_offline_packages.py`（兼容旧入口 `scripts/build_civs_offline_packages.py`）校验 99 个 Linux wheels、Python 3.11.18、OCR 模型和 `libgomp.so.1`，生成全量包与增量升级包 |
-> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（增量升级）及同名 `.sha256` 文件 |
+> | 阶段 A：准备与构建 | 开发机 / 联网打包机 | **【需联网准备】**（离线素材齐备后可离线构建） | 构建前端 `dist/`，用 `scripts/build_idiff_offline_packages.py`（兼容旧入口 `scripts/build_civs_offline_packages.py`）校验 99 个 Linux wheels、Python 3.11.18、OCR 模型和 `libgomp.so.1`，生成全量包与增量升级包 |
+> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（增量升级）及同名 `.sha256` 文件 |
 > | 阶段 C：安装、配置、建库、启动、验收、运维 | 目标 Linux 服务器 | **【完全离线】** | 全程不访问 PyPI、npm、GitHub、CDN 或任何外网地址；不使用 `--index-url`，全程 `--no-index` |
 
 ---
@@ -38,12 +38,12 @@
 
 ### 3. 执行用户与权限约定
 
-IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**与**无 root/sudo（普通业务账号 + `nohup` 后台托管）**两种模式（保持公司内网服务器现有 `/civs` 部署目录与 `civs.service` 兼容，无需迁移目录）：
+IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**与**无 root/sudo（普通业务账号 + `nohup` 后台托管）**两种模式（默认部署目录统一为 `/idiff`、服务名为 `idiff.service`；存量 `/civs` 实例迁移请见[第十二节](#十二现有内网实例从-civs-安全迁移至-idiff-操作方案)）：
 
 | 模式 | 执行账号 | 默认部署目录 | 服务管理方式 | 是否需要管理员配合 |
 |---|---|---|---|---|
-| 生产推荐（有 root/sudo） | `root` 或具备 `sudo` 权限账号 | `/civs` | `bash deploy/offline-service.sh {start\|restart\|deploy}`（`systemd` 单元 `civs.service`） | 仅需 DBA 配合主库 DDL 及运维开放端口 |
-| 非 root 业务账号模式 | 普通应用账号（如 `ruiapp`） | `/home/ruiapp/civs`（或业务用户可写目录） | `bash deploy/offline-nohup.sh {start\|stop\|restart\|status\|logs}` | **无需 root 即可安装 Python/wheels/OCR 并启动服务**；仅在缺少系统级 `libaio`/`libnsl`（Oracle Thick）或需开防火墙端口时联系管理员 |
+| 生产推荐（有 root/sudo） | `root` 或具备 `sudo` 权限账号 | `/idiff` | `bash deploy/offline-service.sh {start\|restart\|deploy}`（`systemd` 单元 `idiff.service`） | 仅需 DBA 配合主库 DDL 及运维开放端口 |
+| 非 root 业务账号模式 | 普通应用账号（如 `ruiapp`） | `/home/ruiapp/idiff`（或业务用户可写目录） | `bash deploy/offline-nohup.sh {start\|stop\|restart\|status\|logs}` | **无需 root 即可安装 Python/wheels/OCR 并启动服务**；仅在缺少系统级 `libaio`/`libnsl`（Oracle Thick）或需开防火墙端口时联系管理员 |
 
 > **说明**：离线包内置 `Python 3.11.18` 与 `backend/vendor/syslibs/x86_64/libgomp.so.1`，非 root 用户解压至自有目录即可直接执行 `./deploy/offline-install.sh` 完成离线安装。
 
@@ -53,15 +53,15 @@ IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**�
 
 本版本提供两类离线压缩包（均**不包含** Docker/Compose 文件、Windows wheel、真实保单 PDF、`.env` 凭据或 `.data` 本地数据）：
 
-1. **完整离线部署包**：`intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
-2. **增量升级包**：`intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
+1. **完整离线部署包**：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
+2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
 
 > **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经 Phase 4 核验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。目标离线环境已安装的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展；`ai-studio-import` 沙箱不含 `public/fonts`、`backend/vendor/wheels/` 与 `backend/vendor/paddleocr/`，完整 Linux 离线 `.tar.gz` 组装与目标机安装复验留待 Phase 5 在宿主机打包环境执行。
 
 解压完整部署包后，核心目录结构如下：
 
 ```text
-intellidiff-linux-x86_64-offline-full/
+idiff-linux-x86_64-offline-full/
 ├── dist/                          # 前端预构建产物（零外网 CDN 引用）
 │   ├── assets/                    # 打包后的 JS/CSS 与本地图片资源
 │   ├── fonts/                     # 7 套全量自托管字体（汇文明朝体、源云明体、EB Garamond、Inter、Geist Mono、Noto Sans/Serif SC）
@@ -96,7 +96,7 @@ intellidiff-linux-x86_64-offline-full/
 │   ├── nginx.conf                 # Docker 用 Nginx 参考配置（宿主机部署请使用本文第七节配置）
 │   ├── offline-service.sh         # 注册、启动、重启及带健康检查的离线安装
 │   ├── service-port.py            # Linux 监听归属、端口释放与 API 就绪检查
-│   ├── print-platform.service     # systemd 托管单元模板文件（部署时注册为 civs.service）
+│   ├── idiff.service              # systemd 托管单元模板文件（部署时注册为 idiff.service）
 │   └── env.example                # 完整环境变量参考示例
 ├── .env.example                   # 根目录环境变量模板
 ├── start.sh                       # 统一启动脚本（自动读取 .env，优先使用内置 Python 与离线 wheel）
@@ -126,18 +126,18 @@ intellidiff-linux-x86_64-offline-full/
 
 ```bash
 # 在仓库根目录执行（自动构建前端、校验零外链、校验 99 个 Linux wheel 与 OCR 模型、剔除 Docker 文件、统一 LF 换行，同时产出全量包与增量升级包）
-python3 scripts/build_civs_offline_packages.py
+python3 scripts/build_idiff_offline_packages.py
 ```
 
 如已在准备机完成 `npm run build`，可跳过前端重构建直接打包：
 
 ```bash
-python3 scripts/build_civs_offline_packages.py --skip-build
+python3 scripts/build_idiff_offline_packages.py --skip-build
 ```
 
 产物位于 `dist-offline/`：
-- `dist-offline/intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz` 与 `.sha256`（完整离线部署包）
-- `dist-offline/intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 与 `.sha256`（增量升级包）
+- `dist-offline/idiff-1.0.0-linux-x86_64-offline-full.tar.gz` 与 `.sha256`（完整离线部署包）
+- `dist-offline/idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 与 `.sha256`（增量升级包）
 
 > **打包硬守卫**：脚本在打包前自动拦截任何外网 CDN 引用、Windows/macOS wheel、Docker/Compose 文件、`.env`、`.data/`、真实 `.pdf` 及缺失的 OCR 模型/`libgomp.so.1`，同时强制将所有 `.sh` 转为 Unix LF 并赋权 `0755`，生成 `BUILD_MANIFEST.json`、`RELEASE.json` 与完整 `SHA256SUMS`。
 
@@ -149,14 +149,14 @@ python3 scripts/build_civs_offline_packages.py --skip-build
 
 ## 四、阶段 B：上传并校验离线包
 
-将 `intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（存量增量升级）和同名 `.sha256` 文件上传到目标机。使用新目录进行首装或验收。已有生产实例按第九节备份和升级。
+将 `idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（存量增量升级）和同名 `.sha256` 文件上传到目标机。使用新目录进行首装或验收。已有生产实例按第九节备份和升级。
 
 ```bash
 cd /home/ruiapp
-sha256sum -c intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz.sha256
-install -d /civs
-tar -xzf intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz -C /civs --strip-components=1
-cd /civs
+sha256sum -c idiff-1.0.0-linux-x86_64-offline-full.tar.gz.sha256
+install -d /idiff
+tar -xzf idiff-1.0.0-linux-x86_64-offline-full.tar.gz -C /idiff --strip-components=1
+cd /idiff
 sha256sum --check --strict --quiet SHA256SUMS
 cat RELEASE.json
 ```
@@ -167,17 +167,17 @@ cat RELEASE.json
 
 ### 1. 【完全离线】一键安装 Python 运行时、后端依赖与 PaddleOCR 栈
 
-> **执行用户**：`root`；**前置条件**：当前目录为 `/civs`。
+> **执行用户**：`root`；**前置条件**：当前目录为 `/idiff`。
 
 ```bash
-cd /civs
+cd /idiff
 ./deploy/offline-install.sh
 ```
 
 脚本全程使用 `--no-index --no-build-isolation` / `--no-index --no-deps`，**零网络请求**，依次自动完成 5 步：
 1. 校验 `dist/`（前端、7 套字体、PDF.js、Tesseract）与 SQL 脚本完整性；
-2. 解压内置 `Python 3.11.18` 至 `/civs/vendor/python/`，并校验 `glibc >= 2.27`；
-3. 创建隔离虚拟环境 `/civs/backend/.venv`；
+2. 解压内置 `Python 3.11.18` 至 `/idiff/vendor/python/`，并校验 `glibc >= 2.27`；
+3. 创建隔离虚拟环境 `/idiff/backend/.venv`；
 4. 离线安装核心、批量、MySQL、S3、Oracle 和 PDF 依赖。随后按固定清单安装两套 OCR 引擎并执行限时推理冒烟。支持 AVX 时优先验证 PaddleOCR，无 AVX 或 PaddleOCR 冒烟失败时验证 RapidOCR。两套引擎均使用包内模型。
 5. 若尚无 `.env`，自动从 `.env.example` 生成并写入 `OFFLINE_MODE=1`、`SKIP_BUILD=1`，最后校验全部核心模块导入并运行 `scripts/doctor.py post`。
 
@@ -185,12 +185,12 @@ cd /civs
 > - 默认使用包内 `vendor/python/bin/python3`（CPython 3.11.18），与所有 `cp311` wheel 严格匹配。**不要**设置 `USE_SYSTEM_PYTHON=1`，除非确认系统自带的是 Python 3.11。
 > - 如需重新创建虚拟环境（例如升级版本后清理旧包），执行：`REBUILD_VENV=1 ./deploy/offline-install.sh`。
 
-### 2. 【完全离线】配置环境变量 `/civs/.env`
+### 2. 【完全离线】配置环境变量 `/idiff/.env`
 
-> **执行用户**：`root`；修改后建议设置 `chmod 600 /civs/.env` 保护密钥。
+> **执行用户**：`root`；修改后建议设置 `chmod 600 /idiff/.env` 保护密钥。
 
 ```bash
-cd /civs
+cd /idiff
 vi .env
 chmod 600 .env
 ```
@@ -209,18 +209,18 @@ PORT=8011
 # 注意：密码中若包含 % 需 URL 编码为 %25（例如 %%% 写成 %25%25%25）
 DATABASE_URL="mysql+pymysql://verify:CHANGE_ME@10.0.141.83:3306/ppf?charset=utf8mb4"
 # 方案 B（无 MySQL 单机验证时使用）：内置本地 SQLite（注意 Linux 绝对路径为四斜杠 sqlite+pysqlite:////...）
-# DATABASE_URL="sqlite+pysqlite:////civs/.data/print_platform.db"
+# DATABASE_URL="sqlite+pysqlite:////idiff/.data/print_platform.db"
 
 # === 3. 初始管理员账号（首次启动自动创建，请按需修改） ===
 BOOTSTRAP_ADMIN_USERNAME="linbowen"
 BOOTSTRAP_ADMIN_PASSWORD=""
 
 # === 4. 本地文件存储与性能参数（均按需自动建目录） ===
-STATIC_DIR="/civs/dist"
-PDF_COMPARE_DIR="/civs/.data/pdf-compare"
-EVIDENCE_DIR="/civs/.data/evidence"
-DOWNLOADED_QINGCLOUD_PDF_DIR="/civs/.data/qingcloud-pdfs"
-DOWNLOADED_NEW_PDF_DIR="/civs/.data/new-pdfs"
+STATIC_DIR="/idiff/dist"
+PDF_COMPARE_DIR="/idiff/.data/pdf-compare"
+EVIDENCE_DIR="/idiff/.data/evidence"
+DOWNLOADED_QINGCLOUD_PDF_DIR="/idiff/.data/qingcloud-pdfs"
+DOWNLOADED_NEW_PDF_DIR="/idiff/.data/new-pdfs"
 OLD_CONTRACT_DIR="/tmp/pdf"
 COMPARE_USE_SUBPROCESS="true"
 COMPARE_TASK_TIMEOUT_SECONDS="480"
@@ -294,10 +294,10 @@ S3_VERIFY_SSL="true"
 
 将 Basic ZIP 和同名 `.sha256` 文件一起传入，例如放在 `/root/oracle-offline/`。校验文件使用 Oracle 下载页公布的 SHA256，内容为「64 位十六进制摘要、两个空格、ZIP 文件名」。ZIP 和校验文件独立于应用离线包传输。
 
-已安装支持 Thick 的版本时，从 `/civs` 执行以下命令。补发脚本时，把 `deploy/install-oracle-thick.py` 放入现有安装目录的 `deploy/`。文件名示例用 19.33，部署其他 19c 补丁时替换为实际 ZIP 路径。
+已安装支持 Thick 的版本时，从 `/idiff` 执行以下命令。补发脚本时，把 `deploy/install-oracle-thick.py` 放入现有安装目录的 `deploy/`。文件名示例用 19.33，部署其他 19c 补丁时替换为实际 ZIP 路径。
 
 ```bash
-cd /civs
+cd /idiff
 ZIP=/home/ruiapp/instantclient-basic-linux.x64-19.33.0.0.0dbru.zip
 backend/.venv/bin/python deploy/install-oracle-thick.py "$ZIP"
 backend/.venv/bin/python scripts/doctor.py diagnose --check oracle --env-file .env
@@ -317,7 +317,7 @@ sudo yum --disablerepo='*' --enablerepo=kylin-local install 'libnsl.so.1()(64bit
 首装或整包升级时，可把 ZIP 路径传给现有一键部署命令。该参数会在安装依赖后执行上面同一个安装脚本，然后由部署流程启动服务。
 
 ```bash
-cd /civs
+cd /idiff
 ORACLE_INSTANT_CLIENT_ZIP=/root/oracle-offline/instantclient-basic-linux.x64-19.33.0.0.0dbru.zip \
   bash deploy/offline-install.sh --deploy
 backend/.venv/bin/python scripts/doctor.py diagnose --check oracle --env-file .env
@@ -358,7 +358,7 @@ compose_thick exec -T api python /app/doctor.py diagnose --root /app --check ora
 ### 场景 A：全新空 MySQL 8.0+ 数据库（生产首装）
 
 ```bash
-cd /civs
+cd /idiff
 mysql -h 127.0.0.1 -P 3306 -u root -p < docs/mysql-schema.sql
 ```
 
@@ -379,13 +379,13 @@ FLUSH PRIVILEGES;
 1. **先做逻辑备份（强烈推荐）**：
 
 ```bash
-mysqldump --single-transaction --routines --triggers -h 127.0.0.1 -P 3306 -u root -p ppf > /civs/backup_before_v2_$(date +%Y%m%d_%H%M%S).sql
+mysqldump --single-transaction --routines --triggers -h 127.0.0.1 -P 3306 -u root -p ppf > /idiff/backup_before_v2_$(date +%Y%m%d_%H%M%S).sql
 ```
 
 2. **执行幂等增量迁移 SQL**（可安全重复执行，不删表、不删数据）：
 
 ```bash
-cd /civs
+cd /idiff
 mysql -h 127.0.0.1 -P 3306 -u root -p ppf < docs/mysql-migration-v2.sql
 ```
 
@@ -395,16 +395,16 @@ mysql -h 127.0.0.1 -P 3306 -u root -p ppf < docs/mysql-migration-v2.sql
 ### 场景 B-2：Alembic 统一迁移链（`20261213_0001` → `20261213_0007`，Gate B 审批后执行）
 
 > **强制红线**：
-> - CIVS Alembic 迁移**仅作用于 CIVS 自身远程 MySQL 运行库**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。
+> - IntelliDiff Alembic 迁移**仅作用于 CIVS 自身远程 MySQL 运行库**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。
 > - 生产库执行 `alembic upgrade` 前，必须先由 DBA 在目标库执行 `docs/audit/m0_intranet_readonly_checks.sql`（零写只读 SQL 套件）并按 `docs/audit/M0_DBA_EXECUTION_GUIDE.md` 与 `docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md` 完成 Gate B 证据回收与变更审批。
 
 ```bash
-cd /civs/backend
+cd /idiff/backend
 # 1) 只读查看当前迁移状态（不修改库）
 .venv/bin/python -m alembic current
 .venv/bin/python -m alembic heads
 # 2) 离线导出待执行 DDL SQL 供 DBA 审核
-.venv/bin/python -m alembic upgrade head --sql > /tmp/civs_alembic_0007.sql
+.venv/bin/python -m alembic upgrade head --sql > /tmp/idiff_alembic_head.sql
 # 3) 获 DBA 书面批准并完成 mysqldump 备份后执行升级
 # .venv/bin/python -m alembic upgrade head
 ```
@@ -414,13 +414,13 @@ cd /civs/backend
 无需手工建库。在 `.env` 中配置（注意 Linux 绝对路径为四斜杠）：
 
 ```dotenv
-DATABASE_URL="sqlite+pysqlite:////civs/.data/print_platform.db"
+DATABASE_URL="sqlite+pysqlite:////idiff/.data/print_platform.db"
 ```
 
 应用启动时 `ensure_schema()` 会自动建表并开启 WAL 模式。后续若切换回 MySQL，可用自带工具幂等迁移历史数据：
 
 ```bash
-cd /civs
+cd /idiff
 backend/.venv/bin/python scripts/migrate_sqlite_to_mysql.py \
   --sqlite .data/print_platform.db \
   --mysql "mysql+pymysql://print_user:CHANGE_STRONG_PASSWORD@127.0.0.1:3306/print_platform?charset=utf8mb4"
@@ -435,7 +435,7 @@ backend/.venv/bin/python scripts/migrate_sqlite_to_mysql.py \
 > **执行用户**：`root`
 
 ```bash
-cd /civs
+cd /idiff
 ./start.sh --check
 ```
 
@@ -444,7 +444,7 @@ cd /civs
 ### 2. 前台试启动验证
 
 ```bash
-cd /civs
+cd /idiff
 ./start.sh
 ```
 
@@ -460,16 +460,16 @@ OFFLINE_MODE=1 SKIP_BUILD=1 HOST_ADDRESS=0.0.0.0 PORT=8011 ./start.sh
 
 ### 3. 注册为 systemd 后台常驻服务 `civs`（生产推荐）
 
-完成 `/civs/.env` 配置和数据库准备后，以 root 执行：
+完成 `/idiff/.env` 配置和数据库准备后，以 root 执行：
 
 ```bash
-cd /civs
+cd /idiff
 bash deploy/offline-service.sh start
 ```
 
-首次运行会按当前部署路径注册 `civs.service`。已有单元和 drop-in 会保留；若生效的 `WorkingDirectory` 或 `ExecStart` 指向其他安装目录，脚本会中止并提示核对。确认旧目录和旧服务后再按第九节切换。
+首次运行会按当前部署路径注册 `idiff.service`。已有单元和 drop-in 会保留；若生效的 `WorkingDirectory` 或 `ExecStart` 指向其他安装目录，脚本会中止并提示核对。确认旧目录和旧服务后再按第九节切换。
 
-重复执行 `start` 会复用健康的、已由 `civs.service` 管理的实例。把已经解压并配置好的目录安装或升级到同一实例时，可执行 `./deploy/offline-install.sh --deploy`，将停止、释放端口、离线依赖安装、启动和健康检查串起来。该命令不会解压应用整包或执行数据库迁移。只改 `.env` 时使用 `bash deploy/offline-service.sh restart`。
+重复执行 `start` 会复用健康的、已由 `idiff.service` 管理的实例。把已经解压并配置好的目录安装或升级到同一实例时，可执行 `./deploy/offline-install.sh --deploy`，将停止、释放端口、离线依赖安装、启动和健康检查串起来。该命令不会解压应用整包或执行数据库迁移。只改 `.env` 时使用 `bash deploy/offline-service.sh restart`。
 
 所有命令都以监听进程归属明确且 `/api/v1/health` 返回 `data.ok=true` 为启动成功标准。`systemctl status` 显示 `active (running)` 时，应用可能仍在初始化。应用就绪后继续执行第八节的全量离线验收。
 
@@ -478,7 +478,7 @@ bash deploy/offline-service.sh start
 若部署账号无 `root`/`sudo` 权限，或服务器不使用 `systemd`，可使用内置 `deploy/offline-nohup.sh` 管理后台进程（PID 与日志位于 `.data/diagnostics/`）：
 
 ```bash
-cd /home/ruiapp/civs   # 替换为实际部署目录
+cd /home/ruiapp/idiff   # 替换为实际部署目录
 bash deploy/offline-nohup.sh start
 bash deploy/offline-nohup.sh status
 bash deploy/offline-nohup.sh logs
@@ -488,7 +488,7 @@ bash deploy/offline-nohup.sh stop
 
 ### 4. 前置 Nginx 反向代理（可选，宿主机配置）
 
-> **注意**：`deploy/nginx.conf` 中的 `http://api:8011` 与 `/usr/share/nginx/html` 为 Docker Compose 内部路径。宿主机部署若使用本机 Nginx，请按以下配置写入 `/etc/nginx/conf.d/print-platform.conf`（`client_max_body_size 100m` 与 `540s` 超时已与后端 `COMPARE_TASK_TIMEOUT_SECONDS=480` 及 `PDF_DOWNLOAD_MAX_SIZE_MB=100` 对齐）：
+> **注意**：`deploy/nginx.conf` 中的 `http://api:8011` 与 `/usr/share/nginx/html` 为 Docker Compose 内部路径。宿主机部署若使用本机 Nginx，请按以下配置写入 `/etc/nginx/conf.d/idiff.conf`（`client_max_body_size 100m` 与 `540s` 超时已与后端 `COMPARE_TASK_TIMEOUT_SECONDS=480` 及 `PDF_DOWNLOAD_MAX_SIZE_MB=100` 对齐）：
 
 ```nginx
 server {
@@ -508,7 +508,7 @@ server {
 
   # 自托管 7 套 WebFont（woff2）与 CSS
   location /fonts/ {
-    root /civs/dist;
+    root /idiff/dist;
     types {
       text/css css;
       font/woff2 woff2;
@@ -521,7 +521,7 @@ server {
 
   # 离线 Tesseract OCR worker / wasm.js / gzip 语言包
   location /tesseract/ {
-    root /civs/dist;
+    root /idiff/dist;
     types {
       application/javascript js mjs;
       application/wasm wasm;
@@ -532,7 +532,7 @@ server {
 
   # pdf.js ES module worker（必须返回 application/javascript）
   location ~* \.mjs$ {
-    root /civs/dist;
+    root /idiff/dist;
     types {
       application/javascript mjs;
     }
@@ -540,7 +540,7 @@ server {
   }
 
   location / {
-    root /civs/dist;
+    root /idiff/dist;
     try_files $uri $uri/ /index.html;
   }
 }
@@ -563,13 +563,13 @@ sudo nginx -t && sudo systemctl reload nginx
 ### 1. 一键离线接口、零外链与静态资源自检
 
 ```bash
-cd /civs
+cd /idiff
 ./deploy/offline-verify.sh http://127.0.0.1:8011
 # 若经前置 Nginx 访问，同时再测一次 Nginx 入口：
 # ./deploy/offline-verify.sh http://127.0.0.1:80
 ```
 
-如果健康检查遇到连接被拒绝，验收脚本最多等待 120 秒。持续被拒绝时，核对监听地址和端口，并查看 `journalctl -u civs -b -n 80 --no-pager` 与 `/civs/.data/diagnostics/server.log`。健康接口返回 HTTP 错误时，验收直接失败并显示状态码。
+如果健康检查遇到连接被拒绝，验收脚本最多等待 120 秒。持续被拒绝时，核对监听地址和端口，并查看 `journalctl -u idiff -b -n 80 --no-pager` 与 `/idiff/.data/diagnostics/server.log`。健康接口返回 HTTP 错误时，验收直接失败并显示状态码。
 
 验收通过标准：末尾输出 `OFFLINE_VERIFY_ALL_PASSED`，确认：
 - `/api/v1/health` 返回 `200`（数据库连接正常）；
@@ -587,9 +587,9 @@ curl -fsS http://127.0.0.1:8011/api/v1/health; echo
 curl -fsS http://127.0.0.1:8011/api/v1/batch/health; echo
 
 # 3) 独立复验 PaddleOCR 离线推理（屏蔽 HOME/网络；关闭会 SIGILL 的 IR 融合）
-cd /civs
+cd /idiff
 OCR_ENGINE_PREFERENCE=paddleocr FLAGS_use_mkldnn=0 FLAGS_enable_mkldnn=0 FLAGS_enable_ir_optim=0 PADDLE_OCR_DISABLE_MKLDNN=1 \
-  backend/.venv/bin/python scripts/ocr_smoke_test.py --root /civs
+  backend/.venv/bin/python scripts/ocr_smoke_test.py --root /idiff
 ```
 
 ### 3. 内网集成验收
@@ -599,7 +599,7 @@ OCR_ENGINE_PREFERENCE=paddleocr FLAGS_use_mkldnn=0 FLAGS_enable_mkldnn=0 FLAGS_e
 按已授权的内网配置执行。服务、青云、Oracle、MySQL 与 AI 分组均独立报告。选择实际使用的跑批数据源；Oracle 模式也需要主库 MySQL。
 
 ```bash
-cd /civs
+cd /idiff
 backend/.venv/bin/python scripts/doctor.py diagnose --check service --api-url http://127.0.0.1:8011
 backend/.venv/bin/python scripts/doctor.py diagnose --check qingcloud --check oracle --check mysql --env-file .env
 backend/.venv/bin/python scripts/doctor.py diagnose --check ai --env-file .env
@@ -619,7 +619,7 @@ backend/.venv/bin/python scripts/doctor.py diagnose --check policy --policy-file
 按 `docs/audit/PHASE3_V1_V2_V3_ACCEPTANCE_RUNBOOK.md` 在目标内网环境执行三项正式验收（均支持 `--help` 查看参数）：
 
 ```bash
-cd /civs
+cd /idiff
 # V2：内网全依赖联调与只读诊断（MySQL / Oracle / S3 / SMTP / AI）
 backend/.venv/bin/python scripts/intranet_v2_drill.py --env-file .env --output .data/diagnostics/v2_drill_report.json
 # V1：获批真实样本双盲 Pilot 精度评测
@@ -638,21 +638,21 @@ backend/.venv/bin/python scripts/target_v3_perf_acceptance.py --help
 
 ```bash
 # 查看运行状态
-sudo systemctl status civs --no-pager
+sudo systemctl status idiff --no-pager
 
 # 停止服务
-sudo systemctl stop civs
+sudo systemctl stop idiff
 
 # 启动服务
-cd /civs
+cd /idiff
 bash deploy/offline-service.sh start
 
 # 重启服务（修改 .env 或升级后执行）
-cd /civs
+cd /idiff
 bash deploy/offline-service.sh restart
 
 # 实时查看 systemd 日志
-sudo journalctl -u civs -f -n 100
+sudo journalctl -u idiff -f -n 100
 ```
 
 ### 2. 前台/手工启动方式
@@ -661,80 +661,80 @@ sudo journalctl -u civs -f -n 100
 - 若后台启动需查找并停止进程：
 
 ```bash
-cd /civs
-# 仅用于明确要停当前安装目录的前台实例，生产服务使用 systemctl stop civs
+cd /idiff
+# 仅用于明确要停当前安装目录的前台实例，生产服务使用 systemctl stop idiff
 bash start.sh --release-port
 ```
 
 ### 3. 应用诊断与运行日志位置
 
-- 启动前/后脱敏诊断报告：`/civs/.data/diagnostics/latest.txt`（及同目录 `startup-YYYYMMDD-HHMMSS.txt`）
-- 进程运行输出日志：`/civs/.data/diagnostics/server.log`
+- 启动前/后脱敏诊断报告：`/idiff/.data/diagnostics/latest.txt`（及同目录 `startup-YYYYMMDD-HHMMSS.txt`）
+- 进程运行输出日志：`/idiff/.data/diagnostics/server.log`
 
 ```bash
-tail -n 100 /civs/.data/diagnostics/latest.txt
-tail -f /civs/.data/diagnostics/server.log
+tail -n 100 /idiff/.data/diagnostics/latest.txt
+tail -f /idiff/.data/diagnostics/server.log
 ```
 
 ### 4. 现有实例增量升级、整包升级与回滚
 
 #### 4.0 推荐：使用增量升级包（保留 `.env`、`.data/`、OCR 模型与 `.venv`）
 
-当目标服务器已部署旧版 CIVS 且底层 Python 3.11.18 与 99 个离线 wheel 均已就绪时，优先上传增量升级包 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 及 `.sha256`：
+当目标服务器已部署旧版 CIVS / IntelliDiff 且底层 Python 3.11.18 与 99 个离线 wheel 均已就绪时，优先上传增量升级包 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 及 `.sha256`：
 
 ```bash
 cd /home/ruiapp
-sha256sum --check --strict intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
-mkdir -p /tmp/civs-upgrade
-tar -xzf intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/civs-upgrade --strip-components=1
+sha256sum --check --strict idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
+mkdir -p /tmp/idiff-upgrade
+tar -xzf idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/idiff-upgrade --strip-components=1
 
 # 1) 停止旧服务（按实际运行方式二选一）
-#    systemd: sudo systemctl stop civs
-#    nohup  : cd /civs && bash deploy/offline-nohup.sh stop
+#    systemd: sudo systemctl stop idiff
+#    nohup  : cd /idiff && bash deploy/offline-nohup.sh stop
 
-# 2) 执行增量升级（自动校验 SHA256SUMS、自动备份旧运行文件至 /civs/.upgrade_backups/<STAMP>，绝不触碰 .env / .data / OCR 模型）
-cd /tmp/civs-upgrade
-bash deploy/offline-upgrade.sh /civs
+# 2) 执行增量升级（自动校验 SHA256SUMS、自动备份旧运行文件至 /idiff/.upgrade_backups/<STAMP>，绝不触碰 .env / .data / OCR 模型）
+cd /tmp/idiff-upgrade
+bash deploy/offline-upgrade.sh /idiff
 
 # 3) 如需 MySQL 迁移（含 20261214_0008 新增 compare_tasks 表），先由 DBA 按第六节 B-2 审批执行 Alembic 升级
-#    注意：Oracle 业务源严格只读，绝不在 Oracle 上执行 CIVS Alembic 迁移
+#    注意：Oracle 业务源严格只读，绝不在 Oracle 上执行 IntelliDiff Alembic 迁移
 # 4) 重启服务并验收
-cd /civs
+cd /idiff
 bash deploy/offline-service.sh start    # 或非 root: bash deploy/offline-nohup.sh start
 ./deploy/offline-verify.sh http://127.0.0.1:8011
 
 # 5) 若验收失败，一键回滚运行文件（保留 .env 与 .data；注意：运行文件回滚不会自动回退 DB 迁移，
 #    且 alembic downgrade 20261213_0007 会 DROP TABLE compare_tasks 属于破坏性操作，如需回退须 DBA 先保全数据并审批）
-# cd /civs && bash deploy/offline-rollback.sh <STAMP>
+# cd /idiff && bash deploy/offline-rollback.sh <STAMP>
 ```
 
 以下为整包目录切换与回滚流程（适用于需重建 Python 虚拟环境或全量替换依赖的场景）：
 
-以下示例适用于由 systemd 托管、安装在普通目录 `/civs`、监听 `8011` 的 Linux x86_64 实例。维护命令在目标机的同一个 root Bash 会话中执行，任何一步失败先处理故障或按下文回滚。若现场使用其他路径、端口或运行账号，以实际 unit 为准。若应用目录本身是挂载点或软链接，保留现有存储布局，并按现场的挂载或版本切换方式替换应用。容器部署走第三节的镜像构建、导出和加载流程，切换已核验的新镜像并保留现有卷，勿使用下面的宿主机目录切换命令。
+以下示例适用于由 systemd 托管、安装在普通目录 `/idiff`、监听 `8011` 的 Linux x86_64 实例。维护命令在目标机的同一个 root Bash 会话中执行，任何一步失败先处理故障或按下文回滚。若现场使用其他路径、端口或运行账号，以实际 unit 为准。若应用目录本身是挂载点或软链接，保留现有存储布局，并按现场的挂载或版本切换方式替换应用。容器部署走第三节的镜像构建、导出和加载流程，切换已核验的新镜像并保留现有卷，勿使用下面的宿主机目录切换命令。
 
 #### 4.1 准备机锁定版本并构建整包
 
 1. 确认本次要部署的完整提交 SHA，在干净的发布检出中构建。若目标改动仍在开发机工作区，先将拟发布改动整理成经审核的提交。拉取远程 `main` 只能得到已经推送的内容。用 `git log -1 --oneline` 和 `git status --short` 核对源码。
 2. 按第三节补齐本次源码对应的 npm 依赖、Linux x86_64 Python 归档、wheel、OCR 模型和系统库。准备机运行 `npm run check` 和本次改动涉及的后端回归，再运行 `python3 scripts/build_offline_bundle.py`。如果使用 `--skip-build`，应先确认 `dist/` 刚由同一提交构建。用于本流程的包必须有 `RELEASE.json` 和 `SHA256SUMS`。旧脚本产物缺少这两份文件时，改用包含新版打包流程的候选源码重新构建。
-3. 核对输出的部署包版本和 SHA-256，记录源码提交 SHA、`bundleVersion` 和归档 SHA-256。将 `dist-offline/print-platform-linux-x86_64-offline.tar.gz` 及同名 `.sha256` 一起传入目标机的 `/home/ruiapp/`。随变更单交接本手册和[内网验收清单](INTRANET_ACCEPTANCE_1.0.0.md)。目标机的 `.env`、数据库备份及真实保单留在受控环境。
+3. 核对输出的部署包版本和 SHA-256，记录源码提交 SHA、`bundleVersion` 和归档 SHA-256。将 `dist-offline/idiff-1.0.0-linux-x86_64-offline-full.tar.gz` 及同名 `.sha256` 一起传入目标机的 `/home/ruiapp/`。随变更单交接本手册和[内网验收清单](INTRANET_ACCEPTANCE_1.0.0.md)。目标机的 `.env`、数据库备份及真实保单留在受控环境。
 
 #### 4.2 目标机预检和暂存
 
-在停服前完成传输校验和解压。先用 `sudo -i` 进入 root Bash，再执行代码块。确认磁盘空间足以容纳旧目录、新包、新运行时和本地数据副本。核对 unit 路径及覆盖项，确认系统服务实际指向 `/civs`。以下变量用于本次升级和回滚，将 `STAMP` 记入变更单。
+在停服前完成传输校验和解压。先用 `sudo -i` 进入 root Bash，再执行代码块。确认磁盘空间足以容纳旧目录、新包、新运行时和本地数据副本。核对 unit 路径及覆盖项，确认系统服务实际指向 `/idiff`。以下变量用于本次升级和回滚，将 `STAMP` 记入变更单。
 
 ```bash
 set -euo pipefail
 umask 077
 
-APP=/civs
-SERVICE=civs
+APP=/idiff
+SERVICE=idiff
 API=http://127.0.0.1:8011
 UPLOAD=/home/ruiapp
-PACKAGE=print-platform-linux-x86_64-offline.tar.gz
+PACKAGE=idiff-1.0.0-linux-x86_64-offline-full.tar.gz
 STAMP=$(date +%Y%m%d_%H%M%S)
 STAGE="${APP}.incoming.${STAMP}"
 PREVIOUS="${APP}.previous.${STAMP}"
-BACKUP="/var/backups/civs/${STAMP}"
+BACKUP="/var/backups/idiff/${STAMP}"
 
 systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p WorkingDirectory -p ExecStart
 test -d "$APP"
@@ -766,7 +766,7 @@ test ! -L .data
 
 1. 在工作台系统设置中暂停跑批定时，等现有比较和跑批到达终态，并暂停外部提交。定时设置可保存在主库，仅修改 `.env` 中的计划默认值无法关闭已保存的计划。
 2. 停服后保留旧应用树，含原 `.env`、旧 Python 环境、`.data` 及 SQLite 文件。若配置指向目录外的 SQLite、下载目录或其他可写数据，或 `.data` 内含软链接或挂载，另外备份这些真实目标。SQLite 需要在所有写入进程停止后备份数据库，并保留同目录存在的 WAL/SHM 文件。
-3. 使用 MySQL 主库时，切换前在备份目录保存已验证可恢复的数据库快照或逻辑备份。数据库地址和库名以现场 `DATABASE_URL` 为准。下面的 `civs-backup` 是 DBA 预先配置的登录路径，`ppf` 替换为现场确认的主库名。共享主库的其他写入者由 DBA 协调。Oracle 业务源只用于查询，主库备份和迁移命令不在 Oracle 上执行。
+3. 使用 MySQL 主库时，切换前在备份目录保存已验证可恢复的数据库快照或逻辑备份。数据库地址和库名以现场 `DATABASE_URL` 为准。下面的 `idiff-backup` 是 DBA 预先配置的登录路径，`ppf` 替换为现场确认的主库名。共享主库的其他写入者由 DBA 协调。Oracle 业务源只用于查询，主库备份和迁移命令不在 Oracle 上执行。
 
 ```bash
 cd /
@@ -776,7 +776,7 @@ install -d -m 0700 -- "$BACKUP"
 test -f "$APP/.env"
 
 # MySQL 实例取消以下三行注释并填写已确认的登录路径和库名。SQLite 实例按上文备份本地数据库。
-# mysqldump --login-path=civs-backup --single-transaction --routines --triggers --events \
+# mysqldump --login-path=idiff-backup --single-transaction --routines --triggers --events \
 #   --databases ppf > "$BACKUP/mysql-before.sql"
 # test -s "$BACKUP/mysql-before.sql"
 ```
@@ -849,16 +849,16 @@ curl -fsS "$API/api/v1/health"
 
 ### 端口冲突与旧进程排查
 
-启动脚本先尝试绑定配置的地址和端口，再根据 Linux `/proc` 的监听套接字识别进程。自动接管只处理本安装目录中可核实的 CIVS 进程。已识别且配置匹配的历史 `civs.service` / `print-platform.service` 通过 systemd 停止。无托管的残留仅在进程归属明确、运行用户相同且内核支持 pidfd 时发送 SIGTERM，再等待端口释放。新版前台启动器退出时会通知其 API 子进程退出。
+启动脚本先尝试绑定配置的地址和端口，再根据 Linux `/proc` 的监听套接字识别进程。自动接管只处理本安装目录中可核实的 IntelliDiff（idiff）进程。已识别且配置匹配的历史 `idiff.service` / `civs.service` / `print-platform.service` 通过 systemd 停止。无托管的残留仅在进程归属明确、运行用户相同且内核支持 pidfd 时发送 SIGTERM，再等待端口释放。新版前台启动器退出时会通知其 API 子进程退出。
 
 端口由其他服务占用、监听 PID 不可见、工作目录或解释器身份不符、旧内核不支持安全锁定残留 PID、或者等待释放超时时，脚本会退出并显示地址、端口和可判定的归属信息。配置的端口保持原值。旧内核上的无托管旧进程，可从原启动终端按 Ctrl+C 停止；若属于历史 systemd 单元，核实后停止该单元，再运行部署命令。
 
 ```bash
 # 若自定义了 PORT，把 8011 替换为已配置的端口
 ss -ltnp 'sport = :8011'
-systemctl show civs -p WorkingDirectory -p ExecStart -p EnvironmentFiles -p ActiveState
-journalctl -u civs -b -n 80 --no-pager
-tail -n 60 /civs/.data/diagnostics/server.log
+systemctl show idiff -p WorkingDirectory -p ExecStart -p EnvironmentFiles -p ActiveState
+journalctl -u idiff -b -n 80 --no-pager
+tail -n 60 /idiff/.data/diagnostics/server.log
 ```
 
 `[Errno 98] address already in use` 说明 Uvicorn 绑端口时遇到竞争，即使启动前刚检查为空也可能发生。检查当前监听者，确认旧实例已停止后重试。`200/CHDIR` 则应核对工作目录是否存在以及服务账号能否进入目录。
@@ -872,15 +872,15 @@ tail -n 60 /civs/.data/diagnostics/server.log
 | `offline-install.sh` 报 `PaddleOCR 离线栈安装或冒烟测试失败`（无 SIGILL） | 常见原因：CPU 无 AVX、缺少/损坏 `backend/vendor/paddleocr` 模型、wheel 版本不匹配、或系统缺 `libgomp.so.1` 且未触发预加载 | 执行带安全环境变量的 `ocr_smoke_test.py` 查看 `[ocr-smoke] FAIL ...`；若确无 AVX，可在 `.env` 配置 `OCR_ENGINE_PREFERENCE=rapidocr` 回退至 RapidOCR |
 | `offline-install.sh` 报 `当前系统 glibc 为 2.17，低于离线包最低要求 2.27` | 服务器为 CentOS 7 等旧发行版，`scipy-1.17.1` 需要 `manylinux_2_27` | 更换至 `glibc >= 2.27` 的 Linux（Rocky/RHEL 8+、Kylin V10 SP2+、openEuler 20.03+、Ubuntu 18.04+、Debian 10+） |
 | PaddleOCR 冒烟失败或提示缺少 AVX | PaddlePaddle 2.6.2 要求 CPU 支持 AVX | 运行 `grep -c -w avx /proc/cpuinfo`。安装程序会对无 AVX 的环境验证 RapidOCR；目标机启用 AVX 后可用 PaddleOCR 检查命令单独复验。两套引擎均未通过时，安装退出并记录错误。 |
-| 报错 `libgomp.so.1: cannot open shared object file` | 最小化系统未装 `libgomp` 且包内文件丢失或权限不可读 | 确认 `/civs/backend/vendor/syslibs/x86_64/libgomp.so.1` 存在且可读；检查 `latest.txt` 中 `doctor.py` 对 `libgomp` 的输出 |
+| 报错 `libgomp.so.1: cannot open shared object file` | 最小化系统未装 `libgomp` 且包内文件丢失或权限不可读 | 确认 `/idiff/backend/vendor/syslibs/x86_64/libgomp.so.1` 存在且可读；检查 `latest.txt` 中 `doctor.py` 对 `libgomp` 的输出 |
 | 报错 `libGL.so.1` 或 `libglib-2.0.so.0` 缺失 | 个别极简镜像缺少基础 glib | 本包使用 `opencv-python-headless`，一般不需 OpenGL/X11；如提示缺 `glib2`，通过内网 yum/apt 源安装 `glib2` / `libglib2.0-0` |
 | `/api/v1/health` 返回 `503 database_unavailable` | MySQL 未启动、网络不通、账号密码或库名错误 | 检查 `.env` 中 `DATABASE_URL`，执行 `mysql -h <host> -P 3306 -u <user> -p -e "SELECT 1"` 验证连通性；临时单机排障可切 SQLite |
-| 启动提示端口被占用 | 监听归属无法核实，或旧实例未退出 | 按上文检查监听 PID 和所属服务。确认属于旧 CIVS 后按其托管方式停止，再运行离线服务脚本。 |
+| 启动提示端口被占用 | 监听归属无法核实，或旧实例未退出 | 按上文检查监听 PID 和所属服务。确认属于旧 CIVS / IntelliDiff 实例后按其托管方式停止，再运行离线服务脚本。 |
 | 页面字体未生效或 PDF 预览报错 `Failed to fetch dynamically imported module` | 前置 Nginx 未配置 `.woff2`/`.mjs` MIME 类型或 `root` 路径错误 | 核对第七节 Nginx 配置中的 `/fonts/`、`\.mjs$`、`/tesseract/` 块，并在浏览器 Network 面板确认 `Content-Type` |
 | 大体积 PDF 上传报 `413` 或长合同比对报 `504 Gateway Time-out` | Nginx 上传上限或代理超时小于后端设置 | 确认 Nginx 中 `client_max_body_size 100m;`、`proxy_read_timeout 540s;`、`proxy_send_timeout 540s;` 与后端 `COMPARE_TASK_TIMEOUT_SECONDS=480` 对齐 |
 | 打开 `/docs`（Swagger UI）白屏 | FastAPI 默认 Swagger UI 引用公网 CDN（`cdn.jsdelivr.net`） | 属于开发接口文档页，**完全不影响**业务前端与 `/api/v1/*` 接口离线运行；离线环境无需访问 `/docs` |
-| 离线环境执行 `./start.sh` 时仍试图运行 `npm ci` | `.env` 未设置 `OFFLINE_MODE=1` 且机器恰巧装了 Node 22 | 在 `/civs/.env` 显式写入 `OFFLINE_MODE=1` 和 `SKIP_BUILD=1` 后重启 |
-| 需要把故障现场带回定位 | — | 导出 `/civs/.data/diagnostics/latest.txt` 与 `/civs/.data/diagnostics/server.log`（密钥已自动脱敏） |
+| 离线环境执行 `./start.sh` 时仍试图运行 `npm ci` | `.env` 未设置 `OFFLINE_MODE=1` 且机器恰巧装了 Node 22 | 在 `/idiff/.env` 显式写入 `OFFLINE_MODE=1` 和 `SKIP_BUILD=1` 后重启 |
+| 需要把故障现场带回定位 | — | 导出 `/idiff/.data/diagnostics/latest.txt` 与 `/idiff/.data/diagnostics/server.log`（密钥已自动脱敏） |
 
 ---
 
@@ -890,3 +890,115 @@ tail -n 60 /civs/.data/diagnostics/server.log
 2. **数据库增量迁移（`20261214_0008_p1a_unified_compare_tasks`）**：新增轻量表 `compare_tasks`（`down_revision = 20261213_0007`），纯增量建表、不修改或删除任何既有 `pdf_compare_tasks` / `verification_records` / `batch_*` 表结构与历史数据。使用 MySQL 生产库（`DATABASE_AUTO_MIGRATE=false`）升级时，请由 DBA 审批执行 `alembic upgrade 20261214_0008` 或等价 DDL 建表；SQLite 调试环境由应用启动幂等自动创建。
 3. **历史 M0 DBA 预检脚本缺失说明**：历史审计文档中曾引用 `docs/pilot/m0_intranet_readonly_checks.sql` 与 `docs/pilot/M0_DBA_EXECUTION_GUIDE.md`，但该两份文件当前不在仓库磁盘中。存量库升级前请改用本手册第六/九节标准只读检查与 `backend/.venv/bin/python scripts/doctor.py diagnose --env-file .env --check mysql`，并与现场 DBA 确认 `alembic_version` 后再执行迁移。
 
+---
+
+## 十二、现有内网实例从 `/civs` 安全迁移至 `/idiff` 操作方案
+
+> **适用场景**：目标内网服务器此前已部署旧版 `/civs`（含 `civs.service` 或 `nohup` 模式），现需统一升级为 `/idiff` 部署目录与 `idiff.service` 服务名称，同时 **100% 保留** 现有 MySQL/SQLite 主库数据、`.env` 密钥配置、`.data/` 历史比对缓存与证据截图、离线 Python 3.11.18 运行时、`backend/.venv` 与 PP-OCRv4 模型资产。
+> **状态说明**：本方案提供完整可执行步骤，实际内网服务器迁移需由现场运维在目标机执行并验收，切勿跳过备份步骤。
+
+### 1. 迁移前确认与资产清点（不触碰数据库与业务源）
+
+- 业务主库（MySQL `ppf` 或 SQLite `.data/print_platform.db`）、外部只读 Oracle 数据源与青云 S3 桶 **均无需重建或修改库名**，现有 Cookie（`civs_session` / `civs_csrf`）、加密上下文（`civs-aead-v1`）与环境变量保持 100% 向后兼容。
+- 预先将新版增量升级包上传至目标机（如 `/tmp/`）并校验 SHA-256：
+
+```bash
+cd /tmp
+sha256sum --check --strict idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
+rm -rf /tmp/idiff-upgrade && mkdir -p /tmp/idiff-upgrade
+tar -xzf idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/idiff-upgrade --strip-components=1
+```
+
+### 2. 停服与完整备份（以 root 或原运行用户执行）
+
+```bash
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="/var/backups/idiff-migration-${STAMP}"
+mkdir -p "${BACKUP_DIR}"
+
+# 1) 停止旧实例（按实际托管方式二选一）
+# 方式 A：systemd 托管
+if systemctl list-unit-files | grep -q '^civs\.service'; then
+  systemctl stop civs.service
+fi
+# 方式 B：非 root nohup 托管
+if [ -x /civs/deploy/offline-nohup.sh ]; then
+  bash /civs/deploy/offline-nohup.sh stop || true
+fi
+
+# 确认 8011 端口已释放（如改过端口，替换 8011）
+ss -ltnp | grep ':8011' || echo "端口 8011 已空闲"
+
+# 2) 备份配置与本地业务数据（.env 与 .data）
+cp -a /civs/.env "${BACKUP_DIR}/.env.bak"
+tar -czf "${BACKUP_DIR}/civs-data-${STAMP}.tar.gz" -C /civs .data
+
+# 3) 如使用 MySQL 主库，迁移前务必留存可恢复的逻辑备份（库名按实际 DATABASE_URL 调整）
+# mysqldump --login-path=idiff-backup --single-transaction --routines --triggers --events \
+#   ppf > "${BACKUP_DIR}/ppf-${STAMP}.sql"
+```
+
+### 3. 目录原子迁移（`/civs` → `/idiff`）与 `.env` 路径修正
+
+```bash
+# 确保目标路径尚不存在，执行同分区原子移动（秒级完成，完整保留 .env / .data / .venv / vendor）
+test ! -e /idiff
+mv /civs /idiff
+
+# 检查并修正 /idiff/.env 中指向旧路径 /civs 的绝对路径（如 STATIC_DIR、PDF 缓存目录、SQLite 路径等）
+cp -a /idiff/.env "/idiff/.env.pre-idiff-${STAMP}"
+sed -i 's|/civs/|/idiff/|g; s|="/civs"|="/idiff"|g' /idiff/.env
+chmod 600 /idiff/.env
+
+# 复核替换后的路径配置（脱敏仅查看路径行）
+grep -E '^(STATIC_DIR|PDF_COMPARE_DIR|EVIDENCE_DIR|DOWNLOADED_|DATABASE_URL=sqlite)' /idiff/.env || true
+
+# 如此前使用前置 Nginx，检查并同步 Nginx 中的 /civs 路径（若仅反向代理 http://127.0.0.1:8011 则无需修改）
+grep -rn '/civs' /etc/nginx/ 2>/dev/null || echo "Nginx 未硬编码 /civs 路径"
+```
+
+> **关于 `backend/.venv` 虚拟环境路径**：由于 Python venv 的 `bin/python` 与脚本 shebang 中可能硬编码原 `/civs/backend/.venv/bin/python` 路径，迁移至 `/idiff` 后建议执行一次纯离线重建 venv（耗时约 30 秒，完全不联网，直接复用 `/idiff/vendor/python` 与 `/idiff/backend/vendor/wheels`）：
+>
+> ```bash
+> cd /idiff
+> rm -rf /idiff/backend/.venv
+> bash /idiff/deploy/offline-install.sh --prepare-runtime
+> bash /idiff/deploy/offline-install.sh
+> ```
+
+### 4. 执行新版增量升级并切换为 `idiff.service`
+
+```bash
+# 1) 对 /idiff 执行增量升级（自动备份旧运行文件至 /idiff/.upgrade_backups/<STAMP>，保留 .env / .data / OCR 模型）
+cd /tmp/idiff-upgrade
+bash deploy/offline-upgrade.sh /idiff
+
+# 2) 按需执行 Alembic 增量迁移（生产 MySQL 须先经 DBA 审批执行，绝不对外部 Oracle 执行）
+cd /idiff
+# backend/.venv/bin/alembic -c backend/alembic.ini upgrade head
+
+# 3) 停用并移除旧 civs.service（systemd 模式），启用新 idiff.service
+if [ -f /etc/systemd/system/civs.service ]; then
+  systemctl disable civs.service || true
+  mv /etc/systemd/system/civs.service "${BACKUP_DIR}/civs.service.bak"
+  systemctl daemon-reload
+fi
+bash /idiff/deploy/offline-service.sh deploy
+
+# 若为非 root nohup 模式，则执行：
+# cd /idiff && bash deploy/offline-nohup.sh start
+```
+
+### 5. 迁移后验收与应急回滚
+
+```bash
+# 1) 服务状态与健康检查
+systemctl status idiff.service --no-pager   # 或 bash /idiff/deploy/offline-nohup.sh status
+curl -fsS http://127.0.0.1:8011/api/v1/health
+bash /idiff/deploy/offline-verify.sh
+
+# 2) 应急回滚（如迁移验收未通过，可快速还原至 /civs）
+# systemctl stop idiff.service && systemctl disable idiff.service
+# mv /idiff /idiff.failed-${STAMP}
+# mv /idiff.failed-${STAMP} /civs   # 并还原 ${BACKUP_DIR}/.env.bak 与 civs.service.bak
+```

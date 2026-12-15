@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Manage the single host-installed civs.service. Run as root.
+# Manage the single host-installed idiff.service. Run as root.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-UNIT=civs.service
+UNIT=idiff.service
 ACTION="${1:-}"
 case "$ACTION" in
   start|restart|deploy) ;;
@@ -14,7 +14,7 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 command -v flock >/dev/null
-exec 8>>/run/lock/civs-offline-service.lock
+exec 8>>/run/lock/idiff-offline-service.lock
 flock -w 180 8 || { echo "已有 IntelliDiff 部署或重启正在执行。" >&2; exit 1; }
 
 if [ "$ACTION" = deploy ]; then
@@ -40,7 +40,7 @@ case "$load_state" in
       echo "保留已有的 $unit_file，请检查 systemd 加载状态。" >&2
       exit 1
     fi
-    (set -o noclobber; sed "s|/opt/print-platform|$ROOT|g" "$ROOT/deploy/print-platform.service" > "$unit_file")
+    (set -o noclobber; sed "s|/idiff|$ROOT|g" "$ROOT/deploy/idiff.service" > "$unit_file")
     systemctl daemon-reload
     run_start --validate-unit "$UNIT"
     ;;

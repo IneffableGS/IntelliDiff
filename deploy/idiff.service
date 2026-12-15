@@ -1,0 +1,15 @@
+[Unit]
+Description=IntelliDiff (IDiff) - RZCore
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/idiff
+EnvironmentFile=-/idiff/.env
+ExecStart=/idiff/start.sh
+ExecStartPost=/idiff/start.sh --wait-ready %n
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

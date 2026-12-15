@@ -95,7 +95,7 @@ def install(root, archive, oracle_root, loader_config):
         if shutil.which("unzip") is None:
             raise ValueError("缺少 unzip，请从麒麟 V10 同版本安装介质或内部源离线安装。")
         oracle_root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".civs-oracle-", dir=oracle_root) as stage:
+        with tempfile.TemporaryDirectory(prefix=".idiff-oracle-", dir=oracle_root) as stage:
             os.chmod(stage, 0o755)
             subprocess.run(["unzip", "-q", str(archive), "-d", stage], check=True)
             (Path(stage) / client.name).rename(client)
@@ -146,7 +146,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     try:
         install(root, args.archive.resolve(), Path("/opt/oracle"),
-                Path("/etc/ld.so.conf.d/print-platform-oracle.conf"))
+                Path("/etc/ld.so.conf.d/idiff-oracle.conf"))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Oracle Thick 安装失败：{exc}\n")
     print(f"已启用 {root / '.env'} 中的 Oracle Thick 模式。请执行 Oracle 只读诊断。")
