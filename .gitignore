@@ -36,3 +36,7 @@ development-log.md
 
 docs/showcase/DESIGN.md
 
+
+# AI Studio import branch: exclude large local font assets
+/public/fonts/
+
