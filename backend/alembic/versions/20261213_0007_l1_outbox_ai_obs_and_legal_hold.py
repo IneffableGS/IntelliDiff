@@ -33,7 +33,8 @@ def upgrade() -> None:
         sa.Column("lease_owner", sa.String(128), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("delivery_uncertain_risk", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("last_error", sa.Text(), nullable=False, server_default=""),
+        # MySQL rejects DEFAULT on TEXT/BLOB/JSON (errno 1101); app-side default="" is enough.
+        sa.Column("last_error", sa.Text(), nullable=False),
         sa.Column("created_by", sa.String(200), nullable=False, server_default="system"),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("sent_at", sa.DateTime(timezone=True), nullable=True),
@@ -68,7 +69,8 @@ def upgrade() -> None:
         sa.Column("target_type", sa.String(64), nullable=False),
         sa.Column("target_id", sa.String(128), nullable=False),
         sa.Column("active", sa.Boolean(), nullable=False, server_default=sa.true()),
-        sa.Column("reason", sa.Text(), nullable=False, server_default=""),
+        # MySQL rejects DEFAULT on TEXT/BLOB/JSON (errno 1101); app-side default="" is enough.
+        sa.Column("reason", sa.Text(), nullable=False),
         sa.Column("created_by", sa.String(200), nullable=False),
         sa.Column("released_by", sa.String(200), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),

@@ -123,11 +123,40 @@ def test_unverified_listener_blocks_before_any_stop(control, tmp_path, monkeypat
         control.release(tmp_path, "127.0.0.1", 8011)
 
 
-def test_no_pidfd_fails_without_signalling(control, tmp_path, monkeypatch):
+def test_no_pidfd_falls_back_to_verified_kill_on_enosys(control, tmp_path, monkeypatch):
     def unsupported(pid):
-        raise OSError(errno.ENOSYS, "pidfd unavailable")
+        raise OSError(errno.ENOSYS, "Function not implemented")
+
+    killed = []
+    monkeypatch.setattr(control.os, "pidfd_open", unsupported, raising=False)
+    monkeypatch.setattr(control, "_verify_pid_ownership", lambda pid, root, port: None)
+    monkeypatch.setattr(control.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    control.terminate(101, tmp_path, 8011)
+    assert killed == [(101, control.signal.SIGTERM)]
+
+
+def test_no_pidfd_blocks_kill_when_ownership_verification_fails(control, tmp_path, monkeypatch):
+    def unsupported(pid):
+        raise OSError(errno.ENOSYS, "Function not implemented")
+
+    def fail_verify(pid, root, port):
+        raise RuntimeError(f"残留 PID {pid} 归属已改变或运行用户不同")
 
     monkeypatch.setattr(control.os, "pidfd_open", unsupported, raising=False)
-    monkeypatch.setattr(control.signal, "pidfd_send_signal", lambda *_: pytest.fail("unsafe signal"), raising=False)
+    monkeypatch.setattr(control, "_verify_pid_ownership", fail_verify)
+    monkeypatch.setattr(control.os, "kill", lambda *_: pytest.fail("unsafe signal"))
+
+    with pytest.raises(RuntimeError, match="归属已改变"):
+        control.terminate(101, tmp_path, 8011)
+
+
+def test_pidfd_unexpected_oserror_fails_without_signalling(control, tmp_path, monkeypatch):
+    def denied(pid):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(control.os, "pidfd_open", denied, raising=False)
+    monkeypatch.setattr(control.os, "kill", lambda *_: pytest.fail("unsafe signal"))
+
     with pytest.raises(RuntimeError, match="需要内核 pidfd"):
         control.terminate(101, tmp_path, 8011)

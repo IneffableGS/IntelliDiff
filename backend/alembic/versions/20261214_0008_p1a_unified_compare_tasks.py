@@ -38,7 +38,8 @@ def upgrade() -> None:
         sa.Column("options_json", sa.JSON(), nullable=False),
         sa.Column("unified_result_json", sa.JSON(), nullable=True),
         sa.Column("reviews_json", sa.JSON(), nullable=False),
-        sa.Column("error_message", sa.Text(), nullable=False, server_default=""),
+        # MySQL rejects DEFAULT on TEXT/BLOB/JSON (errno 1101); app-side default="" is enough.
+        sa.Column("error_message", sa.Text(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),

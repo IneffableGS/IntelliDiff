@@ -120,24 +120,44 @@ def verify_unit(unit, root):
     return properties
 
 
+def _verify_pid_ownership(pid, root, port):
+    if (
+        not is_civs(pid, root, port)
+        or (PROC / str(pid)).stat().st_uid != os.geteuid()
+        or unit_of(pid) not in {"", unit_of(os.getpid())}
+        or not any(pid in owners for owners in listeners(port).values())
+    ):
+        raise RuntimeError(f"残留 PID {pid} 归属已改变或运行用户不同")
+
+
 def terminate(pid, root, port):
+    descriptor = None
     try:
         descriptor = os.pidfd_open(pid)
     except ProcessLookupError:
         return
-    except (AttributeError, OSError) as exc:
-        raise RuntimeError(f"无法安全锁定残留 PID {pid}（需要内核 pidfd）：{exc}") from exc
+    except AttributeError:
+        descriptor = None
+    except OSError as exc:
+        if exc.errno in (errno.ENOSYS, errno.EOPNOTSUPP):
+            # Older Linux kernels (e.g. Kylin V10 / kernel < 5.3) do not implement pidfd_open.
+            descriptor = None
+        else:
+            raise RuntimeError(f"无法安全锁定残留 PID {pid}（需要内核 pidfd）：{exc}") from exc
+
+    if descriptor is not None:
+        try:
+            _verify_pid_ownership(pid, root, port)
+            signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+        finally:
+            os.close(descriptor)
+        return
+
+    _verify_pid_ownership(pid, root, port)
     try:
-        if (
-            not is_civs(pid, root, port)
-            or (PROC / str(pid)).stat().st_uid != os.geteuid()
-            or unit_of(pid) not in {"", unit_of(os.getpid())}
-            or not any(pid in owners for owners in listeners(port).values())
-        ):
-            raise RuntimeError(f"残留 PID {pid} 归属已改变或运行用户不同")
-        signal.pidfd_send_signal(descriptor, signal.SIGTERM)
-    finally:
-        os.close(descriptor)
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
 
 
 def release(root, host, port, *, keep_healthy=False):
