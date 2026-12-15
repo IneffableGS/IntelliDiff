@@ -15,10 +15,22 @@
 
 ### 二、改造范围与兼容保护
 
-1. **前端与用户可见文案**：统一更新 `index.html`、`metadata.json`、`package.json`、登录页 `LoginPage.tsx`、左侧导航与移动抽屉 `SidebarNav.tsx`、页脚 `DirectoryPrimitives.tsx`、多格式工作台示例 `MultiFormatWorkbench.tsx`、差异报告导出 `UnifiedDiffInspector.tsx`（导出文件前缀 `intellidiff-`）及引擎展示名 `unifiedCompare.ts`，并在 `u1DesignGovernance.test.ts` 新增品牌命名规范守卫单测。
-2. **后端展示、通知与导出**：统一更新 `main.py` FastAPI 文档标题、`pdf_engine.py` 引擎展示名称、`alert_notify.py` 邮件标题前缀 `[IntelliDiff]` 与系统署名、`report_export.py` HTML 导出报告标题、`prompts/scenes/` 场景提示词及 `backend/pyproject.toml` 服务描述，同步更新 `test_alert_email.py` 断言。
-3. **工程脚本与 Linux 离线部署**：更新 `start.bat`、`start.ps1`、`start.sh`、`scripts/doctor.py`、`deploy/offline-*.sh`、`deploy/print-platform.service`、`deploy/service-port.py`，新增主打包入口 `scripts/build_intellidiff_offline_packages.py`（保留 `scripts/build_civs_offline_packages.py` 兼容委托），将离线整包与增量升级包命名为 `intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz` 与 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`；全量保留既有内网 `/civs` 部署目录、`civs.service`、`civs_session` / `civs_csrf` Cookie、`civs_svc_` 服务令牌、`civs-aead-v1` 加密上下文、`civs_sidebar_collapsed` 本地存储键与既有环境变量/数据库兼容。
+1. **前端与用户可见文案**：统一更新 `index.html`、`metadata.json`、`package.json`、登录页 `LoginPage.tsx`、左侧导航与移动抽屉 `SidebarNav.tsx`、页脚 `DirectoryPrimitives.tsx`、多格式工作台示例 `MultiFormatWorkbench.tsx`、差异报告导出 `UnifiedDiffInspector.tsx`（导出文件前缀 `intellidiff-`）及引擎展示名 `unifiedCompare.ts`，在 `u1DesignGovernance.test.ts` 新增品牌命名规范守卫单测，并清理前端「更新日志」（`RoadmapPanel.tsx` / `RoadmapFileTree.tsx` / `roadmapSeed.ts`）中无工作内容的空日期占位，仅展示有实际工作内容的日期。
+2. **后端展示、通知与导出**：统一更新 `main.py` FastAPI 文档标题、`pdf_engine.py` 引擎展示名称、`alert_notify.py` 邮件标题前缀 `[IntelliDiff]` 与系统署名、`report_export.py` HTML 导出报告标题、`prompts/scenes/` 场景提示词、`docs/ai-base-scene-prompts.md` 及 `backend/pyproject.toml` 服务描述，同步更新 `test_alert_email.py` 断言，并修复工作区错名文件 `backend/app/models/compare (1).py` → `compare.py`。
+3. **工程脚本与 Linux 离线部署**：更新 `start.bat`、`start.ps1`、`start.sh`、`scripts/doctor.py`、`deploy/offline-*.sh`、`deploy/print-platform.service`、`deploy/service-port.py`，新增主打包入口 `scripts/build_intellidiff_offline_packages.py`（保留 `scripts/build_civs_offline_packages.py` 兼容委托），将离线整包与增量升级包命名为 `intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz` 与 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（已清理废弃 `civs-1.0.0-*` 旧产物）；全量保留既有内网 `/civs` 部署目录、`civs.service`、`civs_session` / `civs_csrf` Cookie、`civs_svc_` 服务令牌、`civs-aead-v1` 加密上下文、`civs_sidebar_collapsed` 本地存储键与既有环境变量/数据库兼容。
 4. **文档与冻结资产零改动**：同步更新 `README.md`、`PRODUCT.md`、`DESIGN.md`、`ARCHITECTURE.md`、`AGENTS.md`、`ROADMAP.md`、`docs/DEPLOY_OFFLINE_LINUX.md`、`docs/development-log.md`、`src/data/roadmapSeed.ts` 与 `backend/app/services/roadmap.py`；历史归档、ADR 与过往日志保留原貌；经 SHA-256 逐文件指纹核验，`backend/app/services/pdf_compare/`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/` 全部 96 个受保护文件零字节改动。
+
+### 三、实测验证与离线包产物
+
+| 验证项 | 实测结果 |
+|---|---|
+| TypeScript 类型检查 / 前端单测 / 生产构建 | `tsc --noEmit` 0 错误；`npm test` **70/70 PASS**；`vite build` **PASS**（1.73s） |
+| 品牌与契约相关后端测试 / 全量 `pytest` | 品牌相关套件 **21 passed, 3 skipped, 0 failed**；全量 **514 passed, 4 skipped**（9 项为改造前未提交 Phase 1–4 演进在宿主机 `.venv` 的既有差异） |
+| 实机浏览器界面核验 (`http://127.0.0.1:8019`) | **5/5 PASS**（登录页、侧边栏、页脚、更新日志、`Swagger /docs`） |
+| 受保护 96 文件 SHA-256 校验 | **0 字节改动**；无 `CLAUDE.md`，保留 `.claude/launch.json` |
+| 离线全量包 (`05febae`) | `intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（529,629,369 B，1,866 文件，SHA-256 `686afbcc...42f39d`） |
+| 离线增量包 (`05febae`) | `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（62,033,911 B，1,756 文件，SHA-256 `d32d2d14...ba44`） |
+| Git 仓库重命名与远端同步 | 远程仓库重命名为 `IneffableGS/IntelliDiff`，`main` 与 `origin/main` 已同步 |
 
 ---
 

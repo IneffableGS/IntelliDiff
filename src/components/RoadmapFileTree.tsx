@@ -61,9 +61,10 @@ export const RoadmapFileTree: React.FC<RoadmapFileTreeProps> = ({
   groups,
   today,
 }) => {
+  const visibleGroups = groups.filter((group) => group.totalCount > 0);
   return (
     <div className="wb-filetree" aria-label="系统已交付开发历史目录树">
-      {groups.map((group) => {
+      {visibleGroups.map((group) => {
         const isToday = group.date === today;
         const relativeLabel = formatRelativeDateLabel(group.date, today);
         return (
@@ -79,10 +80,6 @@ export const RoadmapFileTree: React.FC<RoadmapFileTreeProps> = ({
                 </span>
               )}
             </h3>
-
-            {group.totalCount === 0 && (
-              <p className="wb-filetree-item-summary">资料待补，现有归档尚无法确认当日工作。</p>
-            )}
 
             {/* L2: Development Categories (32px) */}
             <ul className="wb-filetree-level" data-level="2">
