@@ -137,10 +137,11 @@ export function formatBatchTimeWindowSummary(
   businessDate: string,
   startTime: string,
   endTime: string,
-  timezone = 'Asia/Shanghai'
+  // timezone 仍保留形参以兼容既有调用；界面摘要不再展示时区后缀
+  _timezone = 'Asia/Shanghai'
 ): string {
   const effectiveStart = (startTime || '').trim() || '00:00';
-  return `${businessDate} [${effectiveStart}, ${endTime}) (${timezone})`;
+  return `${businessDate} [${effectiveStart}, ${endTime})`;
 }
 
 export function getTodayInTimezone(timezone = 'Asia/Shanghai', now: Date = new Date()): string {

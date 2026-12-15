@@ -84,8 +84,10 @@ test('Brand governance: IntelliDiff / 瑞智核芯 • 智核比对 naming is co
 
   assert.ok(indexHtml.includes('<title>瑞智核芯 • 智核比对</title>'), 'index.html title must use 瑞智核芯 • 智核比对');
   assert.ok(loginSrc.includes('瑞智核芯 • 智核比对'), 'LoginPage must display 瑞智核芯 • 智核比对');
-  assert.ok(sidebarSrc.includes('智核比对 · IntelliDiff'), 'SidebarNav must display 智核比对 · IntelliDiff');
-  assert.ok(sidebarSrc.includes('瑞智核芯 • 智核比对'), 'SidebarNav mobile drawer must display 瑞智核芯 • 智核比对');
+  assert.ok(sidebarSrc.includes('wb-sidebar-brand-stack'), 'SidebarNav must use three-line brand stack');
+  assert.ok(sidebarSrc.includes('>智核比对<') || sidebarSrc.includes('智核比对</span>'), 'SidebarNav must display 智核比对');
+  assert.ok(sidebarSrc.includes('IntelliDiff'), 'SidebarNav must display IntelliDiff');
+  assert.ok(sidebarSrc.includes('瑞智核芯 • 智核比对'), 'SidebarNav must keep 瑞智核芯 • 智核比对 in accessible label/title');
   assert.ok(footerSrc.includes('瑞智核芯 • 智核比对'), 'DirectoryFooter must display 瑞智核芯 • 智核比对');
   assert.ok(inspectorSrc.includes('IntelliDiff'), 'UnifiedDiffInspector export report must reference IntelliDiff');
 

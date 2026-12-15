@@ -14,7 +14,6 @@ import {
   ClipboardCheck,
   Settings,
   Compass,
-  BookOpen,
   History,
   Info,
   ChevronDown,
@@ -208,16 +207,6 @@ export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] = [
     label: '使用指南',
     shortHint: '快速上手、支持格式与键盘快捷键说明',
     icon: Compass,
-    group: 'help',
-    minRole: 'viewer',
-  },
-  {
-    id: 'guides',
-    tab: 'methodology',
-    path: '/guides',
-    label: '实施指南',
-    shortHint: '双版对比方法论与企业验收操作规范',
-    icon: BookOpen,
     group: 'help',
     minRole: 'viewer',
   },
@@ -436,7 +425,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         {/* Scrollable Primary Groups + Divider + Help Group */}
         <nav
           aria-label="主导航"
-          className="flex-1 overflow-y-auto overflow-x-hidden py-1.5 px-2 space-y-3.5"
+          className="wb-sidebar-nav flex-1 overflow-y-auto overflow-x-hidden py-1.5 px-2 space-y-3.5"
         >
           {MAIN_GROUPS.map((group) => renderGroupSection(group, isCompact))}
 
@@ -461,8 +450,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         }`}
       >
         <div
-          className={`h-14 border-b border-border-strong/75 flex items-center shrink-0 overflow-hidden ${
-            collapsed ? 'justify-center px-2' : 'justify-between px-3.5'
+          className={`border-b border-border-strong/75 flex items-center shrink-0 overflow-hidden ${
+            collapsed ? 'h-14 justify-center px-2' : 'min-h-[4.75rem] py-2.5 justify-between px-3'
           }`}
         >
           <button
@@ -474,14 +463,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             <img
               src="/assets/rui-insurance-logo.jpg"
               alt="瑞智核芯"
-              className="h-6 w-auto object-contain shrink-0 rounded-[2px]"
+              className={`w-auto object-contain shrink-0 rounded-[2px] ${
+                collapsed ? 'h-10 max-w-[2.75rem]' : 'h-12'
+              }`}
             />
             {!collapsed && (
-              <span className="min-w-0 flex flex-col overflow-hidden">
-                <span className="wb-sidebar-brand-title truncate whitespace-nowrap">瑞智核芯</span>
-                <span className="text-[12px] text-ink-500 leading-tight truncate whitespace-nowrap">
-                  智核比对 · IntelliDiff
-                </span>
+              <span className="wb-sidebar-brand-stack min-w-0 overflow-hidden" aria-label="瑞智核芯 • 智核比对">
+                <span className="wb-sidebar-brand-title">瑞智核芯</span>
+                <span className="wb-sidebar-brand-line">智核比对</span>
+                <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
               </span>
             )}
           </button>
@@ -493,7 +483,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           <button
             type="button"
             onClick={onToggleCollapsed}
-            className={`wb-sidebar-toggle ${collapsed ? 'justify-center px-0' : 'justify-between px-2.5'}`}
+            className={`wb-sidebar-toggle ${collapsed ? 'justify-center px-0' : 'justify-start px-2.5'}`}
             aria-label={collapsed ? '展开左侧导航' : '收起左侧导航'}
             aria-expanded={!collapsed}
             title={collapsed ? '展开导航栏 (快捷键 [)' : '收起导航栏 (快捷键 [)'}
@@ -501,15 +491,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             {collapsed ? (
               <PanelLeftOpen className="w-4 h-4 shrink-0" />
             ) : (
-              <>
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <PanelLeftClose className="w-4 h-4 shrink-0" />
-                  <span className="text-[13px] font-medium whitespace-nowrap truncate">收起导航栏</span>
-                </span>
-                <kbd className="wb-kbd text-[12px] shrink-0" title="按 [ 键切换侧边栏">
-                  [
-                </kbd>
-              </>
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <PanelLeftClose className="w-4 h-4 shrink-0" />
+                <span className="text-[13px] font-medium whitespace-nowrap truncate">收起导航栏</span>
+              </span>
             )}
           </button>
         </div>
@@ -529,20 +514,24 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             aria-hidden="true"
           />
           <div className="relative z-10 w-[248px] max-w-[85vw] h-full wb-sidebar flex flex-col shadow-lg">
-            <div className="h-14 border-b border-border-strong/75 px-3.5 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="min-h-[4.75rem] py-2.5 border-b border-border-strong/75 px-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0" aria-label="瑞智核芯 • 智核比对">
                 <img
                   src="/assets/rui-insurance-logo.jpg"
                   alt="瑞智核芯"
-                  className="h-5 w-auto object-contain shrink-0 rounded-[2px]"
+                  className="h-12 w-auto object-contain shrink-0 rounded-[2px]"
                 />
-                <span className="wb-sidebar-brand-title text-[14px] whitespace-nowrap">瑞智核芯 • 智核比对</span>
+                <span className="wb-sidebar-brand-stack min-w-0 overflow-hidden">
+                  <span className="wb-sidebar-brand-title">瑞智核芯</span>
+                  <span className="wb-sidebar-brand-line">智核比对</span>
+                  <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
+                </span>
               </div>
               <button
                 ref={closeBtnRef}
                 type="button"
                 onClick={onCloseMobile}
-                className="p-1.5 rounded-[3px] text-ink-600 hover:text-ink-900 hover:bg-surface-3/70"
+                className="p-1.5 rounded-[3px] text-ink-600 hover:text-ink-900 hover:bg-surface-3/70 shrink-0"
                 aria-label="关闭导航抽屉"
               >
                 <X className="w-4 h-4" />

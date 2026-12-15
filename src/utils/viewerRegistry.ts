@@ -51,7 +51,7 @@ viewerRegistry.register({
   formatFamily: 'pdf',
   displayName: '双屏 PDF 语义对比工作台',
   engineId: 'pdf_v31',
-  supportedModes: ['side-by-side', 'reflow', 'heatmap'],
+  supportedModes: ['side-by-side', 'heatmap'],
   supportsSyncScroll: true,
   supportsSyncZoom: true,
   supportsFocusMode: true,

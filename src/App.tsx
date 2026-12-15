@@ -85,7 +85,6 @@ import { HelpCenterPanel } from './components/HelpCenterPanel';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ComparisonJsonPanel } from './components/ComparisonJsonPanel';
 import { AiObservabilityPanel } from './components/AiObservabilityPanel';
-import { EngineV31AuditPanel } from './components/EngineV31AuditPanel';
 import { AiPageAuditState } from './components/PageElementsInspector';
 import { MethodologyGuide } from './components/MethodologyGuide';
 import { RoadmapPanel } from './components/RoadmapPanel';
@@ -2032,7 +2031,6 @@ export default function App() {
                 llmEnabled={taskLlmEnabled}
                 onToggleLlmEnabled={setTaskLlmEnabled}
                 forceExpanded={isCompareNewPath(routePath)}
-                activeEngineLabel={activeEngineLabel}
                 onUploadOldPdf={handleUploadOldPdf}
                 onUploadNewPdf={handleUploadNewPdf}
                 onRetryOldPdf={() => {
@@ -2231,9 +2229,6 @@ export default function App() {
                   />
                 </ScrollReveal>
 
-                <ScrollReveal delayMs={120}>
-                  <EngineV31AuditPanel engineTask={effectiveEngineTask} />
-                </ScrollReveal>
               </>
             )}
 

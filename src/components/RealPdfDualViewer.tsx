@@ -15,11 +15,9 @@ import { AnnotatedPdfCompareDiff } from '../utils/ignoreRules';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import { apiUrl } from '../utils/api';
 import {
-  COVERAGE_STATUS_LABEL,
   DOCUMENT_TYPE_LABELS,
   filterSidebarEngineDiffs,
   formatReadableDiffText,
-  hasReflowOrMultiPageMatches,
   isInformationalDiff,
   isOversizedOrWholePageHighlight,
   resolveHeatmapPair,
@@ -28,11 +26,8 @@ import {
 import { AiPageAuditState } from './PageElementsInspector';
 import { comparePageElements } from '../utils/pageElements';
 import {
-  ScanText,
   Loader2,
   AlertTriangle,
-  Sparkles,
-  BookmarkCheck,
   CheckCircle2,
   ChevronDown,
   XCircle,
@@ -511,7 +506,8 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   const [rightZoom, setRightZoom] = useState(100);
   const [syncZoomOn, setSyncZoomOn] = useState(false);
   const [syncScrollOn, setSyncScrollOn] = useState(true);
-  const [viewMode, setViewMode] = useState<'side' | 'reflow' | 'heatmap'>('side');
+  const [highlightsOn, setHighlightsOn] = useState(true);
+  const [viewMode, setViewMode] = useState<'side' | 'heatmap'>('side');
   const [diffKind, setDiffKind] = useState<'all' | ChangeKind>('all');
   const [diffQuery, setDiffQuery] = useState('');
   const [focusSide, setFocusSide] = useState<'old' | 'new' | null>(null);
@@ -560,7 +556,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   }, [selectedDiffId, engineTask?.id]);
 
   const setPaneZoom = (side: 'old' | 'new', next: number) => {
-    const clamped = Math.max(70, Math.min(145, Math.round(next)));
+    const clamped = Math.max(70, Math.min(200, Math.round(next)));
     if (syncZoomOn) {
       setLeftZoom(clamped);
       setRightZoom(clamped);
@@ -874,8 +870,6 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
         : '',
     };
   }, [engineTask, currentPage, shownRightPage]);
-  const reflowAvailable = hasReflowOrMultiPageMatches(engineTask);
-
   const renderPaneTools = (side: 'old' | 'new') => {
     const doc = side === 'old' ? oldPdf : newPdf;
     const zoom = side === 'old' ? leftZoom : rightZoom;
@@ -934,7 +928,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
             zoom={zoom}
             label={side === 'old' ? '基准文档' : '目标文档'}
             highlights={highlightsFor(side, page)}
-            highlightsVisible={viewMode === 'side'}
+            highlightsVisible={viewMode === 'side' && highlightsOn}
             pulseKey={pulseNonce}
             onHighlight={(id) => {
               onSelectDiff(id);
@@ -980,7 +974,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                 当前页（基准 P.{currentPage} / 目标 P.{shownRightPage}）无可配准热力图
               </p>
               <p className="wb-meta">
-                跨页重排、分页不一致或非 1:1 匹配页面未生成像素热力图，请切回「双栏页对照」或「跨页重排流」核对。
+                跨页重排、分页不一致或非 1:1 匹配页面未生成像素热力图，请切回「双栏页对照」核对。
               </p>
             </div>
           ) : src ? (
@@ -988,70 +982,6 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
           ) : (
             <p className="wb-meta">当前页没有{side === 'old' ? '配准前' : '配准后'}热力图。</p>
           )}
-        </div>
-      </section>
-    );
-  };
-
-  const renderReflowPane = (side: 'old' | 'new') => {
-    const doc = side === 'old' ? oldPdf : newPdf;
-    const activePage = side === 'old' ? currentPage : shownRightPage;
-    const pageMeta = doc?.pages.find((p) => p.pageNumber === activePage);
-    const rawText = (pageMeta?.fullText || pageMeta?.lines?.join('\n') || '').trim();
-    const matches = (engineTask?.pageMatches || []).filter((m) =>
-      side === 'old' ? m.oldPages.includes(activePage) || m.oldPage === activePage : m.newPages.includes(activePage) || m.newPage === activePage
-    );
-    return (
-      <section className="wb-bench-pane" aria-label={side === 'old' ? '基准重排流视图' : '目标重排流视图'}>
-        <div className="wb-pane-tools">
-          <div className="min-w-0">
-            <div className="wb-card-title text-[14px] text-ink-900 truncate">
-              {side === 'old' ? '基准逻辑流 · 基准文档' : '目标逻辑流 · 目标文档'} · P.{activePage}
-            </div>
-            <div className="wb-meta truncate">
-              {matches.length > 0
-                ? matches
-                    .map((m) => `旧 P.${m.oldPages.join(',')} → 新 P.${m.newPages.join(',')} (${m.relation}, ${m.confident ? '已置信' : '需复核'})`)
-                    .join('；')
-                : '当前页未建立跨页映射或为孤立页'}
-            </div>
-          </div>
-        </div>
-        <div className="min-h-0 flex-1 overflow-auto p-3.5 space-y-3">
-          {side === 'old' && (engineTask?.pageMatches?.length || 0) > 0 && (
-            <div className="wb-glass-well p-3 space-y-1.5">
-              <div className="wb-meta font-medium text-ink-800">页面关联拓扑（点击跳转对应页）</div>
-              <div className="flex flex-wrap gap-1.5">
-                {engineTask?.pageMatches.map((m, idx) => (
-                  <button
-                    key={`${m.relation}-${idx}`}
-                    type="button"
-                    className={`wb-badge ${m.confident ? 'wb-badge-brand' : 'wb-badge-warning'}`}
-                    onClick={() => {
-                      if (m.oldPage) setCurrentPage(m.oldPage);
-                      setRightPage(m.newPage ?? null);
-                    }}
-                    title={m.reason || ''}
-                  >
-                    旧 P.{m.oldPages.length ? m.oldPages.join('+') : '—'} → 新 P.{m.newPages.length ? m.newPages.join('+') : '—'}
-                    {!m.confident ? ' · 待复核' : ''}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {side === 'new' && engineTask?.summary?.logicalTables && (
-            <div className="wb-glass-well p-3 space-y-1">
-              <div className="wb-meta font-medium text-ink-800">跨页逻辑表核验</div>
-              <div className="wb-meta wb-num">
-                已匹配逻辑表 {engineTask.summary.logicalTables.matchedLogicalCount ?? 0} 张（基准 {engineTask.summary.logicalTables.oldLogicalCount ?? 0} / 目标 {engineTask.summary.logicalTables.newLogicalCount ?? 0}）·
-                状态 {COVERAGE_STATUS_LABEL[engineTask.summary.coverage?.tables || ''] || engineTask.summary.coverage?.tables || '未知'}
-              </div>
-            </div>
-          )}
-          <div className="rounded-[3px] border border-border-subtle bg-surface-0/75 p-3 text-[13px] leading-relaxed text-ink-800 whitespace-pre-wrap wb-data">
-            {rawText || '当前页暂无可读文本流（可能为扫描件或纯图像页）。'}
-          </div>
         </div>
       </section>
     );
@@ -1069,14 +999,6 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
             options={[
               { value: 'side', label: '双栏页对照' },
               {
-                value: 'reflow',
-                label: '跨页重排流',
-                disabled: !engineTask,
-                title: reflowAvailable
-                  ? '查看跨页重排窗口、非 1:1 页面映射拓扑与逻辑表核验状态'
-                  : '查看页间匹配拓扑与页面文本流',
-              },
-              {
                 value: 'heatmap',
                 label: '视觉热力图',
                 disabled: !heatmapReady,
@@ -1087,7 +1009,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
             ]}
           />
 
-          <div className="flex flex-wrap items-center justify-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <div ref={pageMenuRef} className="relative min-w-[188px] max-w-[280px]">
               <button
                 type="button"
@@ -1143,10 +1065,8 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                 title={`对当前第 ${currentPage} 页执行识别与核对`}
               >
                 {aiAuditMap[currentPage]?.loading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <ScanText className="w-3.5 h-3.5" />
-                )}
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : null}
                 <span>本页核对</span>
               </button>
               <button
@@ -1157,10 +1077,8 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                 title="对整份文档逐页识别并核对"
               >
                 {ocrInProgress.active ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : null}
                 <span>全部页核对</span>
               </button>
               <button
@@ -1173,13 +1091,12 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                     : '上传文档 PDF 后可归档至验收台账'
                 }
               >
-                <BookmarkCheck className="w-3.5 h-3.5" />
                 <span>归档至验收台账</span>
               </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="wb-bench-toolbar-sync ml-auto flex flex-wrap items-center justify-end gap-2 shrink-0">
             <GlassSwitch
               label="同步缩放"
               checked={syncZoomOn}
@@ -1197,6 +1114,12 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                 syncScrollOnRef.current = next;
                 setSyncScrollOn(next);
               }}
+            />
+            <GlassSwitch
+              label="高亮显示"
+              checked={highlightsOn}
+              title="开启后在双栏对照画布上显示差异高亮定位框；关闭后隐藏"
+              onChange={setHighlightsOn}
             />
           </div>
         </div>
@@ -1237,19 +1160,11 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
         )}
 
         <div className="wb-bench">
-          {viewMode === 'heatmap'
-            ? renderHeatPane('old')
-            : viewMode === 'reflow'
-              ? renderReflowPane('old')
-              : renderCanvasPane('old')}
+          {viewMode === 'heatmap' ? renderHeatPane('old') : renderCanvasPane('old')}
           <div className="wb-bench-split" aria-hidden="true">
             ||
           </div>
-          {viewMode === 'heatmap'
-            ? renderHeatPane('new')
-            : viewMode === 'reflow'
-              ? renderReflowPane('new')
-              : renderCanvasPane('new')}
+          {viewMode === 'heatmap' ? renderHeatPane('new') : renderCanvasPane('new')}
           <div className="wb-bench-split" aria-hidden="true">
             ||
           </div>

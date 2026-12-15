@@ -3302,9 +3302,12 @@ select.wb-input {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 12px 16px;
   padding: 16px 20px;
+}
+
+.wb-bench-toolbar-sync {
+  margin-left: auto;
 }
 
 .wb-bench {
@@ -3568,14 +3571,52 @@ select.wb-input {
   transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.wb-sidebar-nav {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.wb-sidebar-nav::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.wb-sidebar-brand-stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.05rem;
+  line-height: 1.15;
+}
+
 .wb-sidebar-brand-title {
   font-family: var(--font-display);
-  font-size: 1rem;
-  line-height: 1.2;
+  font-size: 0.98rem;
+  line-height: 1.15;
   font-weight: 400;
   font-synthesis: none;
   letter-spacing: 0.03em;
   color: var(--color-ink-900);
+  white-space: nowrap;
+}
+
+.wb-sidebar-brand-line {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  line-height: 1.15;
+  font-weight: 400;
+  font-synthesis: none;
+  letter-spacing: 0.02em;
+  color: var(--color-ink-700);
+  white-space: nowrap;
+}
+
+.wb-sidebar-brand-en {
+  font-family: var(--font-serif-en);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--color-ink-500);
 }
 
 .wb-sidebar-item {

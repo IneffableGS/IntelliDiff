@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Maximize2, Minimize2, Search } from 'lucide-react';
+import { Menu, Search } from 'lucide-react';
 import { OpticalDepthBackdrop } from './DirectoryPrimitives';
 import { SidebarNav, type SidebarNavItem } from './SidebarNav';
 import type { WorkbenchTab } from '../workbenchRoutes';
@@ -162,7 +162,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="flex items-center gap-2 min-w-0 text-[13.5px]">
               <span className="hidden sm:inline text-ink-500 shrink-0">{breadcrumbGroup}</span>
               <span className="hidden sm:inline text-ink-400 shrink-0" aria-hidden="true">/</span>
-              <span className="font-semibold text-ink-900 truncate">{pageTitle}</span>
+              <span className="font-serif font-semibold text-ink-900 truncate">{pageTitle}</span>
             </div>
           </div>
 
@@ -177,20 +177,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <Search className="w-3.5 h-3.5 text-ink-500" />
                 <span>快速跳转</span>
                 <kbd className="wb-kbd text-[11px]">Ctrl+K</kbd>
-              </button>
-            )}
-            {showFocusToggle && onToggleFocusMode && (
-              <button
-                type="button"
-                onClick={onToggleFocusMode}
-                className={`wb-btn-secondary h-9 px-3 text-[13px] hidden lg:inline-flex items-center gap-1.5 ${
-                  focusMode ? 'is-active' : ''
-                }`}
-                aria-pressed={focusMode}
-                title={focusMode ? '退出专注模式并恢复侧栏' : '收起侧栏以最大化对比视口'}
-              >
-                {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                <span>{focusMode ? '退出专注' : '专注模式'}</span>
               </button>
             )}
             {topRightSlot}

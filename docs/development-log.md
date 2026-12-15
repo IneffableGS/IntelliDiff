@@ -5,6 +5,47 @@
 
 ---
 
+## 2026-12-15 — 三栏 PDF 对比工作台顶栏收口：移除跨页重排流、高亮开关归位、缩放上限与按钮去图标
+
+### 一、需求背景与改造目标
+
+针对双版 PDF 三栏语义对比工作台（`RealPdfDualViewer`）顶栏控件做一轮交互收口，降低视图切换噪音、把画布联动开关统一靠右，并补回可关闭的画布高亮控制：
+
+1. 删除视图态「跨页重排流」，视图模式收敛为「双栏页对照 | 视觉热力图」。
+2. 在「同步滚动」旁增加「高亮显示」开关（默认开启，仅双栏对照画布生效）。
+3. 画布放大比例上限由 `145%` 提升至 `200%`（下限仍为 `70%`）。
+4. 「同步缩放 / 同步滚动 / 高亮显示」三枚开关统一置于顶栏容器最右侧。
+5. 「本页核对 / 全部页核对 / 归档至验收台账」去掉装饰性前置图标（加载中仍保留旋转指示）。
+
+### 二、技术改造与代码实现
+
+1. **视图态收敛（`src/components/RealPdfDualViewer.tsx`、`src/utils/viewerRegistry.ts`）**：
+   - `viewMode` 类型由 `'side' | 'reflow' | 'heatmap'` 收敛为 `'side' | 'heatmap'`；移除 `renderReflowPane`、`reflowAvailable` / `hasReflowOrMultiPageMatches` 前端引用及相关 lucide 装饰图标导入。
+   - `viewerRegistry` 中 PDF 双屏查看器 `supportedModes` 同步去掉 `'reflow'`。
+   - 热力图空态文案去掉「切回跨页重排流」引导，仅提示切回「双栏页对照」。
+2. **顶栏联动开关与缩放（`RealPdfDualViewer.tsx`、`src/index.css`）**：
+   - 新增本地状态 `highlightsOn`（默认 `true`），画布 `highlightsVisible = viewMode === 'side' && highlightsOn`。
+   - `setPaneZoom` 钳制范围改为 `Math.max(70, Math.min(200, …))`。
+   - 顶栏右侧 `.wb-bench-toolbar-sync`（`margin-left: auto`）并列「同步缩放 / 同步滚动 / 高亮显示」三枚 `GlassSwitch`；`.wb-bench-toolbar` 去掉仅靠 `space-between` 的隐式分栏，改为明确靠右钉住联动开关组。
+3. **核对 / 归档按钮去图标**：三枚主操作按钮改为纯文字；「本页核对 / 全部页核对」仅在 loading 时保留 `Loader2` 旋转指示。
+4. **规范同步（`DESIGN.md`、`AGENTS.md`）**：
+   - `DESIGN.md` 模块 4 与画布缩放契约、Change Log 同步记录：无「跨页重排流」、顶栏右侧三开关、缩放 `70%–200%`、核对/归档无装饰图标；侧栏继续不放「高亮差异」开关。
+   - `AGENTS.md` 通用文档 / 侧栏 UX 不变量同步：高亮由工作台顶栏「高亮显示」控制；双屏视图仅 `双栏页对照 | 视觉热力图`。
+
+### 三、变更文件与验证说明
+
+| 路径 | 变更要点 |
+|---|---|
+| `src/components/RealPdfDualViewer.tsx` | 删 reflow 视图；加高亮开关；缩放上限 200%；三开关靠右；核对/归档去图标 |
+| `src/utils/viewerRegistry.ts` | PDF viewer `supportedModes` 去掉 `reflow` |
+| `src/index.css` | `.wb-bench-toolbar` / `.wb-bench-toolbar-sync` 靠右布局 |
+| `DESIGN.md` | 模块 4、缩放契约与当日 Change Log |
+| `AGENTS.md` | 侧栏高亮与视图态不变量 |
+
+本轮为前端工作台顶栏 UI/UX 收口，未改动 `backend/app/services/pdf_compare/*` 冻结引擎、协议或任务表；后端 Ground Truth / 多格式引擎回归未纳入本轮范围。前端以既有类型与设计规范对齐为准，待工作台实机点验：视图切换仅两态、高亮可关可开、缩放可达 200%、三开关靠右、三按钮无装饰图标。
+
+---
+
 ## 2026-12-15 — 内网 AI 基座全链路修复与可观测性持久化、工作台 Agent 过程式进度、核心字段矩阵收敛及离线部署包复核重构
 
 ### 一、需求背景与改造目标
