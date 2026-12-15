@@ -1,6 +1,6 @@
-# Print-Platform — 技术架构演进路线（ROADMAP）
+# IntelliDiff（瑞智核芯 • 智核比对）— 技术架构演进路线（ROADMAP）
 
-> **定位与原则**：本文档基于 [ARCHITECTURE.md](file:///d:/Print-Platform/ARCHITECTURE.md) 确立的代码事实，规划系统在**不推倒重建、保持接口与台账向后兼容**前提下的渐进式技术演进路径。  
+> **定位与原则**：本文档基于 [ARCHITECTURE.md](ARCHITECTURE.md) 确立的代码事实，规划系统在**不推倒重建、保持接口与台账向后兼容**前提下的渐进式技术演进路径。  
 > **状态标签约定**：每项举措严格标注 **`[已完成]`**（已代码落地并通过验收）、**`[已确认]`**（已明确批准确定的改造方向）、**`[建议]`**（工程架构收敛建议）或 **`[待评估]`**（需满足前置触发条件与实测证据后再决定是否引入）。
 >
 > > **进展同步（2026-12-09）**：
@@ -140,3 +140,18 @@
 - **国密电子签章全链 PKI / 时间戳核验**：在已落地零依赖 SM2/SM3 数学验签的基础上，视内网签章中台与合规要求评估接入 CA 证书链校验、CRL/OCSP/LTV 吊销状态与可信时间戳核验。
 - **多险种模板回归基线治理**：按险种与模板版本沉淀历史回归通过率与高频退化字段趋势，并在独立验证集样本扩充后执行 Platt 参数重拟合。
 - **分布式批量计算集群**：当单机进程池接近硬件上限时，复用 `batch_worker.py` 接口平滑接入 Celery/RQ 多机 Worker 集群。
+
+### 5.4 多格式内容对比与验证平台演进路线（2026-12-14 起）
+
+基于《[CIVS 多格式内容对比与验证平台架构演进设计报告](docs/proposals/multi-format-platform/CIVS_MULTI_FORMAT_PLATFORM_DESIGN_REPORT.md)》与 [ADR-0001](docs/adr/ADR-0001-unified-diff-protocol-and-task-authority.md) / [ADR-0002](docs/adr/ADR-0002-left-sidebar-and-five-zone-shell.md)，分阶段推进：
+
+| 阶段 | 状态 | 核心范围与验收边界 |
+|---|---|---|
+| **Phase 0（基线核验与文档治理）** | **`[已完成·工程落地]`**（真 Git/内网环境核验单独记录） | 校验 `engine-v3.1-recovery-rc1` 核心源码指纹（SHA-256）、收敛 DEC-01–DEC-07、建立 `docs/adr/`、归档历史根目录报告至 `docs/archive/`、全面更新 7 份核心权威文档 |
+| **Phase 1A（后端统一对比平台底座）** | **`[已完成·代码与单测落地]`** | 落地 `compare_platform/`（`protocol.py` / `formats.py` / `registry.py` / `task_model.py` / `service.py`）、`compare_engines/pdf_engine.py` 无损薄适配、`compare_tasks`（`20261214_0008`）与 `/api/v1/compare/*`（RBAC+CSRF+上传守卫对齐），PDF 核心引擎零改动 |
+| **Phase 1B（左侧可折叠导航与五区工作台）** | **`[已完成·代码与单测落地]`** | 落地 `SidebarNav`（`240px/64px`、`[` 快捷键、`<1024px` 抽屉）、`AppShell` 五区工作台与专注模式、`unifiedCompare.ts` 与 `viewerRegistry.ts`，无缝保留既有 PDF 双屏对比与台账/批量/设置全功能 |
+| **Phase 2（TXT / 结构化数据 / 图片引擎与查看器）** | **`[已完成·代码与单测落地]`** | 落地纯文本引擎（`text_v1`）、结构化数据引擎（`structured_v1`：JSON/XML/YAML/CSV + XXE/YAML 安全防护/CSV 字符串保真）、图片视觉引擎（`image_v1`：解压炸弹防护/纯 Python PNG+BMP 像素与热力图/SSIM+PSNR+dHash）及前端 `TextDiffViewer` / `StructuredDataViewer` / `ImageDiffViewer` |
+| **Phase 3（Markdown / 多语言代码引擎与统一工作台）** | **`[已完成·代码与单测落地]`** | 落地 Markdown 三层引擎（`markdown_v1` + 零 XSS 沙箱渲染）、多语言静态代码引擎（`code_v1`：11+ 语言，Python 原生 AST + 结构/Token 解析）、前端 `MarkdownDiffViewer` / `CodeDiffViewer` / `UnifiedDiffInspector` / `MultiFormatWorkbench`、左侧 6 大格式导航与 `cli_runner.py` 单源执行桥接 |
+| **Phase 4（全系统审计、精度评测、性能优化、安全治理与 RC 建设）** | **`[已完成·RC 候选建设]`**（见 [PHASE_4_AUDIT_AND_RC_ACCEPTANCE_REPORT.md](docs/proposals/multi-format-platform/PHASE_4_AUDIT_AND_RC_ACCEPTANCE_REPORT.md)） | 完成 48 用例多格式 Ground Truth 评测体系（修复前 29/48 → 修复后 48/48，Precision/Recall/F1/Verdict/Coverage/Fail-Closed 均为 100%）、全引擎与 `server.ts` 安全 PoC 修复、资源预算与背压守卫（`resource_guard.py`）、核心性能跃升（图片 14.54×、代码 6.95×、Markdown 2.65×）、前端大差异渐进渲染/滚动定位/拖拽上传优化及 6 个零引用死组件清理；受保护 42 个 PDF/治理/基线文件 0 字节改动 |
+| **Phase 5（宿主机实库、离线打包与真实内网生产发布验收）** | **`[待执行·生产发布门禁]`** | 在真实宿主机与目标内网执行：Git 基线与 `1bce595` 血缘核验、完整 `backend/.venv` 全量 `pytest`（含 Pillow/OpenCV/PyYAML/FastAPI）与 Alembic 实库升降级、Linux 离线全量/增量 `.tar.gz` 组装与零外链复验、浏览器视觉实拍及 4C/8G/30s 真实保单生产验收；未完成前维持既有生产发布限制 |
+

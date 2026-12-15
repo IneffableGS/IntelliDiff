@@ -3512,6 +3512,122 @@ select.wb-input {
   }
 }
 
+/* Phase 1B: Left Collapsible Global Navigation & 5-Zone Application Shell (Cut-Glass) */
+.wb-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  z-index: 35;
+  border-radius: 0;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.52) 0%, rgba(235, 244, 255, 0.34) 100%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(185%);
+  border-right: 1px solid rgba(15, 23, 42, 0.085);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.72);
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wb-sidebar-expanded {
+  width: 240px;
+}
+
+.wb-sidebar-collapsed {
+  width: 64px;
+}
+
+.wb-sidebar-brand-title {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  line-height: 1.2;
+  font-weight: 400;
+  font-synthesis: none;
+  letter-spacing: 0.03em;
+  color: var(--color-ink-900);
+}
+
+.wb-sidebar-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 38px;
+  align-items: center;
+  gap: 0.625rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-700);
+  font-family: var(--font-sans);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wb-sidebar-item:hover {
+  background: rgba(37, 99, 235, 0.06);
+  color: var(--color-ink-900);
+}
+
+.wb-sidebar-item.is-active {
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--color-brand-700);
+  font-weight: 600;
+}
+
+.wb-sidebar-item.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--color-brand-600);
+}
+
+.wb-sidebar-toggle {
+  display: flex;
+  width: 100%;
+  height: 36px;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.45);
+  color: var(--color-ink-700);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.wb-sidebar-toggle:hover {
+  background: rgba(37, 99, 235, 0.07);
+  border-color: rgba(37, 99, 235, 0.28);
+  color: var(--color-brand-700);
+}
+
+.wb-shell-topbar {
+  border-radius: 0;
+  background: linear-gradient(180deg, rgba(251, 253, 255, 0.78) 0%, rgba(241, 247, 255, 0.62) 100%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.wb-shell-statusbar {
+  border-radius: 0;
+  background: linear-gradient(180deg, rgba(246, 250, 255, 0.84) 0%, rgba(238, 245, 254, 0.9) 100%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .wb-sidebar,
+  .wb-shell-topbar,
+  .wb-shell-statusbar {
+    background: rgba(251, 253, 255, 0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wb-collapse-panel {
     transition: none;

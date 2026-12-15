@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build self-contained air-gapped Linux x86_64 Full & Incremental Upgrade Tarballs for CIVS.
+"""Build self-contained air-gapped Linux x86_64 Full & Incremental Upgrade Tarballs for IntelliDiff (瑞智核芯 • 智核比对).
 
 Strictly excludes Docker/Compose files, Windows wheels, real PDFs, secrets (.env),
 local databases (.data), virtualenvs, and dev/test caches.
@@ -84,7 +84,6 @@ DEPLOY_DOCS = (
     "mysql-schema.sql",
     "mysql-migration-v2.sql",
     "mysql-migration-v2-rollback.sql",
-    "architecture.md",
     "batch-s3-layout.md",
     "ai-base-scene-prompts.md",
     "ai-matrix-audit.md",
@@ -231,6 +230,9 @@ def _stage_common_runtime(src_root: pathlib.Path, dist_src: pathlib.Path, stage_
         if p.is_file():
             shutil.copy2(p, stage_dir / "docs" / "audit" / doc_name)
     shutil.copy2(src_root / "docs" / "DEPLOY_OFFLINE_LINUX.md", stage_dir / "DEPLOY_OFFLINE_LINUX.md")
+    root_arch = src_root / "ARCHITECTURE.md"
+    if root_arch.is_file():
+        shutil.copy2(root_arch, stage_dir / "ARCHITECTURE.md")
 
     (stage_dir / "scripts").mkdir(parents=True, exist_ok=True)
     for sc in RUNTIME_SCRIPTS:
@@ -320,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     build_manifest = _git_build_identity(src_root, args.engine_version)
 
     # 1. Full Offline Deployment Tarball
-    full_stage_name = "civs-linux-x86_64-offline-full"
+    full_stage_name = "intellidiff-linux-x86_64-offline-full"
     full_stage = out_dir / f".stage-{full_stage_name}"
     if full_stage.exists():
         shutil.rmtree(full_stage)
@@ -339,17 +341,21 @@ def main(argv: list[str] | None = None) -> int:
 
     py_tar = assets_root / "offline_wheels" / "python-3.11.18-linux-x86_64.tar.gz"
     if not py_tar.is_file():
+        py_tar = assets_root / "backend" / "vendor" / "python-3.11.18-linux-x86_64.tar.gz"
+    if not py_tar.is_file():
         raise RuntimeError(f"Missing bundled Python archive: {py_tar}")
     (full_stage / "vendor").mkdir(parents=True, exist_ok=True)
     shutil.copy2(py_tar, full_stage / "vendor" / py_tar.name)
 
-    full_archive = out_dir / f"civs-{version}-linux-x86_64-offline-full.tar.gz"
+    full_archive = out_dir / f"intellidiff-{version}-linux-x86_64-offline-full.tar.gz"
     full_info = _write_checksums_and_tar(
         full_stage,
         full_stage_name,
         full_archive,
         {
             "packageType": "full",
+            "productName": "IntelliDiff",
+            "brandName": "瑞智核芯 • 智核比对",
             "applicationVersion": version,
             "engineVersion": build_manifest["engineVersion"],
             "gitCommitSha": build_manifest["gitCommitSha"],
@@ -363,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     shutil.rmtree(full_stage)
 
     # 2. Incremental Upgrade Tarball
-    upg_stage_name = "civs-linux-x86_64-offline-upgrade"
+    upg_stage_name = "intellidiff-linux-x86_64-offline-upgrade"
     upg_stage = out_dir / f".stage-{upg_stage_name}"
     if upg_stage.exists():
         shutil.rmtree(upg_stage)
@@ -372,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     _stage_common_runtime(src_root, dist_src, upg_stage, build_manifest)
     upgrade_manifest = {
         "schemaVersion": "civs-upgrade-manifest-v1.0",
+        "productName": "IntelliDiff",
+        "brandName": "瑞智核芯 • 智核比对",
         "applicationVersion": version,
         "engineVersion": build_manifest["engineVersion"],
         "gitCommitSha": build_manifest["gitCommitSha"],
@@ -401,9 +409,9 @@ def main(argv: list[str] | None = None) -> int:
             "notes": "Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
-            "alembicRevisions": ["20261213_0003", "20261213_0004", "20261213_0005", "20261213_0006", "20261213_0007"],
+            "alembicRevisions": ["20261213_0003", "20261213_0004", "20261213_0005", "20261213_0006", "20261213_0007", "20261214_0008"],
             "gateRequired": "Gate B DBA readonly SQL + approval required before executing alembic upgrade on production MySQL.",
-            "externalDatabases": "NEVER run CIVS Alembic migrations against external Oracle or external MySQL business databases.",
+            "externalDatabases": "NEVER run IntelliDiff Alembic migrations against external Oracle or external MySQL business databases.",
         },
         "newEnvVarsToReview": [
             "SECRET_ENCRYPTION_KEY",
@@ -420,13 +428,15 @@ def main(argv: list[str] | None = None) -> int:
     (upg_stage / "UPGRADE_MANIFEST.json").write_bytes(
         (json.dumps(upgrade_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     )
-    upg_archive = out_dir / f"civs-{version}-linux-x86_64-offline-upgrade.tar.gz"
+    upg_archive = out_dir / f"intellidiff-{version}-linux-x86_64-offline-upgrade.tar.gz"
     upg_info = _write_checksums_and_tar(
         upg_stage,
         upg_stage_name,
         upg_archive,
         {
             "packageType": "incremental_upgrade",
+            "productName": "IntelliDiff",
+            "brandName": "瑞智核芯 • 智核比对",
             "applicationVersion": version,
             "engineVersion": build_manifest["engineVersion"],
             "gitCommitSha": build_manifest["gitCommitSha"],

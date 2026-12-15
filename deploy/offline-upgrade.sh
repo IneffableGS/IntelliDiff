@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CIVS Linux 离线增量升级脚本（安全保留 .env、.data、归档、日志、OCR 模型及密钥）
+# IntelliDiff（瑞智核芯 • 智核比对）Linux 离线增量升级脚本（安全保留 .env、.data、归档、日志、OCR 模型及密钥，兼容 /civs 部署路径）
 # 用法：在解压后的增量升级包根目录执行：
 #   bash deploy/offline-upgrade.sh /civs
 set -euo pipefail

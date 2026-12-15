@@ -1,0 +1,1266 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Braces,
+  CheckCircle2,
+  Code2,
+  FileCode2,
+  FileDiff,
+  FileText,
+  History,
+  Image as ImageIcon,
+  Loader2,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+import type {
+  FormatDetectResponse,
+  FormatFamily,
+  UnifiedComparisonResult,
+  UnifiedDifference,
+  UnifiedReviewStatus,
+  UnifiedTaskSummaryItem,
+} from '../types/unifiedCompare';
+import {
+  createCompareTask,
+  detectCompareFiles,
+  getCompareTask,
+  listCompareTasks,
+  reviewCompareDiff,
+} from '../utils/compareApi';
+import { TextDiffViewer } from './viewers/TextDiffViewer';
+import { StructuredDataViewer } from './viewers/StructuredDataViewer';
+import { ImageDiffViewer } from './viewers/ImageDiffViewer';
+import { MarkdownDiffViewer } from './viewers/MarkdownDiffViewer';
+import { CodeDiffViewer } from './viewers/CodeDiffViewer';
+import { UnifiedDiffInspector } from './viewers/UnifiedDiffInspector';
+
+export interface MultiFormatWorkbenchProps {
+  initialFormat?: FormatFamily | 'auto';
+  onSwitchToPdf?: (baselineFile?: File, targetFile?: File) => void;
+  onResultChange?: (result: UnifiedComparisonResult | null) => void;
+}
+
+const FORMAT_META: Record<
+  FormatFamily | 'auto',
+  { label: string; accept: string; hint: string }
+> = {
+  auto: {
+    label: '自动识别（多格式）',
+    accept:
+      '.txt,.log,.text,.json,.xml,.yaml,.yml,.csv,.tsv,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.md,.markdown,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.cc,.hpp,.sql,.html,.htm,.css,.sh,.bash,.pdf',
+    hint: '支持 TXT / JSON / XML / YAML / CSV / PNG / JPEG / BMP / TIFF / WebP / Markdown / 11+ 编程语言 / PDF',
+  },
+  text: {
+    label: '纯文本对比',
+    accept: '.txt,.log,.text,.ini,.conf,.cfg,.env',
+    hint: 'UTF-8 / UTF-8-BOM / GBK / GB18030 自动识别 · 行内词/字符高亮 · 移动块与空白规范化',
+  },
+  structured_data: {
+    label: '结构化数据对比',
+    accept: '.json,.xml,.yaml,.yml,.csv,.tsv',
+    hint: 'JSON / XML / YAML / CSV 语义级节点与表格主键比对 · 严防 XXE / YAML 危险标签 / 前导零静默转型',
+  },
+  image: {
+    label: '图片视觉对比',
+    accept: '.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp',
+    hint: '并排 / 叠加透明度 / 卷帘滑动 / 差异热力图 · SSIM / PSNR / dHash 量化指标 · 解压炸弹拦截',
+  },
+  markdown: {
+    label: 'Markdown 文档对比',
+    accept: '.md,.markdown,.mdx',
+    hint: '源码层 + CommonMark/GFM 结构层 + 沙箱零 XSS 渲染预览层三层协同对比',
+  },
+  code: {
+    label: '多语言代码对比',
+    accept: '.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.cc,.hpp,.sql,.html,.htm,.css,.sh,.bash',
+    hint: '纯静态分析 · Python 原生 AST 语义对比 + JS/TS/Java/Go/Rust/C++/SQL 结构/Token 对比',
+  },
+  pdf: {
+    label: 'PDF 专业文档对比',
+    accept: '.pdf',
+    hint: '上传双版 PDF 后可一键切入 PDF 专有高精工作台（含坐标高亮、表格与印章核验）',
+  },
+};
+
+const VERDICT_STYLE: Record<string, { badge: string; text: string }> = {
+  PASS: { badge: 'bg-emerald-50 text-emerald-800 border-emerald-200', text: 'text-emerald-700' },
+  FAIL: { badge: 'bg-red-50 text-red-800 border-red-200', text: 'text-red-700' },
+  REVIEW_REQUIRED: { badge: 'bg-amber-50 text-amber-900 border-amber-200', text: 'text-amber-800' },
+  NEEDS_REVIEW: { badge: 'bg-amber-50 text-amber-900 border-amber-200', text: 'text-amber-800' },
+  INCOMPLETE: { badge: 'bg-amber-50 text-amber-900 border-amber-300', text: 'text-amber-800' },
+  ERROR: { badge: 'bg-red-50 text-red-800 border-red-300', text: 'text-red-700' },
+};
+
+/* ---------- Minimal Zero-Dependency Valid PNG Generator for Offline Demo ---------- */
+function crc32Bytes(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function adler32Bytes(buf: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < buf.length; i++) {
+    a = (a + buf[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  const crc = crc32Bytes(out.subarray(4, 8 + data.length));
+  view.setUint32(8 + data.length, crc, false);
+  return out;
+}
+
+function createDemoPngFile(
+  width: number,
+  height: number,
+  drawPixel: (x: number, y: number) => [number, number, number, number],
+  fileName: string
+): File {
+  const raw = new Uint8Array(height * (1 + width * 4));
+  let ptr = 0;
+  for (let y = 0; y < height; y++) {
+    raw[ptr++] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      const [r, g, b, a] = drawPixel(x, y);
+      raw[ptr++] = r;
+      raw[ptr++] = g;
+      raw[ptr++] = b;
+      raw[ptr++] = a;
+    }
+  }
+  // Wrap in uncompressed zlib stream (single or multiple stored DEFLATE blocks <= 65535 bytes)
+  const blocks: Uint8Array[] = [new Uint8Array([0x78, 0x01])];
+  const maxBlock = 65535;
+  for (let offset = 0; offset < raw.length; offset += maxBlock) {
+    const chunk = raw.subarray(offset, Math.min(raw.length, offset + maxBlock));
+    const isFinal = offset + maxBlock >= raw.length ? 1 : 0;
+    const hdr = new Uint8Array(5);
+    hdr[0] = isFinal;
+    hdr[1] = chunk.length & 0xff;
+    hdr[2] = (chunk.length >>> 8) & 0xff;
+    const nlen = ~chunk.length & 0xffff;
+    hdr[3] = nlen & 0xff;
+    hdr[4] = (nlen >>> 8) & 0xff;
+    blocks.push(hdr, chunk);
+  }
+  const adlerBuf = new Uint8Array(4);
+  new DataView(adlerBuf.buffer).setUint32(0, adler32Bytes(raw), false);
+  blocks.push(adlerBuf);
+
+  const idatLen = blocks.reduce((acc, b) => acc + b.length, 0);
+  const idatData = new Uint8Array(idatLen);
+  let idatPos = 0;
+  for (const b of blocks) {
+    idatData.set(b, idatPos);
+    idatPos += b.length;
+  }
+
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, width, false);
+  ihdrView.setUint32(4, height, false);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const c1 = makePngChunk('IHDR', ihdr);
+  const c2 = makePngChunk('IDAT', idatData);
+  const c3 = makePngChunk('IEND', new Uint8Array(0));
+  const total = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+  total.set(sig, 0);
+  total.set(c1, sig.length);
+  total.set(c2, sig.length + c1.length);
+  total.set(c3, sig.length + c1.length + c2.length);
+  return new File([total], fileName, { type: 'image/png' });
+}
+
+function buildDemoPair(
+  format: FormatFamily | 'auto',
+  structuredSub: string
+): { baseline: File; target: File } {
+  if (format === 'image') {
+    const base = createDemoPngFile(
+      140,
+      90,
+      (x, y) => {
+        if (x < 4 || x >= 136 || y < 4 || y >= 86) return [37, 99, 235, 255];
+        if (x >= 20 && x <= 62 && y >= 22 && y <= 66) return [15, 23, 42, 255];
+        if (x >= 80 && x <= 122 && y >= 22 && y <= 66) return [226, 232, 240, 255];
+        return [248, 250, 252, 255];
+      },
+      'baseline-card.png'
+    );
+    const target = createDemoPngFile(
+      140,
+      90,
+      (x, y) => {
+        if (x < 4 || x >= 136 || y < 4 || y >= 86) return [37, 99, 235, 255];
+        if (x >= 20 && x <= 62 && y >= 22 && y <= 66) return [15, 23, 42, 255];
+        // Modified right-side badge color + added red seal mark
+        if (x >= 80 && x <= 122 && y >= 22 && y <= 66) return [220, 38, 38, 255];
+        return [248, 250, 252, 255];
+      },
+      'target-card.png'
+    );
+    return { baseline: base, target };
+  }
+
+  if (format === 'markdown') {
+    const mdA = [
+      '# IntelliDiff 契约条款变更说明',
+      '',
+      '## 1. 保障范围',
+      '本产品提供 **身故保障** 与 *意外医疗* 双重责任。',
+      '',
+      '| 项目 | 等待期 | 保额上限 |',
+      '| --- | --- | --- |',
+      '| 主险身故 | 90 天 | 500,000 元 |',
+      '| 意外医疗 | 0 天 | 50,000 元 |',
+      '',
+      '- [x] 已完成条文初审',
+      '- [ ] 待法务复核',
+      '',
+      '参考链接：[条款详情](https://example.com/policy-v1)',
+    ].join('\n');
+    const mdB = [
+      '# IntelliDiff 契约条款变更说明',
+      '',
+      '## 1. 保障范围',
+      '本产品提供 **身故保障** 与 _意外医疗_ 双重责任，并新增住院津贴。',
+      '',
+      '| 项目 | 等待期 | 保额上限 |',
+      '| --- | --- | --- |',
+      '| 主险身故 | 180 天 | 500,000 元 |',
+      '| 意外医疗 | 0 天 | 80,000 元 |',
+      '',
+      '- [x] 已完成条文初审',
+      '- [x] 待法务复核',
+      '',
+      '参考链接：[条款详情](https://example.com/policy-v2)',
+    ].join('\n');
+    return {
+      baseline: new File([mdA], 'policy-guide-v1.md', { type: 'text/markdown' }),
+      target: new File([mdB], 'policy-guide-v2.md', { type: 'text/markdown' }),
+    };
+  }
+
+  if (format === 'code') {
+    const pyA = [
+      'import decimal',
+      '',
+      'def calculate_premium(base_amount: float, age: int, discount: float = 0.0) -> float:',
+      '    """Calculate annual policy premium."""',
+      '    if age < 18:',
+      '        rate = 0.85',
+      '    else:',
+      '        rate = 1.00',
+      '    return round(base_amount * rate * (1.0 - discount), 2)',
+    ].join('\n');
+    const pyB = [
+      'import decimal',
+      'import logging',
+      '',
+      'def calculate_premium(base_amount: float, age: int, discount: float = 0.05, vip: bool = False) -> float:',
+      '    """Calculate annual policy premium with VIP support."""',
+      '    if age < 18:',
+      '        rate = 0.80',
+      '    elif vip:',
+      '        rate = 0.90',
+      '    else:',
+      '        rate = 1.00',
+      '    return round(base_amount * rate * (1.0 - discount), 2)',
+    ].join('\n');
+    return {
+      baseline: new File([pyA], 'premium_calc_v1.py', { type: 'text/x-python' }),
+      target: new File([pyB], 'premium_calc_v2.py', { type: 'text/x-python' }),
+    };
+  }
+
+  if (format === 'structured_data') {
+    if (structuredSub === 'csv') {
+      const csvA = [
+        'policy_code,plan_name,waiting_days,annual_premium',
+        '001024,瑞享终身寿险,90,12800.00',
+        '001025,瑞安重疾险,180,6400.50',
+        '001026,意外伤害医疗,0,580.00',
+      ].join('\n');
+      const csvB = [
+        'policy_code,plan_name,waiting_days,annual_premium',
+        '001024,瑞享终身寿险,90,13200.00',
+        '001025,瑞安重疾险（升级版）,90,6400.50',
+        '001027,住院津贴附加险,30,420.00',
+      ].join('\n');
+      return {
+        baseline: new File([csvA], 'rates-v1.csv', { type: 'text/csv' }),
+        target: new File([csvB], 'rates-v2.csv', { type: 'text/csv' }),
+      };
+    }
+    if (structuredSub === 'xml') {
+      const xmlA = `<?xml version="1.0" encoding="UTF-8"?>\n<policy version="1.0">\n  <holder>张三</holder>\n  <premium currency="CNY">12800.00</premium>\n  <waitingDays>90</waitingDays>\n</policy>\n`;
+      const xmlB = `<?xml version="1.0" encoding="UTF-8"?>\n<policy version="1.1">\n  <holder>张三</holder>\n  <premium currency="CNY">13500.00</premium>\n  <waitingDays>180</waitingDays>\n  <rider>意外医疗</rider>\n</policy>\n`;
+      return {
+        baseline: new File([xmlA], 'policy-v1.xml', { type: 'application/xml' }),
+        target: new File([xmlB], 'policy-v2.xml', { type: 'application/xml' }),
+      };
+    }
+    if (structuredSub === 'yaml') {
+      const yamlA = `service: intellidiff-compare\nversion: "2.0"\nlimits:\n  max_pages: 120\n  timeout_sec: 30\nfeatures:\n  - pdf\n  - json\n`;
+      const yamlB = `service: intellidiff-compare\nversion: "3.0"\nlimits:\n  max_pages: 200\n  timeout_sec: 45\nfeatures:\n  - pdf\n  - json\n  - markdown\n`;
+      return {
+        baseline: new File([yamlA], 'config-v1.yaml', { type: 'application/x-yaml' }),
+        target: new File([yamlB], 'config-v2.yaml', { type: 'application/x-yaml' }),
+      };
+    }
+    const jsonA = JSON.stringify(
+      {
+        productCode: 'RUI-2026-01',
+        waitingDays: 90,
+        premium: 12800.0,
+        gracePeriodNote: null,
+        riders: [
+          { code: 'R01', name: '附加意外医疗', limit: 50000 },
+          { code: 'R02', name: '附加豁免保费', limit: 100000 },
+        ],
+      },
+      null,
+      2
+    );
+    const jsonB = JSON.stringify(
+      {
+        productCode: 'RUI-2026-01',
+        waitingDays: 180,
+        premium: '12800.0',
+        gracePeriodNote: '',
+        riders: [
+          { code: 'R01', name: '附加意外医疗', limit: 80000 },
+          { code: 'R03', name: '附加住院津贴', limit: 30000 },
+        ],
+      },
+      null,
+      2
+    );
+    return {
+      baseline: new File([jsonA], 'product-v1.json', { type: 'application/json' }),
+      target: new File([jsonB], 'product-v2.json', { type: 'application/json' }),
+    };
+  }
+
+  // Default / Text demo
+  const txtA = [
+    '第一条 合同构成',
+    '本保险合同由保险单、条款、投保单及批单组成。',
+    '第二条 等待期约定',
+    '自本合同生效之日起 90 日内为等待期。',
+    '第三条 宽限期',
+    '分期支付保险费的，宽限期为 60 日。',
+    '第四条 争议处理',
+    '因履行本合同发生的争议，由双方协商解决。',
+  ].join('\n');
+  const txtB = [
+    '第一条 合同构成',
+    '本保险合同由电子保险单、条款、投保单及批单组成。',
+    '第三条 宽限期',
+    '分期支付保险费的，宽限期为 60 日。',
+    '第二条 等待期约定',
+    '自本合同生效之日起 180 日内为等待期。',
+    '第四条 争议处理',
+    '因履行本合同发生的争议，由双方协商或依法向人民法院起诉解决。',
+  ].join('\n');
+  return {
+    baseline: new File([txtA], 'clause-baseline.txt', { type: 'text/plain' }),
+    target: new File([txtB], 'clause-target.txt', { type: 'text/plain' }),
+  };
+}
+
+export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
+  initialFormat = 'auto',
+  onSwitchToPdf,
+  onResultChange,
+}) => {
+  const [formatOverride, setFormatOverride] = useState<FormatFamily | 'auto'>(initialFormat);
+  const [baselineFile, setBaselineFile] = useState<File | null>(null);
+  const [targetFile, setTargetFile] = useState<File | null>(null);
+  const [detection, setDetection] = useState<FormatDetectResponse | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [result, setResult] = useState<UnifiedComparisonResult | null>(null);
+  const [selectedDiff, setSelectedDiff] = useState<UnifiedDifference | null>(null);
+  const [dragTarget, setDragTarget] = useState<'baseline' | 'target' | null>(null);
+
+  // Format-specific options
+  const [textMode, setTextMode] = useState<'strict' | 'normalized' | 'paragraph'>('strict');
+  const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
+  const [ignoreBlankLines, setIgnoreBlankLines] = useState(false);
+  const [ignoreCase, setIgnoreCase] = useState(false);
+  const [inlineGranularity, setInlineGranularity] = useState<'word' | 'char'>('word');
+
+  const [structuredSubDemo, setStructuredSubDemo] = useState<'json' | 'xml' | 'yaml' | 'csv'>('json');
+  const [ignoreKeyOrder, setIgnoreKeyOrder] = useState(true);
+  const [arrayMatchMode, setArrayMatchMode] = useState<'positional' | 'by_key' | 'unordered'>('positional');
+  const [arrayKeyField, setArrayKeyField] = useState('code');
+  const [csvPrimaryKey, setCsvPrimaryKey] = useState('');
+  const [xmlIgnoreComments, setXmlIgnoreComments] = useState(false);
+
+  const [imageMode, setImageMode] = useState<'visual_content' | 'strict_pixel' | 'aligned_visual' | 'ocr_text'>('visual_content');
+  const [pixelThreshold, setPixelThreshold] = useState(12);
+  const [ignoreAlpha, setIgnoreAlpha] = useState(false);
+
+  const [mdMode, setMdMode] = useState<'comprehensive' | 'source_only' | 'structural' | 'rendered'>('comprehensive');
+  const [mdIgnoreFormattingOnly, setMdIgnoreFormattingOnly] = useState(false);
+
+  const [codeMode, setCodeMode] = useState<'ast_structural' | 'standard' | 'ignore_comments' | 'ignore_format'>('ast_structural');
+  const [codeLang, setCodeLang] = useState('auto');
+
+  // Recent tasks panel
+  const [showRecent, setShowRecent] = useState(false);
+  const [recentTasks, setRecentTasks] = useState<UnifiedTaskSummaryItem[]>([]);
+  const [loadingRecent, setLoadingRecent] = useState(false);
+
+  const baseInputRef = useRef<HTMLInputElement | null>(null);
+  const targetInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setFormatOverride(initialFormat);
+    setErrorMsg(null);
+  }, [initialFormat]);
+
+  useEffect(() => {
+    onResultChange?.(result);
+  }, [result, onResultChange]);
+
+  const effectiveFormat: FormatFamily | 'auto' = useMemo(() => {
+    if (formatOverride !== 'auto') return formatOverride;
+    if (detection?.compatible && detection.baseline?.formatFamily) {
+      return detection.baseline.formatFamily as FormatFamily;
+    }
+    return 'auto';
+  }, [formatOverride, detection]);
+
+  // Run backend format detection whenever both files or override change
+  useEffect(() => {
+    if (!baselineFile || !targetFile) {
+      setDetection(null);
+      return;
+    }
+    let cancelled = false;
+    setDetecting(true);
+    setErrorMsg(null);
+    void detectCompareFiles(baselineFile, targetFile, formatOverride)
+      .then((res) => {
+        if (!cancelled) setDetection(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDetection(null);
+          setErrorMsg(err instanceof Error ? err.message : '格式探测失败');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDetecting(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baselineFile, targetFile, formatOverride]);
+
+  const buildOptionsPayload = useCallback((): Record<string, unknown> => {
+    if (effectiveFormat === 'text') {
+      return {
+        compareMode: textMode,
+        ignoreWhitespace,
+        ignoreBlankLines,
+        ignoreCase,
+        inlineGranularity,
+      };
+    }
+    if (effectiveFormat === 'structured_data') {
+      const pk = csvPrimaryKey
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return {
+        ignoreKeyOrder,
+        arrayMatchMode,
+        arrayKeyField: arrayKeyField.trim() || undefined,
+        primaryKey: pk.length > 0 ? pk : undefined,
+        ignoreComments: xmlIgnoreComments,
+      };
+    }
+    if (effectiveFormat === 'image') {
+      return {
+        compareMode: imageMode,
+        pixelThreshold,
+        ignoreAlpha,
+      };
+    }
+    if (effectiveFormat === 'markdown') {
+      return {
+        compareMode: mdMode,
+        ignoreFormattingOnly: mdIgnoreFormattingOnly,
+      };
+    }
+    if (effectiveFormat === 'code') {
+      return {
+        compareMode: codeMode,
+        language: codeLang === 'auto' ? undefined : codeLang,
+      };
+    }
+    return {};
+  }, [
+    effectiveFormat,
+    textMode,
+    ignoreWhitespace,
+    ignoreBlankLines,
+    ignoreCase,
+    inlineGranularity,
+    ignoreKeyOrder,
+    arrayMatchMode,
+    arrayKeyField,
+    csvPrimaryKey,
+    xmlIgnoreComments,
+    imageMode,
+    pixelThreshold,
+    ignoreAlpha,
+    mdMode,
+    mdIgnoreFormattingOnly,
+    codeMode,
+    codeLang,
+  ]);
+
+  const runCompareWithFiles = useCallback(
+    async (base: File, targ: File, override: FormatFamily | 'auto') => {
+      setRunning(true);
+      setErrorMsg(null);
+      setSelectedDiff(null);
+      try {
+        const res = await createCompareTask({
+          baselineFile: base,
+          targetFile: targ,
+          formatOverride: override,
+          options: buildOptionsPayload(),
+        });
+        setResult(res);
+        if (res.differences.length > 0) {
+          setSelectedDiff(res.differences[0]);
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '执行比对失败');
+      } finally {
+        setRunning(false);
+      }
+    },
+    [buildOptionsPayload]
+  );
+
+  const handleRunCompare = async () => {
+    if (!baselineFile || !targetFile) return;
+    if (effectiveFormat === 'pdf' && onSwitchToPdf) {
+      onSwitchToPdf(baselineFile, targetFile);
+      return;
+    }
+    await runCompareWithFiles(baselineFile, targetFile, formatOverride);
+  };
+
+  const handleLoadDemo = async () => {
+    const targetFmt = formatOverride === 'auto' ? 'text' : formatOverride;
+    if (targetFmt === 'pdf') return;
+    const pair = buildDemoPair(targetFmt, structuredSubDemo);
+    setBaselineFile(pair.baseline);
+    setTargetFile(pair.target);
+    setResult(null);
+    setErrorMsg(null);
+    await runCompareWithFiles(pair.baseline, pair.target, targetFmt);
+  };
+
+  const handleReset = () => {
+    setBaselineFile(null);
+    setTargetFile(null);
+    setDetection(null);
+    setResult(null);
+    setSelectedDiff(null);
+    setErrorMsg(null);
+  };
+
+  const handleReviewDiff = async (
+    diffId: string,
+    status: UnifiedReviewStatus,
+    note: string
+  ) => {
+    if (!result) return;
+    const updated = await reviewCompareDiff(result.taskId, diffId, status, note);
+    setResult(updated);
+    const refreshed = updated.differences.find((d) => d.diffId === diffId);
+    if (refreshed) setSelectedDiff(refreshed);
+  };
+
+  const handleOpenRecent = async () => {
+    const next = !showRecent;
+    setShowRecent(next);
+    if (next) {
+      setLoadingRecent(true);
+      try {
+        const list = await listCompareTasks(
+          formatOverride !== 'auto' ? { formatFamily: formatOverride, limit: 20 } : { limit: 20 }
+        );
+        setRecentTasks(list);
+      } catch {
+        setRecentTasks([]);
+      } finally {
+        setLoadingRecent(false);
+      }
+    }
+  };
+
+  const handleLoadHistoricalTask = async (taskId: string) => {
+    setRunning(true);
+    setErrorMsg(null);
+    try {
+      const loaded = await getCompareTask(taskId);
+      setResult(loaded);
+      setSelectedDiff(loaded.differences[0] ?? null);
+      setShowRecent(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '加载历史对比任务失败');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const meta = FORMAT_META[formatOverride] || FORMAT_META.auto;
+  const verdictStyle = result ? VERDICT_STYLE[result.verdict] || VERDICT_STYLE.NEEDS_REVIEW : null;
+
+  const renderViewer = () => {
+    if (!result) return null;
+    const hlLine = selectedDiff?.location?.lineStart ?? null;
+    const hlPath = selectedDiff?.location?.path ?? null;
+    const hlBbox = selectedDiff?.location?.bbox ?? null;
+
+    switch (result.formatFamily) {
+      case 'text':
+        return <TextDiffViewer result={result} highlightLine={hlLine} />;
+      case 'structured_data':
+        return <StructuredDataViewer result={result} highlightPath={hlPath} />;
+      case 'image':
+        return <ImageDiffViewer result={result} highlightBbox={hlBbox} />;
+      case 'markdown':
+        return <MarkdownDiffViewer result={result} highlightLine={hlLine} />;
+      case 'code':
+        return <CodeDiffViewer result={result} highlightLine={hlLine} />;
+      default:
+        return (
+          <div className="p-6 text-[13px] text-slate-600">
+            该格式（{result.formatFamily}）请使用对应的专用查看器检视。
+          </div>
+        );
+    }
+  };
+
+  const FormatIcon = (() => {
+    switch (effectiveFormat) {
+      case 'image':
+        return ImageIcon;
+      case 'structured_data':
+        return Braces;
+      case 'markdown':
+        return FileText;
+      case 'code':
+        return Code2;
+      case 'pdf':
+        return FileDiff;
+      default:
+        return FileCode2;
+    }
+  })();
+
+  return (
+    <div className="space-y-6">
+      {/* Header Strip */}
+      <section className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <FormatIcon className="w-5 h-5 text-[#2563eb] shrink-0" />
+          <div className="min-w-0">
+            <h2 className="wb-title truncate">{meta.label}</h2>
+            <p className="text-[12px] text-ink-500 mt-0.5">{meta.hint}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          {formatOverride !== 'pdf' && (
+            <button
+              type="button"
+              onClick={() => void handleLoadDemo()}
+              disabled={running}
+              className="wb-btn-secondary inline-flex items-center gap-1.5 text-[12px]"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#2563eb]" />
+              <span>加载内置对比示例</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleOpenRecent()}
+            className="wb-btn-secondary inline-flex items-center gap-1.5 text-[12px]"
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>最近对比记录</span>
+          </button>
+          {(baselineFile || targetFile || result) && (
+            <button
+              type="button"
+              onClick={handleReset}
+              className="wb-btn-secondary inline-flex items-center gap-1.5 text-[12px]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>重置</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Recent Tasks Drawer Strip */}
+      {showRecent && (
+        <section className="glass-panel rounded-none p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[12px] font-semibold text-slate-800">
+              最近多格式对比任务（点击即可恢复结果视图）
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowRecent(false)}
+              className="text-[11px] text-slate-500 hover:text-slate-800"
+            >
+              收起
+            </button>
+          </div>
+          {loadingRecent ? (
+            <div className="text-[12px] text-slate-500 flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              正在加载任务列表…
+            </div>
+          ) : recentTasks.length === 0 ? (
+            <div className="text-[12px] text-slate-500">暂无已保存的多格式对比任务</div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+              {recentTasks.map((t) => (
+                <button
+                  key={t.taskId}
+                  type="button"
+                  onClick={() => void handleLoadHistoricalTask(t.taskId)}
+                  className="text-left px-3 py-2 border border-slate-200 bg-white hover:border-[#2563eb] rounded-[3px] transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-mono text-slate-500 uppercase">{t.formatFamily}</span>
+                    <span className="font-semibold text-slate-800">{t.verdict}</span>
+                  </div>
+                  <div className="text-[12px] text-slate-800 truncate mt-0.5">
+                    {t.baselineFileName} vs {t.targetFileName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                    {t.engineId} · {t.compareMode}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Upload & Options Panel */}
+      <section className="glass-panel rounded-none p-5 space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Baseline Drop Box */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (dragTarget !== 'baseline') setDragTarget('baseline');
+            }}
+            onDragLeave={() => {
+              if (dragTarget === 'baseline') setDragTarget(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragTarget(null);
+              const f = e.dataTransfer.files?.[0];
+              if (f) setBaselineFile(f);
+            }}
+            className={`border border-dashed p-4 rounded-[3px] flex flex-col justify-between gap-3 transition-colors ${
+              dragTarget === 'baseline'
+                ? 'border-[#2563eb] bg-blue-50/50'
+                : 'border-slate-300 bg-white/80'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold text-slate-800">基准文档（旧版 / 源）</span>
+              {detection?.baseline && (
+                <span className="text-[11px] font-mono text-[#2563eb] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-[2px]">
+                  {detection.baseline.formatFamily}
+                  {detection.baseline.subformat ? ` · ${detection.baseline.subformat}` : ''}
+                </span>
+              )}
+            </div>
+            <input
+              ref={baseInputRef}
+              type="file"
+              accept={meta.accept}
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                if (f) setBaselineFile(f);
+                e.currentTarget.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => baseInputRef.current?.click()}
+              className="w-full py-4 px-3 border border-slate-200 bg-slate-50 hover:bg-blue-50/40 hover:border-[#2563eb] rounded-[3px] text-center transition-colors"
+            >
+              <Upload className="w-4 h-4 mx-auto text-slate-500 mb-1" />
+              <div className="text-[12.5px] font-medium text-slate-800 truncate">
+                {baselineFile ? baselineFile.name : '点击或拖拽基准文件至此'}
+              </div>
+              <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                {baselineFile ? `${(baselineFile.size / 1024).toFixed(1)} KB` : '自动通过魔数与结构特征识别格式'}
+              </div>
+            </button>
+          </div>
+
+          {/* Target Drop Box */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (dragTarget !== 'target') setDragTarget('target');
+            }}
+            onDragLeave={() => {
+              if (dragTarget === 'target') setDragTarget(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragTarget(null);
+              const f = e.dataTransfer.files?.[0];
+              if (f) setTargetFile(f);
+            }}
+            className={`border border-dashed p-4 rounded-[3px] flex flex-col justify-between gap-3 transition-colors ${
+              dragTarget === 'target'
+                ? 'border-[#2563eb] bg-blue-50/50'
+                : 'border-slate-300 bg-white/80'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold text-slate-800">目标文档（新版 / 待核）</span>
+              {detection?.target && (
+                <span className="text-[11px] font-mono text-[#2563eb] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-[2px]">
+                  {detection.target.formatFamily}
+                  {detection.target.subformat ? ` · ${detection.target.subformat}` : ''}
+                </span>
+              )}
+            </div>
+            <input
+              ref={targetInputRef}
+              type="file"
+              accept={meta.accept}
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                if (f) setTargetFile(f);
+                e.currentTarget.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => targetInputRef.current?.click()}
+              className="w-full py-4 px-3 border border-slate-200 bg-slate-50 hover:bg-blue-50/40 hover:border-[#2563eb] rounded-[3px] text-center transition-colors"
+            >
+              <Upload className="w-4 h-4 mx-auto text-slate-500 mb-1" />
+              <div className="text-[12.5px] font-medium text-slate-800 truncate">
+                {targetFile ? targetFile.name : '点击或拖拽目标文件至此'}
+              </div>
+              <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                {targetFile ? `${(targetFile.size / 1024).toFixed(1)} KB` : '与基准文件魔数一致性校验'}
+              </div>
+            </button>
+          </div>
+        </div>
+
+        {/* Dynamic Format Selector + Engine Options Toolbar */}
+        <div className="border-t border-slate-200 pt-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-[12px]">
+            <label className="flex items-center gap-1.5 text-slate-700">
+              <span>格式路由</span>
+              <select
+                value={formatOverride}
+                onChange={(e) => setFormatOverride(e.target.value as FormatFamily | 'auto')}
+                className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+              >
+                <option value="auto">自动识别</option>
+                <option value="text">纯文本 (TXT)</option>
+                <option value="structured_data">结构化数据 (JSON/XML/YAML/CSV)</option>
+                <option value="image">图片视觉 (PNG/JPEG/BMP/TIFF/WebP)</option>
+                <option value="markdown">Markdown 文档</option>
+                <option value="code">多语言代码</option>
+                <option value="pdf">PDF 专业工作台</option>
+              </select>
+            </label>
+
+            {/* Text Options */}
+            {effectiveFormat === 'text' && (
+              <>
+                <select
+                  value={textMode}
+                  onChange={(e) => setTextMode(e.target.value as 'strict' | 'normalized' | 'paragraph')}
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="文本对比模式"
+                >
+                  <option value="strict">严格模式</option>
+                  <option value="normalized">规范化模式</option>
+                  <option value="paragraph">段落模式</option>
+                </select>
+                <select
+                  value={inlineGranularity}
+                  onChange={(e) => setInlineGranularity(e.target.value as 'word' | 'char')}
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="行内粒度"
+                >
+                  <option value="word">词级高亮</option>
+                  <option value="char">字符级高亮</option>
+                </select>
+                <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={ignoreWhitespace} onChange={(e) => setIgnoreWhitespace(e.target.checked)} />
+                  忽略空白
+                </label>
+                <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={ignoreBlankLines} onChange={(e) => setIgnoreBlankLines(e.target.checked)} />
+                  忽略空行
+                </label>
+                <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={ignoreCase} onChange={(e) => setIgnoreCase(e.target.checked)} />
+                  忽略大小写
+                </label>
+              </>
+            )}
+
+            {/* Structured Data Options */}
+            {effectiveFormat === 'structured_data' && (
+              <>
+                <select
+                  value={structuredSubDemo}
+                  onChange={(e) => setStructuredSubDemo(e.target.value as 'json' | 'xml' | 'yaml' | 'csv')}
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="示例子格式"
+                  title="选择内置示例格式"
+                >
+                  <option value="json">示例: JSON</option>
+                  <option value="xml">示例: XML</option>
+                  <option value="yaml">示例: YAML</option>
+                  <option value="csv">示例: CSV</option>
+                </select>
+                <select
+                  value={arrayMatchMode}
+                  onChange={(e) => setArrayMatchMode(e.target.value as 'positional' | 'by_key' | 'unordered')}
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="数组匹配策略"
+                >
+                  <option value="positional">数组按位置</option>
+                  <option value="by_key">数组按主键</option>
+                  <option value="unordered">数组忽略顺序</option>
+                </select>
+                {arrayMatchMode === 'by_key' && (
+                  <input
+                    type="text"
+                    value={arrayKeyField}
+                    onChange={(e) => setArrayKeyField(e.target.value)}
+                    placeholder="数组键字段 (如 code)"
+                    className="w-28 px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  />
+                )}
+                <input
+                  type="text"
+                  value={csvPrimaryKey}
+                  onChange={(e) => setCsvPrimaryKey(e.target.value)}
+                  placeholder="CSV 主键列 (逗号分隔)"
+                  className="w-36 px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                />
+                <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={ignoreKeyOrder} onChange={(e) => setIgnoreKeyOrder(e.target.checked)} />
+                  忽略键序
+                </label>
+                <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={xmlIgnoreComments} onChange={(e) => setXmlIgnoreComments(e.target.checked)} />
+                  忽略 XML 注释
+                </label>
+              </>
+            )}
+
+            {/* Image Options */}
+            {effectiveFormat === 'image' && (
+              <>
+                <select
+                  value={imageMode}
+                  onChange={(e) =>
+                    setImageMode(
+                      e.target.value as 'visual_content' | 'strict_pixel' | 'aligned_visual' | 'ocr_text'
+                    )
+                  }
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="图像对比模式"
+                >
+                  <option value="visual_content">视觉内容模式</option>
+                  <option value="strict_pixel">严格像素模式</option>
+                  <option value="aligned_visual">对齐视觉模式</option>
+                  <option value="ocr_text">图文 OCR 模式</option>
+                </select>
+                <label className="inline-flex items-center gap-1.5 text-slate-700 font-mono tabular-nums">
+                  <span>阈值 {pixelThreshold}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={60}
+                    value={pixelThreshold}
+                    onChange={(e) => setPixelThreshold(Number(e.target.value))}
+                    className="w-20 accent-[#2563eb]"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={ignoreAlpha} onChange={(e) => setIgnoreAlpha(e.target.checked)} />
+                  忽略 Alpha 通道
+                </label>
+              </>
+            )}
+
+            {/* Markdown Options */}
+            {effectiveFormat === 'markdown' && (
+              <>
+                <select
+                  value={mdMode}
+                  onChange={(e) =>
+                    setMdMode(e.target.value as 'comprehensive' | 'source_only' | 'structural' | 'rendered')
+                  }
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="Markdown 对比模式"
+                >
+                  <option value="comprehensive">综合三层比对</option>
+                  <option value="source_only">仅源码层</option>
+                  <option value="structural">仅结构 AST 层</option>
+                  <option value="rendered">仅渲染效果层</option>
+                </select>
+                <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mdIgnoreFormattingOnly}
+                    onChange={(e) => setMdIgnoreFormattingOnly(e.target.checked)}
+                  />
+                  折叠仅格式差异
+                </label>
+              </>
+            )}
+
+            {/* Code Options */}
+            {effectiveFormat === 'code' && (
+              <>
+                <select
+                  value={codeMode}
+                  onChange={(e) =>
+                    setCodeMode(
+                      e.target.value as 'ast_structural' | 'standard' | 'ignore_comments' | 'ignore_format'
+                    )
+                  }
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="代码对比模式"
+                >
+                  <option value="ast_structural">AST / 结构语义模式</option>
+                  <option value="standard">标准全量模式</option>
+                  <option value="ignore_comments">忽略注释模式</option>
+                  <option value="ignore_format">忽略空白格式模式</option>
+                </select>
+                <select
+                  value={codeLang}
+                  onChange={(e) => setCodeLang(e.target.value)}
+                  className="px-2 py-1 text-[12px] border border-slate-300 bg-white rounded-[3px]"
+                  aria-label="编程语言"
+                >
+                  <option value="auto">语言: 自动识别</option>
+                  <option value="python">Python (原生 AST)</option>
+                  <option value="typescript">TypeScript</option>
+                  <option value="javascript">JavaScript</option>
+                  <option value="java">Java</option>
+                  <option value="go">Go</option>
+                  <option value="rust">Rust</option>
+                  <option value="cpp">C / C++</option>
+                  <option value="sql">SQL</option>
+                  <option value="html">HTML</option>
+                  <option value="css">CSS</option>
+                  <option value="shell">Shell</option>
+                </select>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {detecting && (
+              <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                识别格式中…
+              </span>
+            )}
+            {detection && !detection.compatible && (
+              <span className="text-[11px] text-red-700 inline-flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {detection.baseline.spoofingReason ||
+                  detection.target?.spoofingReason ||
+                  '双侧格式不兼容或暂不支持'}
+              </span>
+            )}
+            {detection?.compatible && detection.baseline.formatFamily === 'pdf' && onSwitchToPdf ? (
+              <button
+                type="button"
+                onClick={() => onSwitchToPdf(baselineFile || undefined, targetFile || undefined)}
+                className="px-4 py-1.5 bg-[#2563eb] text-white text-[12.5px] font-medium rounded-[3px] hover:bg-blue-700 inline-flex items-center gap-1.5"
+              >
+                <span>进入 PDF 专业对比工作台</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  running ||
+                  !baselineFile ||
+                  !targetFile ||
+                  (detection != null && !detection.compatible)
+                }
+                onClick={() => void handleRunCompare()}
+                className="px-4 py-1.5 bg-[#2563eb] text-white text-[12.5px] font-medium rounded-[3px] hover:bg-blue-700 disabled:opacity-40 inline-flex items-center gap-1.5"
+              >
+                {running ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
+                <span>{running ? '执行引擎比对中…' : '开始比对'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {errorMsg && (
+          <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 text-red-800 text-[12px] flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+      </section>
+
+      {/* Result KPI Strip + Split Viewer & Unified Inspector */}
+      {result && verdictStyle && (() => {
+        const totalDiffs = result.differences.length;
+        const effectiveDiffs = result.differences.filter((d) => d.noiseTier !== 'ignorable').length;
+        const highCritCount = result.differences.filter(
+          (d) => d.severity === 'critical' || d.severity === 'high'
+        ).length;
+        const medCount = result.differences.filter((d) => d.severity === 'medium').length;
+        const lowCount = result.differences.filter(
+          (d) => d.severity === 'low' || d.severity === 'info'
+        ).length;
+        const elapsedMs =
+          typeof result.summary?.elapsedMs === 'number' ? result.summary.elapsedMs : null;
+        const subformatLabel =
+          result.extensions.structured_data?.payload?.subformat ||
+          result.extensions.code?.payload?.language ||
+          null;
+
+        return (
+          <>
+            <section className="glass-panel rounded-none">
+              <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border-strong/75">
+                <div className="px-5 py-4 space-y-1">
+                  <div className="wb-meta">最终裁定</div>
+                  <div className={`wb-kpi-value text-[21px] ${verdictStyle.text}`}>
+                    {result.verdictLabel}
+                  </div>
+                  <div className="wb-meta font-mono text-[11px]">{result.verdict} · Fail-Closed</div>
+                </div>
+                <div className="px-5 py-4 space-y-1">
+                  <div className="wb-meta">有效差异总数</div>
+                  <div className="wb-kpi-value text-[21px] text-ink-900 tabular-nums">
+                    {effectiveDiffs}
+                    <span className="wb-meta font-normal ml-1.5">/ {totalDiffs} 项</span>
+                  </div>
+                  <div className="wb-meta font-mono text-[11px] tabular-nums">
+                    严重/高 {highCritCount} · 中 {medCount} · 低/提示 {lowCount}
+                  </div>
+                </div>
+                <div className="px-5 py-4 space-y-1">
+                  <div className="wb-meta">检测覆盖状态</div>
+                  <div className="wb-kpi-value text-[19px] text-ink-900 flex items-center gap-1.5">
+                    {result.coverage.isComplete ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    )}
+                    <span>{result.coverage.isComplete ? '完整覆盖' : '部分降级 / 未检'}</span>
+                  </div>
+                  <div className="wb-meta text-[11px] truncate">
+                    {result.coverage.uninspectedRegions.length > 0
+                      ? `未检区 ${result.coverage.uninspectedRegions.length} 项`
+                      : result.coverage.limitations.length > 0
+                        ? result.coverage.limitations[0]
+                        : '全部检测模块正常执行'}
+                  </div>
+                </div>
+                <div className="px-5 py-4 space-y-1">
+                  <div className="wb-meta">引擎与格式</div>
+                  <div className="text-[14px] font-semibold text-ink-900 font-mono truncate">
+                    {result.engineId} · v{result.engineVersion}
+                  </div>
+                  <div className="wb-meta font-mono tabular-nums text-[11px]">
+                    {elapsedMs != null
+                      ? elapsedMs >= 1000
+                        ? `${(elapsedMs / 1000).toFixed(2)}s · `
+                        : `${elapsedMs}ms · `
+                      : ''}
+                    {result.formatFamily}
+                    {subformatLabel ? `/${subformatLabel}` : ''}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="grid grid-cols-1 xl:grid-cols-12 border border-slate-200 bg-white rounded-none min-h-[580px]">
+              <div className="xl:col-span-8 border-b xl:border-b-0 xl:border-r border-slate-200 min-h-[480px] max-h-[760px] flex flex-col">
+                {renderViewer()}
+              </div>
+              <div className="xl:col-span-4 min-h-[420px] max-h-[760px] flex flex-col">
+                <UnifiedDiffInspector
+                  result={result}
+                  selectedDiffId={selectedDiff?.diffId ?? null}
+                  onSelectDiff={(diff) => setSelectedDiff(diff)}
+                  onReviewDiff={handleReviewDiff}
+                />
+              </div>
+            </section>
+          </>
+        );
+      })()}
+    </div>
+  );
+};

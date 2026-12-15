@@ -1,6 +1,6 @@
 {
-  "name": "保险电子保单合同比对与排障修复工作台",
-  "description": "针对保险核心系统承保XML生成电子保单PDF的打印服务商与打印平台差异对比、缺陷排障定位、模板修复代码生成与批量自动化回归测试工作台",
+  "name": "瑞智核芯 • 智核比对（IntelliDiff）",
+  "description": "瑞智核芯 • 智核比对（RZCore · IntelliDiff）：多格式文档与内容差异比对、双版 PDF 精准坐标定位、语义核验与批量自动化回归工作台",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

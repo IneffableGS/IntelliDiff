@@ -39,13 +39,17 @@ import {
 } from './types/contract';
 import { PdfSlotProgress, ThreeWayUploadPanel } from './components/ThreeWayUploadPanel';
 import {
+  COMPARE_NEW_PATH,
+  COMPARE_PDF_PATH,
   CONTRACTS_ALIAS_PATH,
   LOGIN_PATH,
   TAB_PATH,
   WorkbenchTab,
   initialWorkbenchPath,
   isAnalyticsAliasPath,
+  isCompareNewPath,
   isContractsAliasPath,
+  multiFormatRouteFromPath,
   normalizePath,
   tabFromPath,
 } from './workbenchRoutes';
@@ -56,12 +60,20 @@ import {
   PdfCompareTask,
 } from './types/pdfCompare';
 import {
+  DEFAULT_PHASE1_CAPABILITIES,
+  PlatformCapabilitiesResponse,
+  UnifiedComparisonResult,
+  adaptPdfTaskToUnifiedResult,
+} from './types/unifiedCompare';
+import { viewerRegistry } from './utils/viewerRegistry';
+import {
   filterSidebarEngineDiffs,
   mapEngineCoreChecksToThreeWay,
   resolveArchiveIdentityPayload,
   resolveCompareVerdictDisplay,
 } from './utils/pdfCompareHelpers';
 import { RealPdfDualViewer } from './components/RealPdfDualViewer';
+import { MultiFormatWorkbench } from './components/MultiFormatWorkbench';
 import { ComparisonJsonPanel } from './components/ComparisonJsonPanel';
 import { AiObservabilityPanel } from './components/AiObservabilityPanel';
 import { EngineV31AuditPanel } from './components/EngineV31AuditPanel';
@@ -75,13 +87,12 @@ import { defaultCoreFieldKeys } from './utils/coreFields';
 import { LoginPage } from './components/LoginPage';
 import { OperatorIdentityBar } from './components/OperatorIdentityBar';
 import { AuditLogsModal } from './components/AuditLogsModal';
+import { AppShell, AppShellStatusBarInfo } from './components/AppShell';
+import type { SidebarNavItem } from './components/SidebarNav';
 import { Layers, Loader2, ScrollText, Terminal } from 'lucide-react';
 import {
-  DirectoryEdgeScrims,
-  DirectoryFloatingPillNav,
   DirectoryFooter,
   GlassIconBadge,
-  OpticalDepthBackdrop,
   ScrollReveal,
   WorkbenchStepsStrip,
 } from './components/DirectoryPrimitives';
@@ -214,14 +225,38 @@ export default function App() {
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [savingRecord, setSavingRecord] = useState<boolean>(false);
   const [saveRecordFormOpen, setSaveRecordFormOpen] = useState<boolean>(false);
-  const [topbarScrolled, setTopbarScrolled] = useState<boolean>(false);
+  const [focusMode, setFocusMode] = useState<boolean>(false);
+  const [platformCapabilities, setPlatformCapabilities] =
+    useState<PlatformCapabilitiesResponse>(DEFAULT_PHASE1_CAPABILITIES);
+  const [capabilitiesStatus, setCapabilitiesStatus] = useState<
+    'loading' | 'live' | 'fallback_offline' | 'denied'
+  >('loading');
 
   useEffect(() => {
-    const onScroll = () => setTopbarScrolled(window.scrollY > 24);
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+    if (!authSession) return;
+    let cancelled = false;
+    setCapabilitiesStatus('loading');
+    void apiJson<{ data?: PlatformCapabilitiesResponse }>('/api/v1/compare/capabilities')
+      .then(({ response, data }) => {
+        if (cancelled) return;
+        if (response.ok && data?.data?.engines?.length) {
+          setPlatformCapabilities(data.data);
+          setCapabilitiesStatus('live');
+        } else if (response.status === 401 || response.status === 403) {
+          setCapabilitiesStatus('denied');
+        } else {
+          setCapabilitiesStatus('fallback_offline');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCapabilitiesStatus('fallback_offline');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authSession]);
 
   const [oldPdf, setOldPdf] = useState<UploadedPdfDoc | null>(null);
   const [newPdf, setNewPdf] = useState<UploadedPdfDoc | null>(null);
@@ -1595,22 +1630,115 @@ export default function App() {
     setSaveRecordFormOpen(true);
   };
 
-  const navItems = [
-    { id: 'visual' as const, label: '对比验证' },
-    { id: 'batch' as const, label: '批量任务' },
-    { id: 'reconciliation' as const, label: '验收台账' },
-    { id: 'settings' as const, label: '系统设置' },
-    { id: 'roadmap' as const, label: '更新日志' },
-  ];
+  const [multiFormatResult, setMultiFormatResult] = useState<UnifiedComparisonResult | null>(null);
 
-  const exportEnabled =
-    activeTab === 'reconciliation' && selectedExportIds.length > 0;
-  const exportTitle =
-    activeTab !== 'reconciliation'
-      ? '仅在「验收台账」页可导出'
-      : selectedExportIds.length === 0
-        ? '请先勾选待导出的文档记录'
-        : `导出已选 ${selectedExportIds.length} 份记录`;
+  const handleSidebarNavigate = (item: SidebarNavItem) => {
+    if (item.tab !== 'visual' && focusMode) {
+      setFocusMode(false);
+    }
+    if (item.tab === 'reconciliation') {
+      openLedger('records');
+      return;
+    }
+    if (item.group === 'compare') {
+      go(item.path);
+      return;
+    }
+    setActiveTab(item.tab);
+  };
+
+  const activeMultiFormatMode = multiFormatRouteFromPath(routePath);
+  const activePdfEngine =
+    platformCapabilities.engines.find((e) => e.formatFamilies.includes('pdf')) ||
+    platformCapabilities.engines[0];
+  const activeEngineCount = platformCapabilities.engines.length;
+  const activeEngineLabel = activePdfEngine
+    ? `${activePdfEngine.engineId} · ${activePdfEngine.engineVersion}`
+    : 'pdf_v31 · engine-v3.1-recovery-rc1';
+  const activePdfViewer = viewerRegistry.get('pdf');
+
+  const sidebarEngineStatusText = (() => {
+    if (capabilitiesStatus === 'loading') return '正在探测后端引擎能力…';
+    if (capabilitiesStatus === 'denied') return '引擎能力受权限限制（403）';
+    if (capabilitiesStatus === 'fallback_offline') return '后端能力未连通（本地默认配置）';
+    return activeEngineCount > 1
+      ? `${activeEngineCount} 大格式引擎已连通`
+      : activePdfEngine
+        ? `PDF 引擎 (${activePdfEngine.engineVersion}) 已连通`
+        : '比对引擎已连通';
+  })();
+
+  // Display-only projection of legacy `/api/v1/pdf-compare/*` task into unified-diff-protocol-v1.0
+  const unifiedEngineProjection = useMemo(
+    () => (effectiveEngineTask ? adaptPdfTaskToUnifiedResult(effectiveEngineTask) : null),
+    [effectiveEngineTask]
+  );
+
+  const routeBreadcrumb: { group: string; title: string } = (() => {
+    if (activeTab === 'visual') {
+      if (activeMultiFormatMode === 'auto') return { group: '对比工作区', title: '新建多格式对比' };
+      if (activeMultiFormatMode === 'image') return { group: '对比工作区', title: '图片视觉对比' };
+      if (activeMultiFormatMode === 'text') return { group: '对比工作区', title: '纯文本对比' };
+      if (activeMultiFormatMode === 'markdown') return { group: '对比工作区', title: 'Markdown 文档对比' };
+      if (activeMultiFormatMode === 'code') return { group: '对比工作区', title: '多语言代码对比' };
+      if (activeMultiFormatMode === 'structured_data') return { group: '对比工作区', title: '结构化数据对比' };
+      return { group: '对比工作区', title: activePdfViewer?.displayName || '双版文档对比' };
+    }
+    if (activeTab === 'batch') return { group: '质量与运维', title: '批量任务' };
+    if (activeTab === 'reconciliation') return { group: '质量与运维', title: '验收台账' };
+    if (activeTab === 'settings') return { group: '系统与文档', title: '系统设置' };
+    if (activeTab === 'methodology') return { group: '系统与文档', title: '实施指南' };
+    return { group: '系统与文档', title: '更新日志' };
+  })();
+
+  const multiFormatDurationMs =
+    typeof multiFormatResult?.summary?.elapsedMs === 'number'
+      ? multiFormatResult.summary.elapsedMs
+      : null;
+  const shellStatusBar: AppShellStatusBarInfo | null =
+    activeTab === 'visual'
+      ? activeMultiFormatMode !== null
+        ? {
+            formatLabel: routeBreadcrumb.title,
+            engineLabel: multiFormatResult
+              ? `${multiFormatResult.engineId} · v${multiFormatResult.engineVersion}`
+              : capabilitiesStatus === 'live'
+                ? `${activeEngineCount} 大原生引擎就绪`
+                : '多格式引擎（未连通）',
+            statusText: multiFormatResult
+              ? `最新裁定：${multiFormatResult.verdictLabel} (${multiFormatResult.verdict}) · 差异 ${multiFormatResult.differences.length} 项`
+              : '就绪 · 上传基准与目标文件或加载内置示例',
+            durationText:
+              multiFormatDurationMs != null
+                ? multiFormatDurationMs >= 1000
+                  ? `${(multiFormatDurationMs / 1000).toFixed(2)}s`
+                  : `${multiFormatDurationMs}ms`
+                : undefined,
+          }
+        : {
+            formatLabel: 'PDF 文档',
+            engineLabel:
+              capabilitiesStatus === 'live'
+                ? activeEngineLabel
+                : `${activeEngineLabel}（未连通）`,
+            statusText:
+              enginePhase === 'running'
+                ? engineProgressText || '双版引擎比对中…'
+                : enginePhase === 'failed'
+                  ? '比对异常（Fail-Closed）'
+                  : unifiedEngineProjection
+                    ? `最新裁定：${unifiedEngineProjection.verdictLabel} (${unifiedEngineProjection.verdict})`
+                    : hasUploadedPdf
+                      ? '文档已加载，等待双版比对'
+                      : '就绪 · 等待上传基准与目标文档',
+            durationText:
+              compareDurationMs != null
+                ? compareDurationMs >= 1000
+                  ? `${(compareDurationMs / 1000).toFixed(1)}s`
+                  : `${compareDurationMs}ms`
+                : undefined,
+          }
+      : null;
 
   const handleLogout = () => {
     void apiJson('/api/v1/sessions/current', { method: 'DELETE' }).catch(() => {});
@@ -1636,55 +1764,44 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-transparent relative text-ink-700 font-sans antialiased overflow-x-clip">
-      <OpticalDepthBackdrop />
-      <DirectoryEdgeScrims />
-      <header className={`wb-topbar ${topbarScrolled ? 'is-scrolled' : ''}`}>
-        <div className="mx-auto w-full max-w-[1440px] px-4 sm:px-6 lg:px-10">
-          <div className="grid grid-cols-[1fr_auto] lg:grid-cols-[1fr_auto_1fr] items-center gap-x-3 gap-y-1.5 py-2.5 lg:py-0 lg:h-16">
-            <button
-              type="button"
-              onClick={() => setActiveTab('visual')}
-              className="wb-topbar-brand justify-self-start min-w-0 lg:col-start-1 lg:row-start-1"
-              title="返回对比验证"
-            >
-              <img
-                src="/assets/rui-insurance-logo.jpg"
-                alt="瑞智核芯"
-                className="wb-topbar-logo"
-              />
-              <span aria-hidden="true" className="wb-topbar-sep" />
-              <span className="wb-topbar-title">瑞智核芯 • 通用文档比对</span>
-            </button>
+    <>
+      <AppShell
+        activeTab={activeTab}
+        routePath={routePath}
+        breadcrumbGroup={routeBreadcrumb.group}
+        pageTitle={routeBreadcrumb.title}
+        fullWidthContent={activeTab === 'visual'}
+        showFocusToggle={activeTab === 'visual'}
+        focusMode={focusMode}
+        onToggleFocusMode={() => setFocusMode((v) => !v)}
+        onNavigate={handleSidebarNavigate}
+        engineStatusText={sidebarEngineStatusText}
+        statusBar={shellStatusBar}
+        topRightSlot={
+          <OperatorIdentityBar
+            embedded
+            identity={operatorIdentity}
+            onChangeIdentity={setOperatorIdentity}
+            adminTokenRequired={adminTokenRequired}
+            onLogout={handleLogout}
+            authUsername={authSession?.username}
+            authRole={authSession?.role}
+          />
+        }
+      >
+        {activeTab === 'visual' && activeMultiFormatMode !== null && (
+          <MultiFormatWorkbench
+            initialFormat={activeMultiFormatMode}
+            onResultChange={setMultiFormatResult}
+            onSwitchToPdf={(baseFile, targFile) => {
+              go(COMPARE_PDF_PATH);
+              if (baseFile) void handleUploadOldPdf(baseFile);
+              if (targFile) void handleUploadNewPdf(targFile);
+            }}
+          />
+        )}
 
-            <div className="col-span-2 row-start-2 w-full lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:w-auto lg:justify-self-center">
-              <DirectoryFloatingPillNav
-                items={navItems}
-                activeId={activeTab}
-                onSelect={(tab) => {
-                  if (tab === 'reconciliation') openLedger('records');
-                  else setActiveTab(tab);
-                }}
-              />
-            </div>
-
-            <div className="justify-self-end col-start-2 row-start-1 lg:col-start-3 lg:row-start-1">
-              <OperatorIdentityBar
-                embedded
-                identity={operatorIdentity}
-                onChangeIdentity={setOperatorIdentity}
-                adminTokenRequired={adminTokenRequired}
-                onLogout={handleLogout}
-                authUsername={authSession?.username}
-                authRole={authSession?.role}
-              />
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <main className="relative mx-auto w-full max-w-[var(--layout-max-w)] px-4 sm:px-8 lg:px-10 pt-28 lg:pt-24 pb-24 space-y-8 sm:space-y-9">
-        {activeTab === 'visual' && (() => {
+        {activeTab === 'visual' && activeMultiFormatMode === null && (() => {
           const isDualReady = Boolean(oldPdf && newPdf);
           const compareEngineLabel = currentSnapshotPreview.hasLocalOcrPreview
             ? '本地 OCR 预览'
@@ -1773,6 +1890,8 @@ export default function App() {
                 onChangeDocumentType={setSelectedDocumentType}
                 llmEnabled={taskLlmEnabled}
                 onToggleLlmEnabled={setTaskLlmEnabled}
+                forceExpanded={isCompareNewPath(routePath)}
+                activeEngineLabel={activeEngineLabel}
                 onUploadOldPdf={handleUploadOldPdf}
                 onUploadNewPdf={handleUploadNewPdf}
                 onRetryOldPdf={() => {
@@ -2100,9 +2219,9 @@ export default function App() {
           onOpenMethodology={() => setActiveTab('methodology')}
           onSelectTab={setActiveTab}
         />
-      </main>
+      </AppShell>
 
       <AuditLogsModal open={auditModalOpen} onClose={() => setAuditModalOpen(false)} />
-    </div>
+    </>
   );
 }

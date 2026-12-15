@@ -15,6 +15,8 @@ JSON_NOT_NULL_COLUMNS: tuple[tuple[str, str], ...] = (
     ("workbench_settings", "llm_assist_json"),
     ("workbench_settings", "focus_fields"),
     ("pdf_compare_tasks", "reviews_json"),
+    ("compare_tasks", "options_json"),
+    ("compare_tasks", "reviews_json"),
     ("audit_logs", "detail"),
     ("verification_records", "stats"),
     ("verification_records", "vision_models_used"),
@@ -26,6 +28,7 @@ JSON_NULLABLE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("verification_records", "compare_diffs_snapshot"),
     ("verification_records", "v31_contract_json"),
     ("pdf_compare_tasks", "result_json"),
+    ("compare_tasks", "unified_result_json"),
 )
 
 UNIQUE_INDEX_PREFLIGHT: tuple[tuple[str, str, str, bool], ...] = (
@@ -64,6 +67,7 @@ def register_all_models(base: type[DeclarativeBase]) -> None:
         BatchJobRow,
         QingcloudPdfDownloadRow,
     )
+    from app.models.compare import CompareTaskRow  # noqa: F401
     from app.models.governance import IgnoreRuleRow  # noqa: F401
     from app.models.identity import ServiceAccountRow, SessionRow, UserRow  # noqa: F401
     from app.models.pdf_compare import PdfCompareTaskRow  # noqa: F401

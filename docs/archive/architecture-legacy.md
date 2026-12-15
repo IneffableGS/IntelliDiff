@@ -1,4 +1,6 @@
-# 架构与运行方式
+# 架构与运行方式（历史旧版快照 — 已过期）
+
+> **权威提示（2026-12-14 事实审计注记）**：本文件为早期历史快照，其中多项描述已与当前代码事实不符（包括：`ppf/new/` 移动源 PDF 归档、`RapidOCR` 未使用、`X-Operator-Name` 与 `ADMIN_ACCESS_TOKEN` 等均已在后续版本中废止或替代）。请以仓库根目录 [ARCHITECTURE.md](../ARCHITECTURE.md)、[AGENTS.md](../AGENTS.md) 及 `docs/audit/` 下最新审计报告为准，后续将随文档治理正式归档至 `docs/archive/`。
 
 已确认的边界：
 

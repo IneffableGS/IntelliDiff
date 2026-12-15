@@ -31,6 +31,8 @@ interface ThreeWayUploadPanelProps {
   onChangeDocumentType?: (next: DocumentTypeOption) => void;
   llmEnabled?: boolean;
   onToggleLlmEnabled?: (next: boolean) => void;
+  forceExpanded?: boolean;
+  activeEngineLabel?: string;
 }
 
 function UploadProgress({
@@ -104,18 +106,19 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
   onChangeDocumentType,
   llmEnabled = true,
   onToggleLlmEnabled,
+  forceExpanded = false,
+  activeEngineLabel = 'pdf_v31 · engine-v3.1-recovery-rc1',
 }) => {
   const [expanded, setExpanded] = useState(true);
   const [dragTarget, setDragTarget] = useState<'old' | 'new' | null>(null);
 
   const isDualReady = Boolean(oldPdf && newPdf);
-  const isSingleSide = Boolean(oldPdf) !== Boolean(newPdf);
   const hasAnyCustomPdf = Boolean(oldPdf || newPdf);
   const pageDelta = isDualReady && oldPdf && newPdf ? newPdf.pageCount - oldPdf.pageCount : 0;
 
   useEffect(() => {
-    setExpanded(!isDualReady);
-  }, [isDualReady, oldPdf?.fileName, oldPdf?.pageCount, newPdf?.fileName, newPdf?.pageCount]);
+    setExpanded(forceExpanded || !isDualReady);
+  }, [forceExpanded, isDualReady, oldPdf?.fileName, oldPdf?.pageCount, newPdf?.fileName, newPdf?.pageCount]);
 
   const handleDrop = (
     e: React.DragEvent<HTMLLabelElement>,
@@ -185,13 +188,17 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
         ) : (
         <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
-            <h2 className="wb-subtitle">双版对比文件</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="wb-subtitle">双版对比文件</h2>
+              <span className="wb-badge wb-badge-brand">已启用：PDF</span>
+              <span className="wb-mono text-[12px] text-ink-500">引擎 {activeEngineLabel}</span>
+            </div>
             <p className="wb-meta text-ink-600">
               {isDualReady
                 ? '两版 PDF 已就绪。可收起为文件条，或在此更换文件。'
                 : hasAnyCustomPdf
                   ? '目前只有一侧 PDF，已进入单边预览态；上传另一侧 PDF 后即可开始双版本比对。'
-                  : '请分别拖入或选择基准文档与目标文档（当前支持各类 PDF，后续扩展图片与多格式文档）。'}
+                  : '请分别拖入或选择基准文档与目标文档（按文件内容签名严格校验 %PDF；TXT / Markdown / 结构化数据 / 图片 / 代码将在 Phase 2–3 分阶段接入）。'}
             </p>
           </div>
 

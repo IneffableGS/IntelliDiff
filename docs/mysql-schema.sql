@@ -287,6 +287,40 @@ CREATE TABLE IF NOT EXISTS pdf_compare_tasks (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='打印服务商与打印平台 PDF 比对任务';
 
+-- Phase 1A 统一多格式比对任务主表（ADR-0001）：PDF 委托任务仅存索引与归属元数据（unified_result_json=NULL），避免大 JSON 双写。
+CREATE TABLE IF NOT EXISTS compare_tasks (
+  id                  VARCHAR(40)   NOT NULL,
+  source_table        VARCHAR(40)   NOT NULL DEFAULT 'compare_tasks',
+  source_task_id      VARCHAR(64)   NOT NULL DEFAULT '',
+  format_family       VARCHAR(32)   NOT NULL,
+  engine_id           VARCHAR(64)   NOT NULL,
+  engine_version      VARCHAR(64)   NOT NULL DEFAULT '',
+  compare_mode        VARCHAR(32)   NOT NULL DEFAULT 'standard',
+  status              VARCHAR(32)   NOT NULL DEFAULT 'queued',
+  verdict             VARCHAR(32)   NOT NULL DEFAULT 'INCOMPLETE',
+  baseline_file_name  VARCHAR(300)  NOT NULL DEFAULT '',
+  target_file_name    VARCHAR(300)  NOT NULL DEFAULT '',
+  baseline_size       INT           NOT NULL DEFAULT 0,
+  target_size         INT           NOT NULL DEFAULT 0,
+  baseline_sha256     VARCHAR(64)   NOT NULL DEFAULT '',
+  target_sha256       VARCHAR(64)   NOT NULL DEFAULT '',
+  created_by          VARCHAR(200)  NOT NULL DEFAULT 'system',
+  options_json        JSON          NOT NULL,
+  unified_result_json JSON          NULL,
+  reviews_json        JSON          NOT NULL,
+  error_message       TEXT          NOT NULL,
+  created_at          DATETIME(6)   NOT NULL,
+  updated_at          DATETIME(6)   NOT NULL,
+  finished_at         DATETIME(6)   NULL,
+  PRIMARY KEY (id),
+  KEY ix_compare_tasks_format_family (format_family),
+  KEY ix_compare_tasks_status (status),
+  KEY ix_compare_tasks_source_ref (source_table, source_task_id),
+  KEY ix_compare_tasks_format_status (format_family, status),
+  KEY ix_compare_tasks_created_by_at (created_by, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='统一多格式内容对比任务主表（Phase 1A / ADR-0001）';
+
 -- 工作台设置：关注字段、是否定时、首次执行时间、执行间隔（分钟）、扫描前缀、旧合同源模式、告警与本地原件保留天数。全表一行。
 -- 前端设置页不再暴露 TTL；file_retention_days 仍由后端清理任务读取。
 CREATE TABLE IF NOT EXISTS workbench_settings (

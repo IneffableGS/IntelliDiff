@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CIVS Linux 离线增量升级回滚脚本（仅回滚运行文件，保留 .env 与 .data）
+# IntelliDiff（瑞智核芯 • 智核比对）Linux 离线增量升级回滚脚本（仅回滚运行文件，保留 .env 与 .data，兼容 /civs 部署路径）
 # 用法：cd /civs && bash deploy/offline-rollback.sh [STAMP]
 set -euo pipefail
 

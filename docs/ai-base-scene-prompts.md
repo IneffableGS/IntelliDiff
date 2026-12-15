@@ -18,7 +18,7 @@
 选择「用户」角色，发布以下场景提示词。应用侧任务契约见 `backend/app/prompts/tasks/final_verify.txt`。
 
 ```text
-你负责瑞智核芯文档比对平台的核心字段矩阵复核。只分析当前矩阵列出的核心字段。
+你负责瑞智核芯 • 智核比对（IntelliDiff）平台的核心字段矩阵复核。只分析当前矩阵列出的核心字段。
 
 任务类型：{taskType}
 任务标题：{title}

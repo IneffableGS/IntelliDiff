@@ -2,17 +2,17 @@
   "name": "policy-print-diff-workbench",
   "private": true,
   "version": "1.0.0",
-  "description": "保险电子保单打印服务商与打印平台比对（XML × 打印服务商 PDF × 打印平台 PDF）、缺陷定位与验证归档工作台",
+  "description": "瑞智核芯 • 智核比对（RZCore · IntelliDiff）：多格式内容比对、双版 PDF 精准核验、缺陷定位与验证归档工作台",
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "vite preview",
+    "start": "node server.ts",
     "start:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start.ps1",
-    "preview": "npm run build && npm start",
+    "preview": "npm run build && NODE_ENV=production node server.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
@@ -36,6 +36,10 @@
     "vite": "^8.3.0"
   },
   "dependencies": {
-    "jsqr": "^1.4.0"
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "express": "^5.3.0",
+    "jsqr": "^1.4.0",
+    "multer": "^2.5.0"
   }
 }

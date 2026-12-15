@@ -15,7 +15,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 command -v flock >/dev/null
 exec 8>>/run/lock/civs-offline-service.lock
-flock -w 180 8 || { echo "已有 CIVS 部署或重启正在执行。" >&2; exit 1; }
+flock -w 180 8 || { echo "已有 IntelliDiff 部署或重启正在执行。" >&2; exit 1; }
 
 if [ "$ACTION" = deploy ]; then
   bash "$ROOT/deploy/offline-install.sh" --prepare-runtime 8>&-
@@ -61,7 +61,7 @@ run_start --release-port
 if [ "$ACTION" = deploy ]; then
   mkdir -p "$ROOT/.data/diagnostics"
   (
-    flock -w 15 9 || { echo "旧 CIVS 启动流程仍在运行。" >&2; exit 1; }
+    flock -w 15 9 || { echo "旧 IntelliDiff 启动流程仍在运行。" >&2; exit 1; }
     bash "$ROOT/deploy/offline-install.sh" 8>&- 9>&-
   ) 9>>"$ROOT/.data/diagnostics/start.lock"
   run_start --release-port
@@ -69,6 +69,6 @@ fi
 
 systemctl enable "$UNIT"
 if ! systemctl start "$UNIT" || ! run_start --wait-ready "$UNIT"; then
-  echo "CIVS 未就绪，请查看 journalctl -u $UNIT -b -n 80 --no-pager 和 $ROOT/.data/diagnostics/server.log。" >&2
+  echo "IntelliDiff 未就绪，请查看 journalctl -u $UNIT -b -n 80 --no-pager 和 $ROOT/.data/diagnostics/server.log。" >&2
   exit 1
 fi

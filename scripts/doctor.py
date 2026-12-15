@@ -504,7 +504,7 @@ def render_report(session: dict) -> str:
     infos = [item["message"] for item in findings if item["level"] == "info"]
     conclusion = "已中止" if blockers else "可启动"
     lines = [
-        "Print-Platform 启动诊断",
+        "IntelliDiff（瑞智核芯 • 智核比对）启动诊断",
         f"时间：{session.get('startedAt', '')}",
         f"配置：{session.get('profile', '')}",
         f"结论：{conclusion}",
@@ -634,7 +634,7 @@ def run_post(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="检查 Print-Platform 能否在这台机器启动")
+    parser = argparse.ArgumentParser(description="检查 IntelliDiff（瑞智核芯 • 智核比对）能否在这台机器启动")
     sub = parser.add_subparsers(dest="command", required=True)
 
     pre = sub.add_parser("pre")

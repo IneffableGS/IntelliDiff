@@ -267,7 +267,7 @@ def _render_html_report(
         ".diff-text{font-size:12px;color:#334155;word-break:break-all}"
         ".doc-evidence{margin-top:8px;padding:8px 10px;border-radius:6px;background:#f1f5fb;border:1px dashed #cbd5e1;font-size:11.5px;color:#334155}"
         "</style></head><body><div class='wrap'>"
-        f"<header><h1>瑞智核芯 · 双版文档比对证据导出报告</h1>"
+        f"<header><h1>瑞智核芯 • 智核比对（IntelliDiff）双版文档比对证据导出报告</h1>"
         f"<div class='sub'>导出时间：{_escape(now_str)} ｜ 文档记录数：{len(records)} 份</div></header>"
         f"{''.join(sections)}</div></body></html>"
     )

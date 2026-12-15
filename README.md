@@ -1,8 +1,10 @@
-# 瑞智核芯 • 通用文档比对工作台
+# 瑞智核芯 • 智核比对（IntelliDiff）
 
-面向各类 PDF（后续可扩展图片与其他格式文档）的通用双版比对 Web 工作台：对 **基准文档** 与 **目标文档** 执行高精度、低资源、可审计、Fail-Closed 的双版本差异检测，支持「自动识别 / 通用文档 / 电子保单 / 产品说明书」策略插件，精准定位差异并归档验证记录。
+**RZCore · IntelliDiff**（中文简称：**智核比对**，英文简称：**IDiff**）是面向多格式内容对比与差异验证演进的统一 Web 工作台：当前已完整落地 **PDF 双版高精度比对引擎（`engine-v3.1-recovery-rc1`）**、**统一对比平台底座（`/api/v1/compare/*`、`unified-diff-protocol-v1.0`、格式识别注册表、资源预算守卫、左侧可折叠导航五区工作台）**、**Phase 2–3 全量多格式原生引擎与专业查看器**——覆盖 **PDF（`pdf_v31`）、图片（`image_v1`）、纯文本 TXT（`text_v1`）、Markdown（`markdown_v1`）、结构化数据 JSON/XML/YAML/CSV（`structured_v1`）与多语言代码（`code_v1`）** 共 6 大格式家族，并完成 **Phase 4 全系统独立事实审计、48 用例多格式 Ground Truth 准确性评估、安全 PoC 加固、性能优化与 RC 发布候选建设**（正式生产发布所需的宿主机真实 Git 基线、完整 `.venv` 全量 `pytest`、Linux 离线整包组装与 4C/8G/30s 真实内网实机验收留待 Phase 5 执行）。
 
-默认主库为 **MySQL 8.0+（`DATABASE_URL=mysql+pymysql://...`）**，默认启动校验已部署的 MySQL 架构，显式开启 `DATABASE_AUTO_MIGRATE` 时才自动迁移；无 MySQL 的本地离线调试环境可显式指定 SQLite（`DATABASE_URL=sqlite+pysqlite:///../.data/print_platform.db`），API 与构建后的前端静态页由同一进程托管。
+默认主库为 **MySQL 8.0+（`DATABASE_URL=mysql+pymysql://...`）**，默认启动校验已部署的 MySQL 架构，显式开启 `DATABASE_AUTO_MIGRATE` 时才自动迁移；无 MySQL 的本地离线调试环境可显式指定 SQLite（`DATABASE_URL=sqlite+pysqlite:///../.data/print_platform.db`），API 与构建后的前端静态页由同一进程托管。公司内网统一采用 **Linux 原生离线压缩包部署**（不使用 Docker / Docker Compose）。
+
+> **核心权威文档导航**：[PRODUCT.md](PRODUCT.md)（产品边界）· [ARCHITECTURE.md](ARCHITECTURE.md)（技术架构）· [DESIGN.md](DESIGN.md)（前端视觉与交互规范）· [AGENTS.md](AGENTS.md)（工程不变量）· [ROADMAP.md](ROADMAP.md)（演进路线）· [DEPLOY_OFFLINE_LINUX.md](docs/DEPLOY_OFFLINE_LINUX.md)（无网离线部署）· [ADR 决策目录](docs/adr/) · [开发日志](docs/development-log.md)
 
 ## Linux 服务器
 
@@ -126,29 +128,39 @@ Vite 在 `http://127.0.0.1:3000`，并把 `/api` 转到 `8011`。
 
 离线安装和内网验收分别见 [部署手册](docs/DEPLOY_OFFLINE_LINUX.md) 与 [内网交接清单](docs/INTRANET_ACCEPTANCE_1.0.0.md)。
 
-## 打印服务商与打印平台 PDF 差异（Engine v3.0）
+## 统一多格式对比平台与 PDF 核心引擎（`engine-v3.1-recovery-rc1`）
 
-两侧 PDF 上传后，页面将原件提交至 `POST /api/v1/pdf-compare/tasks`。后端 `engine-v3.0` 采用五层确定性架构（L5 运行时 → L4 原生检测 → L3 逻辑文档理解 → L2 确定性裁决 → L1 只读解释审计）：
-- **零模型原生主干**：`LogicalDocument` IR + 多页高频聚类页眉/页脚/边栏剥离、章节锚点跨页逻辑流、基于 `get_drawings()` 的矢量拓扑/斑马纹建表（含表头单位强制比对）、矢量印章 150 DPI 局部 ROI、`seqno` 矢量遮挡、局部 ROI `zxing-cpp` 二维码解码、PDF 内部对象与国密 SM2/SM3 签章校验；离线 `PaddleOCR` 仅对损坏 CMap/纯图/未覆盖扫描 ROI 懒加载兜底。
-- **精确定位与排版体检**：按需局部 `rawdict(clip=...)` 字符级精确高亮框、打印模板排版健康度体检（文字重叠、页边/单元格截断溢出、红字/免责加粗样式退化）、同句修订卡片（`diffCards[]`）与五级低噪分层（`noiseTier`）。
-- **双视觉模式与特性回滚开关**：默认 `PDF_COMPARE_VISUAL_MODE=native_roi_fast`（100% 健康原生页免全页光栅化，异常/扫描/遮挡/位移页自动升格 96 DPI 全页视觉与热力图），可随时通过环境变量切换回 `strict_full_raster` 或单独关闭任意 `PDF_COMPARE_*` 特性开关（详见 `backend/app/core/config.py` 与 `docs/superpowers/plans/2026-12-07-insurance-pdf-diff-engine-v3-plan.md`）。
+所有格式均通过统一接口 `POST /api/v1/compare/tasks`（输出 `unified-diff-protocol-v1.0`）提交与管理，前端左侧导航提供「新建对比」「PDF 对比」「图片对比」「文本对比」「Markdown」「结构化数据」「代码对比」等专业入口：
+- **PDF 专业引擎（`pdf_v31` / `engine-v3.1-recovery-rc1`）**：继续支持统一接口与兼容接口 `POST /api/v1/pdf-compare/tasks`，两者复用同一底层 PDF 引擎、同一任务表（`pdf_compare_tasks`）与同一并发准入守卫（`compare_queue_guard`）。底层承载 `coverage-contract-v3.1`、`diff-event-ir-v1.0` 与 `final_verdict.py`，采用五层确定性架构（L5 运行时 → L4 原生检测 → L3 逻辑文档理解 → L2 确定性裁决 → L1 只读解释审计）：
+  - **零模型原生主干**：`LogicalDocument` IR + 多页高频聚类页眉/页脚/边栏剥离、章节锚点跨页逻辑流、基于 `get_drawings()` 的矢量拓扑/斑马纹建表（含表头单位强制比对）、矢量印章 150 DPI 局部 ROI、`seqno` 矢量遮挡、局部 ROI `zxing-cpp` 二维码解码、PDF 内部对象与国密 SM2/SM3 签章校验；离线 `PaddleOCR` / `RapidOCR` 仅对损坏 CMap/纯图/未覆盖扫描 ROI 懒加载兜底。
+  - **精确定位与排版体检**：按需局部 `rawdict(clip=...)` 字符级精确高亮框、打印模板排版健康度体检（文字重叠、页边/单元格截断溢出、红字/免责加粗样式退化）、同句修订卡片（`diffCards[]`）与五级低噪分层（`noiseTier`）。
+  - **双视觉模式与特性回滚开关**：默认 `PDF_COMPARE_VISUAL_MODE=native_roi_fast`（100% 健康原生页免全页光栅化，异常/扫描/遮挡/位移页自动升格 96 DPI 全页视觉与热力图），可随时通过环境变量切换回 `strict_full_raster` 或单独关闭任意 `PDF_COMPARE_*` 特性开关（详见 `backend/app/core/config.py`）。
+- **Phase 2–3 新增五大原生引擎（全离线标准库优先、可选库自动增强）**：
+  - **TXT 纯文本（`text_v1`）**：编码自动检测（BOM / UTF-8 / GB18030 / Latin-1）、行尾符识别、行级对齐与行内字符级修订高亮、忽略空白/空行/大小写/行尾符配置。
+  - **结构化数据（`structured_v1`）**：覆盖 JSON（JSONPath 路径级语义树、数值精度与数组对齐）、XML（禁用 DTD/实体展开防 XXE、属性与命名空间对比）、YAML（纯 Python 安全子集防 Billion Laughs 锚点炸弹，已装 PyYAML 时自动优先 `SafeLoader`）、CSV/TSV（表头/主键行对齐、列增删改与单元格精确定位）。
+  - **图片对比（`image_v1`）**：支持 PNG / JPEG / BMP / TIFF / WebP 魔数识别、尺寸与颜色模式校验、像素差异掩码与差异占比计算、热力图 / 差异框标注（纯 Python 零依赖解码 PNG/BMP，已装 Pillow/OpenCV 时全格式加速与高分辨率分析）。
+  - **Markdown 文档（`markdown_v1`）**：同时提供源码行级对比、结构化区块树（标题/列表/代码块/表格/链接/公式）与严格 XSS 清洗后的安全渲染对照预览。
+  - **多语言代码（`code_v1`）**：纯静态离线分析（绝不执行待对比代码），支持 Python 原生 `ast`（函数/类/签名/导入/装饰器变更）及 Java / TypeScript / JavaScript / SQL / Go / Shell / HTML / CSS / C / C++ 的轻量结构化与词法注释过滤对比。
 
-结论分四档：一致（`PASS`）、存在异常（`FAIL`）、需复核（`REVIEW_REQUIRED`）、无法判定（`INCOMPLETE`），严格遵循 `FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS` Fail-Closed 优先级。长保单性能与 RSS 基准剖析脚本见 `backend/scripts/benchmark_pdf_compare.py`；Ground Truth 评测见 `backend/tests/test_baseline_evaluation.py`。
+所有引擎结论统一分四档：一致（`PASS`）、存在差异（`FAIL`）、需复核（`REVIEW_REQUIRED`）、无法判定（`INCOMPLETE`），严格遵循 `FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS` Fail-Closed 优先级。PDF 基准剖析见 `backend/scripts/benchmark_pdf_compare.py` 与 `backend/tests/test_baseline_evaluation.py`；多格式 Ground Truth 准确性/安全评测与性能基准见 `backend/tests/test_multi_format_accuracy_and_security.py` 与 `backend/scripts/benchmark_multi_format.py`。
 
 ## 检查
 
 ```bash
 npm run check
+npm test
 ```
 
-后端（单测默认注入内存 SQLite，无需 MySQL）：
+后端（多格式协议、引擎与 Ground Truth 评测无需外部依赖；全量 `pytest` 默认注入内存 SQLite）：
 
 ```bash
-cd backend
-.\.venv\Scripts\python.exe -m pytest
+python3 -m unittest backend/tests/test_compare_platform_protocol.py backend/tests/test_compare_engines_phase2_3.py backend/tests/test_multi_format_accuracy_and_security.py -v
+python3 backend/tests/test_multi_format_accuracy_and_security.py --report
+python3 backend/scripts/benchmark_multi_format.py --iterations 5
+cd backend && .\.venv\Scripts\python.exe -m pytest
 ```
 
 ## 工作台里要分清的两种手工状态
 
-- **单边预核对**：只上传了一侧 PDF，仅做单侧要素与字段检查，不能判定打印服务商与打印平台一致。
-- **双版本比对**：打印服务商与打印平台两侧 PDF 都在，顶栏通过 / 严禁上线与核心字段核对矩阵（`coreChecks`）针对本次合同。
+- **单边预核对**：只上传了一侧文档，仅做单侧要素与字段检查，不能判定基准文档与目标文档一致。
+- **双版本比对**：基准文档与目标文档两侧均已就绪，顶部一致性裁定（一致 / 不一致 / 需复核 / 无法判定）与核心字段核对矩阵（`coreChecks`）针对本次双版文档。

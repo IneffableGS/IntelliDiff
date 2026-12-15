@@ -1,12 +1,13 @@
-# Print-Platform — 当前技术架构（ARCHITECTURE）
+# IntelliDiff（瑞智核芯 • 智核比对）— 当前技术架构（ARCHITECTURE）
 
-> **文档基线**：本正文保留仓库 `HEAD = 084e0c8` 静态架构基线快照；最新产品边界与演进状态请同时参阅 [PRODUCT.md](file:///d:/Print-Platform/PRODUCT.md)、[ROADMAP.md](file:///d:/Print-Platform/ROADMAP.md) 及 [AGENTS.md](file:///d:/Print-Platform/AGENTS.md)。  
+> **文档基线**：本正文保留仓库 `HEAD = 084e0c8` 静态架构基线快照；最新产品边界与演进状态请同时参阅 [PRODUCT.md](PRODUCT.md)、[ROADMAP.md](ROADMAP.md) 及 [AGENTS.md](AGENTS.md)。  
 > **2026-12-02 ~ 2026-12-09 增量落地摘要（最新引擎 `engine-v3.0`）**：
 > - **v2.0 底座封板（2026-12-02）与五大短板补漏（2026-12-06）**：① 全局 DP 对齐、双通道安全配准、不可变 `DifferenceEvidence`、三维可信度与严格 Fail-Closed 四态裁定；② `objects.py` 零渲染 PDF 对象检查及零第三方依赖国密 SM2/SM3 密码学验签、多 `SignerInfo` 与防阴影攻击校验；③ `/SMask` 透明合成、OCR 表格重建、矢量二维码/勾选框/红蓝印章；④ 单文档 `spawn` 子进程隔离、批量按槽位单 Worker 进程池、`coreChecks` 后端单源化、`scipy>=1.11` 显式声明及 `gt-v1.0.0` 三层评测体系。
-> - **Engine v3.0 五层轻量化高精度演进（Phase 0–4 已落地，Phase 5 真实生产压测待执行）**：收敛为自底向上单向依赖的五层能力架构（**L5 资源与运行时基础层 → L4 原生 PDF 确定性检测层 → L3 逻辑文档理解层 → L2 确定性风险裁决层 → L1 差异解释与审计层**），新增 `feature_flags.py`、`chrome_stripper.py`、`logical_doc.py`、`logical_flow.py`、`vector_table.py`、`char_bbox.py`、`layout_health.py`、`diff_cards.py`；实现零模型多页高频聚类剥离页眉/页脚/边栏、章节锚点跨页逻辑流、`get_drawings()` 矢量拓扑/斑马纹建表与表头单位强检、矢量印章 150 DPI 局部 ROI、`seqno` 矢量遮挡、双视觉模式（`native_roi_fast` 默认 / `strict_full_raster` 回滚）、按需 `rawdict` 字符级精确框、排版健康度体检（重叠/截断/样式退化）、同句修订卡片（`diffCards[]`）+ 五级低噪分层（`noiseTier`）与受控内网 LLM 语义折叠缓存；80 页合成原生保单基准耗时由 `124.4s` 降至 `16.6s`（-86.7%），全页光栅化由 `480` 次降至 `0` 次，峰值 RSS `164.2 MB`。规划详文见 [2026-12-07-insurance-pdf-diff-engine-v3-plan.md](file:///d:/Print-Platform/docs/superpowers/plans/2026-12-07-insurance-pdf-diff-engine-v3-plan.md)。
+> - **Engine v3.0 五层轻量化高精度演进（Phase 0–4 已落地，Phase 5 真实生产压测待执行）**：收敛为自底向上单向依赖的五层能力架构（**L5 资源与运行时基础层 → L4 原生 PDF 确定性检测层 → L3 逻辑文档理解层 → L2 确定性风险裁决层 → L1 差异解释与审计层**），新增 `feature_flags.py`、`chrome_stripper.py`、`logical_doc.py`、`logical_flow.py`、`vector_table.py`、`char_bbox.py`、`layout_health.py`、`diff_cards.py`；实现零模型多页高频聚类剥离页眉/页脚/边栏、章节锚点跨页逻辑流、`get_drawings()` 矢量拓扑/斑马纹建表与表头单位强检、矢量印章 150 DPI 局部 ROI、`seqno` 矢量遮挡、双视觉模式（`native_roi_fast` 默认 / `strict_full_raster` 回滚）、按需 `rawdict` 字符级精确框、排版健康度体检（重叠/截断/样式退化）、同句修订卡片（`diffCards[]`）+ 五级低噪分层（`noiseTier`）与受控内网 LLM 语义折叠缓存；80 页合成原生保单基准耗时由 `124.4s` 降至 `16.6s`（-86.7%），全页光栅化由 `480` 次降至 `0` 次，峰值 RSS `164.2 MB`。规划详文见 [2026-12-07-insurance-pdf-diff-engine-v3-plan.md](docs/superpowers/plans/2026-12-07-insurance-pdf-diff-engine-v3-plan.md)。
 > - **真实大文档精准降噪、超时根治与异步实时进度（2026-12-07 增量加固）**：① `graphics.py` 对 ≥45% 面积大图与扁平光栅 vs 密集矢量轮廓页延迟至渲染像素空间局部定位并去重堆叠重复 `XRef`，局部图像差异转为可读中文描述；`RealPdfDualViewer.tsx` / `pdfCompareHelpers.ts` 对 >50% 面积或整页技术类差异默认不铺半透明红底（仅选中时细虚线外框）；② `visual.py` 落地全局仿射 + 非白边内容边界对齐、分块模糊 NCC + 字符级子窗口防漏报护栏、灰度 SSIM、下采样 `findTransformECC`（`max_side<=640`），并与 `compare_visual` 共享 96 DPI `registration_cache` 消除重复配准（真实 66p vs 68p 视觉阶段由 `84.70s` 降至 `27.05s`）；③ `ocr_qr.py` 修复 `import paddleocr` 注入 `OMP_NUM_THREADS=1` 节流缺陷并将 200 DPI OCR 页二维码扫描降采样至 150 DPI；④ `pdf_compare_store.py` / `App.tsx` 切换为异步入队（`?async=true`）+ 1.2s 轮询实时进度/OCR 页数 + 切换/卸载自动 `/cancel` 强杀旧子进程，单文档超时与 Nginx 对齐为 `480s / 540s` 并透传真实失败原因（保持 Fail-Closed 语义）。
 > - **AI 调用可观测性、批量邮件源 JSON 附件与全页性能深度治理（2026-12-09 增量落地）**：① 补齐全链路真实 AI 调用追踪（`model_scene.py`、`final_verify.py`、`vision.py`、`llm_triage.py`、`semantic.py`、`engine.py`、`GET /api/v1/pdf-compare/ai-invocations`），前端新增默认折叠独立展开的 `ComparisonJsonPanel` 与 `AiObservabilityPanel`；② 批量任务邮件推送新增 `attachSourceJson` 开关、`GET /api/v1/batch/jobs/{job_id}/email-attachment-summary` 与 `POST /api/v1/batch/jobs/{job_id}/email-notifications`，附带后端完整源 JSON 并在发送前强校验 `ready` 状态与任务 ID 一致性；③ 针对本地部署每页耗时过长与超时问题，显式向 `pymupdf.table.find_tables` 传入 `use_layout=False` 消除隐式 ONNX 布局推理、重构矢量线段单次提取与拓扑优先建表、实施有界分块并行视觉比对与 `uint8` 饱和差分、为 `DocumentSession` 补充实例锁及全局 `_PDFIUM_LOCK` 修复 `pypdfium2` 并发崩溃、修复 RapidOCR 误跑 `cls` 模型并启用交互模式按差异落盘热力图（40 页密集表合同 `31.43s → 4.56s`，70 页合同 `8.20s`）。
-> **阅读约定**：严格区分 **已实现**、**部分实现**、**仅有接口/默认未启用**、**尚未实现** 与 **遗留兼容未启用**，不将规划设计写成既成事实。演进规划见 [ROADMAP.md](file:///d:/Print-Platform/ROADMAP.md)，前端视觉规范见 [DESIGN.md](file:///d:/Print-Platform/DESIGN.md)。
+> - **2026-12-14 当前工作区实测基线注记（`engine-v3.1-recovery-rc1`）**：下文第 1–7 节仍保留早期 `084e0c8` 快照细节（例如旧文称 15 个引擎文件与 12 张表）。截至 `2026-12-14`，实际代码已演进至 `engine-v3.1-recovery-rc1`（`coverage-contract-v3.1`、`diff-event-ir-v1.0`）：`backend/app/services/pdf_compare/` 实际包含 **33 个模块**、`doc_policies/` 包含 7 个模块、ORM 模型与 Alembic（`0001`–`0007`）实际维护 **19 张表**（含 `service_accounts`、`distributed_locks`、`notification_outbox`、`ai_invocation_logs`、`legal_holds`、`file_cleanup_audits`、`qingcloud_pdf_downloads`），认证鉴权已全面升级为默认拒绝型 `RbacCsrfMiddleware` + `HttpOnly Cookie/CSRF` + `ServiceAccount`（废止 `X-Operator-Name` 与 `ADMIN_ACCESS_TOKEN`），并落地 4 层流式上传限流与 `final_verdict.py` 单一权威裁决。最新审计证据请同步参阅 [FINAL_CANDIDATE_RELEASE_AUDIT.md](docs/audit/FINAL_CANDIDATE_RELEASE_AUDIT.md) 与 [ENGINE_V3_1_RECOVERY_ACCEPTANCE_REPORT.md](docs/audit/ENGINE_V3_1_RECOVERY_ACCEPTANCE_REPORT.md)。
+> **阅读约定**：严格区分 **已实现**、**部分实现**、**仅有接口/默认未启用**、**尚未实现** 与 **遗留兼容未启用**，不将规划设计写成既成事实。演进规划见 [ROADMAP.md](ROADMAP.md)，前端视觉规范见 [DESIGN.md](DESIGN.md)。
 
 ---
 
@@ -117,44 +118,44 @@ flowchart TD
 
 ### 4.1 前端核心模块（`src/`）
 
-- **应用入口与路由**：[App.tsx](file:///d:/Print-Platform/src/App.tsx)（全局状态、登录拦截、双 PDF 上传与同步触发后端比对、手工归档编排）、[workbenchRoutes.ts](file:///d:/Print-Platform/src/workbenchRoutes.ts)（资源路由映射及 `/analytics`、`/contracts` 兼容别名）。
+- **应用入口与路由**：[App.tsx](src/App.tsx)（全局状态、登录拦截、双 PDF 上传与同步触发后端比对、手工归档编排）、[workbenchRoutes.ts](src/workbenchRoutes.ts)（资源路由映射及 `/analytics`、`/contracts` 兼容别名）。
 - **核心业务组件（`src/components/`）**：
-  - 对比工作台：[ThreeWayUploadPanel.tsx](file:///d:/Print-Platform/src/components/ThreeWayUploadPanel.tsx)、[RealPdfDualViewer.tsx](file:///d:/Print-Platform/src/components/RealPdfDualViewer.tsx)（双画布同步缩放/滚动、百分比红框高亮、热力图切换、逐页差异与 4 列核心字段矩阵）、[PageElementsInspector.tsx](file:///d:/Print-Platform/src/components/PageElementsInspector.tsx)。
-  - 跑批、台账与治理：[BatchJobsPanel.tsx](file:///d:/Print-Platform/src/components/BatchJobsPanel.tsx)、[VerificationRecordsPanel.tsx](file:///d:/Print-Platform/src/components/VerificationRecordsPanel.tsx)、[AcceptanceAnalyticsSection.tsx](file:///d:/Print-Platform/src/components/AcceptanceAnalyticsSection.tsx)、[WorkbenchSettingsPanel.tsx](file:///d:/Print-Platform/src/components/WorkbenchSettingsPanel.tsx)、[QuickExemptControl.tsx](file:///d:/Print-Platform/src/components/QuickExemptControl.tsx)、[AuditLogsModal.tsx](file:///d:/Print-Platform/src/components/AuditLogsModal.tsx)、[RoadmapPanel.tsx](file:///d:/Print-Platform/src/components/RoadmapPanel.tsx)。
-- **浏览器解析与工具（`src/utils/`, `src/config/`）**：[pdfBrowser.ts](file:///d:/Print-Platform/src/utils/pdfBrowser.ts)、[pageElements.ts](file:///d:/Print-Platform/src/utils/pageElements.ts)、[pdfImagePlacement.ts](file:///d:/Print-Platform/src/utils/pdfImagePlacement.ts)、[pdfReconciler.ts](file:///d:/Print-Platform/src/utils/pdfReconciler.ts)、[ignoreRules.ts](file:///d:/Print-Platform/src/utils/ignoreRules.ts)、[localOcr.ts](file:///d:/Print-Platform/src/utils/localOcr.ts)、[newContractRecognizer.ts](file:///d:/Print-Platform/src/config/newContractRecognizer.ts)（已配置为 `'auto'`，优先走矢量提取）。
+  - 对比工作台：[ThreeWayUploadPanel.tsx](src/components/ThreeWayUploadPanel.tsx)、[RealPdfDualViewer.tsx](src/components/RealPdfDualViewer.tsx)（双画布同步缩放/滚动、百分比红框高亮、热力图切换、逐页差异与 4 列核心字段矩阵）、[PageElementsInspector.tsx](src/components/PageElementsInspector.tsx)。
+  - 跑批、台账与治理：[BatchJobsPanel.tsx](src/components/BatchJobsPanel.tsx)、[VerificationRecordsPanel.tsx](src/components/VerificationRecordsPanel.tsx)、[AcceptanceAnalyticsSection.tsx](src/components/AcceptanceAnalyticsSection.tsx)、[WorkbenchSettingsPanel.tsx](src/components/WorkbenchSettingsPanel.tsx)、[QuickExemptControl.tsx](src/components/QuickExemptControl.tsx)、[AuditLogsModal.tsx](src/components/AuditLogsModal.tsx)、[RoadmapPanel.tsx](src/components/RoadmapPanel.tsx)。
+- **浏览器解析与工具（`src/utils/`, `src/config/`）**：[pdfBrowser.ts](src/utils/pdfBrowser.ts)、[pageElements.ts](src/utils/pageElements.ts)、[pdfImagePlacement.ts](src/utils/pdfImagePlacement.ts)、[pdfReconciler.ts](src/utils/pdfReconciler.ts)、[ignoreRules.ts](src/utils/ignoreRules.ts)、[localOcr.ts](src/utils/localOcr.ts)、[newContractRecognizer.ts](src/config/newContractRecognizer.ts)（已配置为 `'auto'`，优先走矢量提取）。
 
 ### 4.2 后端 API 与业务服务（`backend/app/`）
 
-- **API 路由（[router.py](file:///d:/Print-Platform/backend/app/api/v1/router.py)）**：聚合 `health`、`auth`（含 `/sessions`）、`analytics`、`records`、`governance`（审计/白名单/证据文件/清理）、`roadmap`、`pdf`（单页 AI 识别/审核/终验）、`pdf_compare`（`/pdf-compare/tasks*`）、`batch`（`/batch/*`）、`workbench_settings`。
+- **API 路由（[router.py](backend/app/api/v1/router.py)）**：聚合 `health`、`auth`（含 `/sessions`）、`analytics`、`records`、`governance`（审计/白名单/证据文件/清理）、`roadmap`、`pdf`（单页 AI 识别/审核/终验）、`pdf_compare`（`/pdf-compare/tasks*`）、`batch`（`/batch/*`）、`workbench_settings`。
 - **核心业务服务（`backend/app/services/`）**：
-  - 比对任务存储与异步线程池：[pdf_compare_store.py](file:///d:/Print-Platform/backend/app/services/pdf_compare_store.py)（`ThreadPoolExecutor(max_workers=2)` 处理 `?async=true`）。
-  - 批量任务链路：[batch_scheduler.py](file:///d:/Print-Platform/backend/app/services/batch_scheduler.py) → [batch_runner.py](file:///d:/Print-Platform/backend/app/services/batch_runner.py)（`ProcessPoolExecutor` + MySQL `GET_LOCK` + 心跳与超时杀进程）→ [batch_worker.py](file:///d:/Print-Platform/backend/app/services/batch_worker.py) → [batch_pipeline.py](file:///d:/Print-Platform/backend/app/services/batch_pipeline.py) → [batch_verify.py](file:///d:/Print-Platform/backend/app/services/batch_verify.py) → [batch_audit.py](file:///d:/Print-Platform/backend/app/services/batch_audit.py)。
-  - 对象存储与布局：[s3_client.py](file:///d:/Print-Platform/backend/app/services/s3_client.py)、[s3_layout.py](file:///d:/Print-Platform/backend/app/services/s3_layout.py)。
-  - 治理、AI 网关与持久化：[ignore_rules.py](file:///d:/Print-Platform/backend/app/services/ignore_rules.py)、[final_verify.py](file:///d:/Print-Platform/backend/app/services/final_verify.py)、[vision.py](file:///d:/Print-Platform/backend/app/services/vision.py)、[model_scene.py](file:///d:/Print-Platform/backend/app/services/model_scene.py)、[evidence_crop.py](file:///d:/Print-Platform/backend/app/services/evidence_crop.py)、[records.py](file:///d:/Print-Platform/backend/app/services/records.py)、[analytics.py](file:///d:/Print-Platform/backend/app/services/analytics.py)、[alert_notify.py](file:///d:/Print-Platform/backend/app/services/alert_notify.py)、[file_cleanup.py](file:///d:/Print-Platform/backend/app/services/file_cleanup.py)、[schema_migrate.py](file:///d:/Print-Platform/backend/app/services/schema_migrate.py)。
+  - 比对任务存储与异步线程池：[pdf_compare_store.py](backend/app/services/pdf_compare_store.py)（`ThreadPoolExecutor(max_workers=2)` 处理 `?async=true`）。
+  - 批量任务链路：[batch_scheduler.py](backend/app/services/batch_scheduler.py) → [batch_runner.py](backend/app/services/batch_runner.py)（`ProcessPoolExecutor` + MySQL `GET_LOCK` + 心跳与超时杀进程）→ [batch_worker.py](backend/app/services/batch_worker.py) → [batch_pipeline.py](backend/app/services/batch_pipeline.py) → [batch_verify.py](backend/app/services/batch_verify.py) → [batch_audit.py](backend/app/services/batch_audit.py)。
+  - 对象存储与布局：[s3_client.py](backend/app/services/s3_client.py)、[s3_layout.py](backend/app/services/s3_layout.py)。
+  - 治理、AI 网关与持久化：[ignore_rules.py](backend/app/services/ignore_rules.py)、[final_verify.py](backend/app/services/final_verify.py)、[vision.py](backend/app/services/vision.py)、[model_scene.py](backend/app/services/model_scene.py)、[evidence_crop.py](backend/app/services/evidence_crop.py)、[records.py](backend/app/services/records.py)、[analytics.py](backend/app/services/analytics.py)、[alert_notify.py](backend/app/services/alert_notify.py)、[file_cleanup.py](backend/app/services/file_cleanup.py)、[schema_migrate.py](backend/app/services/schema_migrate.py)。
 
 ### 4.3 双 PDF 比对内核（`backend/app/services/pdf_compare/`，共 15 个文件）
 
 | 模块 | 职责边界 | 关键输入 / 输出 |
 |---|---|---|
-| [engine.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/engine.py) | 主流程编排、覆盖度汇总（`_coverage`）、四态裁定（`_verdict`）与统一报告装配 | `(old_bytes, new_bytes)` → 标准任务结果字典 |
-| [session.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/session.py) | `DocumentSession` 单次打开管理、跨 DPI 降采样渲染 LRU（16 页）、同 `xref` 图像缓存、旋转与归一化 IoU 工具 | `bytes` → 共享句柄、缓存图像与坐标换算 |
-| [extract.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/extract.py) | 页面文本块/span 提取、伪粗体去重、可读率乱码检测、混排未覆盖图像率计算、72 DPI `pageVisualHash`、同字节多页快检 | PDF 页面 → 结构化 `pages` 列表 |
-| [normalize.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/normalize.py) | NFKC 与全半角标点规范化、字体名归一、金额/日期/≥6 位长编号及业务关键词提取 | `str` → 规范化串与关键令牌 |
-| [layout.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/layout.py) | 递归 XY-Cut 多栏阅读顺序恢复（排除对齐 KV 网格） | 无序 `blocks` → 阅读顺序 `blocks` 与栏数 |
-| [ocr_qr.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/ocr_qr.py) | 200 DPI 渲染、`zxing-cpp` 条码解码、`_OCR_LOCK` 串行化离线 `PaddleOCR` 补全与表格回流 | 缺字/乱码/混排页 → `ocrBlocks`、`qrCodes`、`qr_diffs` |
-| [match.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/match.py) | 基于 RapidFuzz 文本与 dHash 视觉特征的多阶段页面配对与 1:2 / 2:1 拆合候选识别 | `old_pages, new_pages` → `pairs` |
-| [anchors.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/anchors.py) | 提取唯一文本/表格/QR 锚点并求 `LIS` 单调分段位移带 | 匹配页对 → `anchor_bands` |
-| [text_diff.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/text_diff.py) | 一维编辑距离 DP 条款对齐、位移与多属性样式（字体/字号/颜色/加粗）Diff、拆合页流式 Diff | `pairs` + `blocks` → 文本/样式/结构 `diffs` |
-| [tables.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/tables.py) | PyMuPDF/`text-grid`/`pdfplumber` 三源建表、跨页续表拼接、列名模糊匹配与年度键/匈牙利行对齐 | `pages` + `pairs` → `table_data` / `layout` `diffs` |
-| [graphics.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/graphics.py) | 矢量细线膨胀 IoU 匹配（>80 路径退化总数比较）与 128px 缩略图（dHash/MAD/峰值/SSIM）嵌入图比对 | 图元 + `anchor_bands` → `graphic` / `layout` `diffs` |
-| [fusion.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/fusion.py) | 单侧退化表格词袋降级去重、连续位移聚类与 `collect_explained_boxes` 屏蔽框收集 | `diffs` → 聚类后 `diffs` + `explained_boxes` |
-| [visual.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/visual.py) | 96 DPI 渲染、ORB/SIFT+RANSAC→ECC 级联配准、屏蔽已解释框后连通域残差检测与前后热力图输出 | 双页图像 + `explained_boxes` → 视觉差异与指标 |
-| [semantic.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/semantic.py) | 三因子置信度启发式计算（`apply_calibrated_confidence`）与可选 `GLM-5.3-Flash` 差异语义叠加层 | `diffs` → 置信度与 `semanticOverlay` |
+| [engine.py](backend/app/services/pdf_compare/engine.py) | 主流程编排、覆盖度汇总（`_coverage`）、四态裁定（`_verdict`）与统一报告装配 | `(old_bytes, new_bytes)` → 标准任务结果字典 |
+| [session.py](backend/app/services/pdf_compare/session.py) | `DocumentSession` 单次打开管理、跨 DPI 降采样渲染 LRU（16 页）、同 `xref` 图像缓存、旋转与归一化 IoU 工具 | `bytes` → 共享句柄、缓存图像与坐标换算 |
+| [extract.py](backend/app/services/pdf_compare/extract.py) | 页面文本块/span 提取、伪粗体去重、可读率乱码检测、混排未覆盖图像率计算、72 DPI `pageVisualHash`、同字节多页快检 | PDF 页面 → 结构化 `pages` 列表 |
+| [normalize.py](backend/app/services/pdf_compare/normalize.py) | NFKC 与全半角标点规范化、字体名归一、金额/日期/≥6 位长编号及业务关键词提取 | `str` → 规范化串与关键令牌 |
+| [layout.py](backend/app/services/pdf_compare/layout.py) | 递归 XY-Cut 多栏阅读顺序恢复（排除对齐 KV 网格） | 无序 `blocks` → 阅读顺序 `blocks` 与栏数 |
+| [ocr_qr.py](backend/app/services/pdf_compare/ocr_qr.py) | 200 DPI 渲染、`zxing-cpp` 条码解码、`_OCR_LOCK` 串行化离线 `PaddleOCR` 补全与表格回流 | 缺字/乱码/混排页 → `ocrBlocks`、`qrCodes`、`qr_diffs` |
+| [match.py](backend/app/services/pdf_compare/match.py) | 基于 RapidFuzz 文本与 dHash 视觉特征的多阶段页面配对与 1:2 / 2:1 拆合候选识别 | `old_pages, new_pages` → `pairs` |
+| [anchors.py](backend/app/services/pdf_compare/anchors.py) | 提取唯一文本/表格/QR 锚点并求 `LIS` 单调分段位移带 | 匹配页对 → `anchor_bands` |
+| [text_diff.py](backend/app/services/pdf_compare/text_diff.py) | 一维编辑距离 DP 条款对齐、位移与多属性样式（字体/字号/颜色/加粗）Diff、拆合页流式 Diff | `pairs` + `blocks` → 文本/样式/结构 `diffs` |
+| [tables.py](backend/app/services/pdf_compare/tables.py) | PyMuPDF/`text-grid`/`pdfplumber` 三源建表、跨页续表拼接、列名模糊匹配与年度键/匈牙利行对齐 | `pages` + `pairs` → `table_data` / `layout` `diffs` |
+| [graphics.py](backend/app/services/pdf_compare/graphics.py) | 矢量细线膨胀 IoU 匹配（>80 路径退化总数比较）与 128px 缩略图（dHash/MAD/峰值/SSIM）嵌入图比对 | 图元 + `anchor_bands` → `graphic` / `layout` `diffs` |
+| [fusion.py](backend/app/services/pdf_compare/fusion.py) | 单侧退化表格词袋降级去重、连续位移聚类与 `collect_explained_boxes` 屏蔽框收集 | `diffs` → 聚类后 `diffs` + `explained_boxes` |
+| [visual.py](backend/app/services/pdf_compare/visual.py) | 96 DPI 渲染、ORB/SIFT+RANSAC→ECC 级联配准、屏蔽已解释框后连通域残差检测与前后热力图输出 | 双页图像 + `explained_boxes` → 视觉差异与指标 |
+| [semantic.py](backend/app/services/pdf_compare/semantic.py) | 三因子置信度启发式计算（`apply_calibrated_confidence`）与可选 `GLM-5.3-Flash` 差异语义叠加层 | `diffs` → 置信度与 `semanticOverlay` |
 
 ### 4.4 数据库与本地存储布局
 
-- **核心业务表（12 张，定义于 [docs/mysql-schema.sql](file:///d:/Print-Platform/docs/mysql-schema.sql) 与 ORM 模型）**：`users`、`sessions`、`verification_records`、`pdf_compare_tasks`、`batch_jobs`、`batch_job_items`、`batch_job_events`、`batch_job_findings`、`workbench_settings`、`ignore_rules`、`audit_logs`、`roadmap_entries`。数据库**不存储 PDF 二进制或页面图片**，比对结果以 JSON 字段（`result_json`、`compare_diffs_snapshot`、`checks_snapshot`）持久化。
-- **本地目录分层**：`.data/pdf-compare/{task_id}/`（原件与热力图，受默认 7 天 TTL 清理约束）、`.data/evidence/{record_id}/`（缺陷局部截图，严禁纳入 TTL 自动清理）、`.data/batch-tmp/`（跑批临时工作目录）、`.data/diagnostics/`（`doctor.py` 启动诊断报告）；[oldContracts/](file:///d:/Print-Platform/oldContracts) 与 `newContracts/` 为本机测试/样本合同目录（不入版本库）。
+- **核心业务表（12 张，定义于 [docs/mysql-schema.sql](docs/mysql-schema.sql) 与 ORM 模型）**：`users`、`sessions`、`verification_records`、`pdf_compare_tasks`、`batch_jobs`、`batch_job_items`、`batch_job_events`、`batch_job_findings`、`workbench_settings`、`ignore_rules`、`audit_logs`、`roadmap_entries`。数据库**不存储 PDF 二进制或页面图片**，比对结果以 JSON 字段（`result_json`、`compare_diffs_snapshot`、`checks_snapshot`）持久化。
+- **本地目录分层**：`.data/pdf-compare/{task_id}/`（原件与热力图，受默认 7 天 TTL 清理约束）、`.data/evidence/{record_id}/`（缺陷局部截图，严禁纳入 TTL 自动清理）、`.data/batch-tmp/`（跑批临时工作目录）、`.data/diagnostics/`（`doctor.py` 启动诊断报告）；[oldContracts/](oldContracts) 与 `newContracts/` 为本机测试/样本合同目录（不入版本库）。
 
 ---
 
@@ -199,24 +200,91 @@ flowchart TD
 
 | 文档位置 | 文档旧描述 | 实际代码事实（以代码为准） |
 |---|---|---|
-| [README.md](file:///d:/Print-Platform/README.md#L5-L30)、[mysql-schema.sql](file:///d:/Print-Platform/docs/mysql-schema.sql#L11) | 声称默认使用本地 SQLite，未配置 `DATABASE_URL` 时落在 `.data/print_platform.db` | [config.py](file:///d:/Print-Platform/backend/app/core/config.py#L8-L20) 默认 `database_url` 已是 MySQL（`mysql+pymysql://root:root@127.0.0.1:3306/print_platform?charset=utf8mb4`） |
-| [README.md](file:///d:/Print-Platform/README.md#L30)、[docs/architecture.md](file:///d:/Print-Platform/docs/architecture.md#L11) | 描述新件扫描前缀为 `ppf/new/` 且跑批后移动归档源 PDF 至 `done/failed/` | [config.py](file:///d:/Print-Platform/backend/app/core/config.py#L45-L60) 与 [batch_pipeline.py](file:///d:/Print-Platform/backend/app/services/batch_pipeline.py#L236-L245) 已改为新件默认 `pdf/`、旧件默认 `/tmp/pdf`（或 `pdf/old/`），**源 PDF 严格只读不移动**，仅写 JSON 至 `pdf-verify/` |
-| [PDF_COMPARISON_ARCHITECTURE_REASSESSMENT.md](file:///d:/Print-Platform/PDF_COMPARISON_ARCHITECTURE_REASSESSMENT.md#L22-L160) | 正文第 1–5 节仍称存在 `>16` 页快比函数、96 DPI 无锁 OCR、前端强走 `model_scene`、硬编码凭证 | `v1.3–v1.5` 代码已移除快比模式、升级 200 DPI + `_OCR_LOCK`、前端 `newContractRecognizer.ts` 已切回 `'auto'`、`model_scene.py` 已清除硬编码凭证 |
-| [README.md](file:///d:/Print-Platform/README.md#L3-L133)、[package.json](file:///d:/Print-Platform/package.json#L5) | 仍保留承保 XML 三方比对描述 | 实际前后端主流程已收敛为双版本 PDF 核对，不涉及 XML |
-| [backend/pyproject.toml](file:///d:/Print-Platform/backend/pyproject.toml#L6-L21) | 未列出 `scipy` 与 `Pillow` | [tables.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/tables.py#L537) 直接导入 `scipy`，[evidence_crop.py](file:///d:/Print-Platform/backend/app/services/evidence_crop.py#L9) 直接导入 `PIL` |
+| [README.md](README.md#L5-L30)、[mysql-schema.sql](docs/mysql-schema.sql#L11) | 声称默认使用本地 SQLite，未配置 `DATABASE_URL` 时落在 `.data/print_platform.db` | [config.py](backend/app/core/config.py#L8-L20) 默认 `database_url` 已是 MySQL（`mysql+pymysql://root:root@127.0.0.1:3306/print_platform?charset=utf8mb4`） |
+| [README.md](README.md#L30)、[docs/archive/2026-reports/architecture-legacy.md](docs/archive/2026-reports/architecture-legacy.md) | 描述新件扫描前缀为 `ppf/new/` 且跑批后移动归档源 PDF 至 `done/failed/` | [config.py](backend/app/core/config.py#L45-L60) 与 [batch_pipeline.py](backend/app/services/batch_pipeline.py#L236-L245) 已改为新件默认 `pdf/`、旧件默认 `/tmp/pdf`（或 `pdf/old/`），**源 PDF 严格只读不移动**，仅写 JSON 至 `pdf-verify/` |
+| [PDF_COMPARISON_ARCHITECTURE_REASSESSMENT.md](docs/archive/2026-reports/PDF_COMPARISON_ARCHITECTURE_REASSESSMENT.md) | 正文第 1–5 节仍称存在 `>16` 页快比函数、96 DPI 无锁 OCR、前端强走 `model_scene`、硬编码凭证 | `v1.3–v1.5` 代码已移除快比模式、升级 200 DPI + `_OCR_LOCK`、前端 `newContractRecognizer.ts` 已切回 `'auto'`、`model_scene.py` 已清除硬编码凭证 |
+| [README.md](README.md#L3-L133)、[package.json](package.json#L5) | 仍保留承保 XML 三方比对描述 | 实际前后端主流程已收敛为双版本 PDF 核对，不涉及 XML |
+| [backend/pyproject.toml](backend/pyproject.toml#L6-L21) | 未列出 `scipy` 与 `Pillow` | [tables.py](backend/app/services/pdf_compare/tables.py#L537) 直接导入 `scipy`，[evidence_crop.py](backend/app/services/evidence_crop.py#L9) 直接导入 `PIL` |
 
 ### 7.2 双 PDF 比对核心引擎可靠性缺陷（代码级实证）
 
-1. **页面匹配局部贪心导致错配与拆页丢失（P0-1）**：[match.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/match.py#L108-L327) 仅以全页文本相似度做多轮局部贪心匹配；`take_mutual(confident_only=True)` 先于拆合页执行抢占，易将 1:2 拆页误锁为 1:1；线性位置惩罚 `-0.02*|i-j|` 在 60–128 页长保单插页时干扰相似模板页匹配；无文字且低 dHash 页面按 `i == i` 强行确信配对。
-2. **图像配准缺乏原始通道保护且存在局部漏检（P0-2）**：[visual.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/visual.py#L49-L159,L374-L458) 未建立未配准原始比较独立证据通道，对所有页面默认启用高达 `35%` 平移、`15°` 旋转、`0.85–1.18` 缩放的相似变换；当存在轻微位移或 `page_has_layout_shift=True` 时，第 400 行短路关闭 `localized_high_contrast` 导致小区域篡改漏检；旋转/缩放下屏蔽框与输出 `newBBoxPdf` 缺少仿射正逆矩阵变换。
-3. **多源融合原地抑制与巨型屏蔽框掩盖（P0-3）**：[fusion.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/fusion.py#L71-L215,L262-L329) 原地改写删除差异，无不可变原始证据模型；`_table_cells_present_on_opposite` 仅凭无序子串包含即可将高危表格缺失降级为 `low` 并删去文本块增删；连续位移聚类的并集大矩形经 `collect_explained_boxes` 传入 `visual.py` 后将整个区域像素涂黑，掩盖框内印章/图形局部变更；[graphics.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/graphics.py#L354-L376) 在双侧有表时静默跳过表内矢量路径，且丢失/新增矢量超出 `40` 条即静默截断。
-4. **置信度混算与 Fail-Closed 覆盖破口（P0-4）**：[semantic.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/semantic.py#L58-L123) 将提取、对齐与视觉印证三维度用 `0.45 / 0.30 / 0.25` 经验权重混算覆写 `confidence` 并标记为校准桶；[engine.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/engine.py#L202-L254) 将无字附图页增删排除在实质差异外（降级为 `需复核`），[graphics.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/graphics.py#L60-L62) 对双侧解码失败图片直接返回相似，[extract.py](file:///d:/Print-Platform/backend/app/services/pdf_compare/extract.py#L351-L357) 中小型未覆盖混排图跳过 OCR 且不计入未覆盖区域。
+1. **页面匹配局部贪心导致错配与拆页丢失（P0-1）**：[match.py](backend/app/services/pdf_compare/match.py#L108-L327) 仅以全页文本相似度做多轮局部贪心匹配；`take_mutual(confident_only=True)` 先于拆合页执行抢占，易将 1:2 拆页误锁为 1:1；线性位置惩罚 `-0.02*|i-j|` 在 60–128 页长保单插页时干扰相似模板页匹配；无文字且低 dHash 页面按 `i == i` 强行确信配对。
+2. **图像配准缺乏原始通道保护且存在局部漏检（P0-2）**：[visual.py](backend/app/services/pdf_compare/visual.py#L49-L159,L374-L458) 未建立未配准原始比较独立证据通道，对所有页面默认启用高达 `35%` 平移、`15°` 旋转、`0.85–1.18` 缩放的相似变换；当存在轻微位移或 `page_has_layout_shift=True` 时，第 400 行短路关闭 `localized_high_contrast` 导致小区域篡改漏检；旋转/缩放下屏蔽框与输出 `newBBoxPdf` 缺少仿射正逆矩阵变换。
+3. **多源融合原地抑制与巨型屏蔽框掩盖（P0-3）**：[fusion.py](backend/app/services/pdf_compare/fusion.py#L71-L215,L262-L329) 原地改写删除差异，无不可变原始证据模型；`_table_cells_present_on_opposite` 仅凭无序子串包含即可将高危表格缺失降级为 `low` 并删去文本块增删；连续位移聚类的并集大矩形经 `collect_explained_boxes` 传入 `visual.py` 后将整个区域像素涂黑，掩盖框内印章/图形局部变更；[graphics.py](backend/app/services/pdf_compare/graphics.py#L354-L376) 在双侧有表时静默跳过表内矢量路径，且丢失/新增矢量超出 `40` 条即静默截断。
+4. **置信度混算与 Fail-Closed 覆盖破口（P0-4）**：[semantic.py](backend/app/services/pdf_compare/semantic.py#L58-L123) 将提取、对齐与视觉印证三维度用 `0.45 / 0.30 / 0.25` 经验权重混算覆写 `confidence` 并标记为校准桶；[engine.py](backend/app/services/pdf_compare/engine.py#L202-L254) 将无字附图页增删排除在实质差异外（降级为 `需复核`），[graphics.py](backend/app/services/pdf_compare/graphics.py#L60-L62) 对双侧解码失败图片直接返回相似，[extract.py](backend/app/services/pdf_compare/extract.py#L351-L357) 中小型未覆盖混排图跳过 OCR 且不计入未覆盖区域。
 5. **PDF 内部对象与电子签章盲区（P0-5）**：系统完全缺失批注、AcroForm、超链接、附件、OCG 图层、五盒几何与数字签名校验。对 `oldContracts/`（54、122 页）与 `newContracts/`（56、68、68、122 页）真实样本的只读结构探查证实：全部样本均含 3 次 `%%EOF` 增量更新与 `/BJCA:Annot` + `/BJCA.pkcs7.detached` 国密 SM2 签章且无 `/AcroForm` 字典——PyMuPDF 高层 `get_sigflags()` / `widgets()` 均返回无效或空值，`cryptography.pkcs7` 对国密 OID 报 `UnsupportedAlgorithm`。
-6. **标准化 Ground Truth 评估体系缺失（P0-6）**：现有指标测试（[test_pdf_compare_metrics.py](file:///d:/Print-Platform/backend/tests/test_pdf_compare_metrics.py)）仅覆盖 13 个 1–2 页内存合成样例，缺少规范标注、防泄漏数据集划分、定位 IoU 及覆盖完整性评估。
+6. **标准化 Ground Truth 评估体系缺失（P0-6）**：现有指标测试（[test_pdf_compare_metrics.py](backend/tests/test_pdf_compare_metrics.py)）仅覆盖 13 个 1–2 页内存合成样例，缺少规范标注、防泄漏数据集划分、定位 IoU 及覆盖完整性评估。
 
 ### 7.3 外围应用架构技术债
 
-- **字段提取逻辑三处复制**：15 个核心保单字段的正则与归一化逻辑分别在 [batch_verify.py](file:///d:/Print-Platform/backend/app/services/batch_verify.py#L20-L586)、[pdfReconciler.ts](file:///d:/Print-Platform/src/utils/pdfReconciler.ts) 与 [pageElements.ts](file:///d:/Print-Platform/src/utils/pageElements.ts) 中独立维护，存在规则漂移风险。
-- **手工比对同步阻塞（已于 2026-12-07 闭环）与归档护栏对齐**：[App.tsx](file:///d:/Print-Platform/src/App.tsx) 已切换为 `POST /api/v1/pdf-compare/tasks?async=true` 异步轮询与自动 `/cancel`，配合后端 `480s` 隔离子进程超时、实时进度上报与 Nginx `540s` 对齐彻底消除同步阻塞与僵尸子进程；手工归档已复用后端权威 `coreChecks` 与终验护栏。
-- **台账快照白名单剥离扩展字段**：[records.py](file:///d:/Print-Platform/backend/app/services/records.py#L130-L176) `_compare_diffs()` 仅保留固定白名单顶层字段并截断前 500 条，未放行的扩展顶层字段（如 `semanticOverlay`）在持久化台账时会被丢弃。
+- **字段提取逻辑三处复制**：15 个核心保单字段的正则与归一化逻辑分别在 [batch_verify.py](backend/app/services/batch_verify.py#L20-L586)、[pdfReconciler.ts](src/utils/pdfReconciler.ts) 与 [pageElements.ts](src/utils/pageElements.ts) 中独立维护，存在规则漂移风险。
+- **手工比对同步阻塞（已于 2026-12-07 闭环）与归档护栏对齐**：[App.tsx](src/App.tsx) 已切换为 `POST /api/v1/pdf-compare/tasks?async=true` 异步轮询与自动 `/cancel`，配合后端 `480s` 隔离子进程超时、实时进度上报与 Nginx `540s` 对齐彻底消除同步阻塞与僵尸子进程；手工归档已复用后端权威 `coreChecks` 与终验护栏。
+- **台账快照白名单剥离扩展字段**：[records.py](backend/app/services/records.py#L130-L176) `_compare_diffs()` 仅保留固定白名单顶层字段并截断前 500 条，未放行的扩展顶层字段（如 `semanticOverlay`）在持久化台账时会被丢弃。
 - **遗留代码与协议跟踪**：`batch_xml.py`、`diffEngine.ts` 历史 XML 模块尚未彻底清理；`PyMuPDF` 采用 AGPL-3.0 许可，若未来转向对外商业分发需评估底层协议隔离方案。
+
+---
+
+## 8. Phase 1 多格式统一平台底座与前端应用框架演进（2026-12-14 `[已实现]`）
+
+在不修改 `backend/app/services/pdf_compare/*` 与 `backend/app/services/execution_governance.py` 任何字节（SHA-256 与 `ENGINE_V3_1_RECOVERY_MANIFEST.json` 校验保持不变）的前提下，CIVS 在 Phase 1 落地了统一多格式对比平台底座与左侧可折叠导航应用壳层，关键架构决策详见 [ADR-0001](docs/adr/ADR-0001-unified-diff-protocol-and-task-authority.md) 与 [ADR-0002](docs/adr/ADR-0002-left-sidebar-and-five-zone-shell.md)。
+
+### 8.1 后端统一平台底座（`backend/app/services/compare_platform/` + `compare_engines/`）
+
+- **统一结果协议（`protocol.py` · `unified-diff-protocol-v1.0`）**：定义 `ComparisonResult`、`UnifiedDifference`、`UnifiedLocation`、`UnifiedEvidence`、`UnifiedConfidence`、`ReviewStatus`、`Provenance`、`ComparisonStatus`、`UnifiedCoverageLedger`、`EngineExtension` 及确定性协议校验器；无损映射 PDF `engine-v3.1-recovery-rc1` 结果，严禁捏造未校准置信度并在覆盖不全或运行异常时严格阻断 `PASS`。
+- **格式识别与防伪装注册表（`formats.py`）**：严格按 **魔数/内容特征 > 扩展名 > MIME** 识别格式，拦截扩展名伪装与双侧格式不匹配，强制单文件体积上限；当前仅正式注册 `pdf`（Phase 2–3 格式仅作能力规划声明，不注册空壳引擎）。
+- **引擎注册表与路由器（`registry.py`）+ 任务状态机（`task_model.py`）+ 编排服务（`service.py`）**：统一引擎能力声明、参数校验、状态流转（`queued / running / succeeded / failed / cancelled`）与归属权控制。
+- **PDF 无损薄适配层（`backend/app/services/compare_engines/pdf_engine.py`）**：直接复用既有 `pdf_compare_store`、子进程/租约隔离、`compare_queue_guard` 并发准入与 `final_verdict.py`，零重复执行池与零结果信息丢失。
+- **单主表所有权与迁移（`backend/app/models/compare.py` + `20261214_0008_p1a_unified_compare_tasks.py`）**：新增 `compare_tasks` 表；PDF 任务仅写入轻量索引与归属元数据（`source_table="pdf_compare_tasks"`、`source_task_id="PC-..."`、`unified_result_json=NULL`），杜绝大 JSON 双写；未来 Phase 2–3 原生引擎直接以 `compare_tasks` 为主表。
+- **统一 API 路由（`backend/app/api/v1/compare.py`）**：提供 `/api/v1/compare/capabilities`、`/detect`、`/tasks`、`/tasks/{task_id}`、`/tasks/{task_id}/evidences`、`/tasks/{task_id}/diffs/{diff_id}`、`/tasks/{task_id}/cancel`，全部注册于默认拒绝型 `rbac_policy.py` 与 `upload_guard.py`（90 MB 流式上传限制），与既有 `/api/v1/pdf-compare/*` 100% 向后兼容。
+
+### 8.2 前端统一壳层与查看器注册表（`src/`）
+
+- **左侧可折叠全局导航（`src/components/SidebarNav.tsx`）+ 五区应用壳层（`src/components/AppShell.tsx`）**：替代旧固定顶栏 `wb-topbar` / `DirectoryFloatingPillNav`，支持桌面端 `240px / 64px` 折叠、`localStorage` 持久化、`[` 快捷键、折叠悬停提示、`<1024px` 抽屉及对比工作台「专注模式」。
+- **前端统一协议与查看器注册表（`src/types/unifiedCompare.ts` + `src/utils/viewerRegistry.ts`）**：定义前端 `unified-diff-protocol-v1.0` 类型与无损适配器，通过 `ViewerRegistry` 注册全部 6 大正式查看器（`pdf`、`image`、`text`、`markdown`、`structured_data`、`code`）。
+
+---
+
+## 9. Phase 2–3 全量多格式对比引擎与专业前端工作台（2026-12-14 `[已实现·待 Phase 4–5 系统审计]`）
+
+在保持受保护 PDF 引擎目录（`backend/app/services/pdf_compare/*`、`execution_governance.py`、`backend/tests/ground_truth/baseline/*`，42 文件 SHA-256 零字节变更）与既有 `/api/v1/pdf-compare/*` 100% 兼容的前提下，CIVS 在 Phase 2–3 完成全部 5 套原生对比引擎、前后端执行桥接及 5 套专业前端查看器建设：
+
+### 9.1 后端原生多格式对比引擎（`backend/app/services/compare_engines/`）
+
+所有原生引擎继承 `NativeCompareEnginePlugin`（`base_native.py`），统一产出 `unified-diff-protocol-v1.0` 结果并严格遵循 Fail-Closed 原则（解析异常、安全拦截或覆盖不完整时严禁输出 `PASS`），全部基于 Python 3.11 标准库即可独立运行（可选 `PyYAML` / `Pillow` / `OpenCV` 在宿主机存在时自动增强）：
+
+- **纯文本引擎（`text_engine.py` · `text_v1` + `text_common.py`）**：UTF-8 / UTF-8-BOM / GB18030 / GBK / UTF-16 编码与换行符自动探测、Unicode 规范化、`strict / normalized / paragraph` 三模式、词/字符行内 Span 高亮与移动块统计。
+- **结构化数据引擎（`structured_engine.py` · `structured_v1`）**：按子格式路由至四套专精内核并拦截跨子格式误比：
+  - `json_engine.py`：保留键序与重复键 Fail-Closed 告警、严格区分 `null / "" / 缺失 / 类型变更`、`positional / by_key / unordered` 数组匹配、输出 JSONPath + JSON Pointer。
+  - `xml_engine.py`：**强安全防 XXE/DTD/ENTITY 拦截**（遇到即阻断为 `INCOMPLETE`）、命名空间 URI + 属性 + 元素 + 注释 + 移动差异与 XPath 定位。
+  - `yaml_engine.py`：**禁用任意对象反序列化标签**（`!!python/` 等）、**别名展开与节点数炸弹上限防护**（`MAX_ALIAS_EXPANSIONS = 256`、`MAX_YAML_NODES = 60000`，同时覆盖块级与流式 `[...]`/`{...}` 别名）、支持多文档 `---` 与零依赖纯 Python YAML 1.2 安全子集解析。
+  - `csv_engine.py`：分隔符与编码识别、**严格字符串保真（绝不静默丢弃前导零与小数精度）**、支持位置匹配与单/复合 `primaryKey` 主键对齐及重复主键告警。
+- **图像视觉引擎（`image_engine.py` · `image_v1`）**：支持 PNG / JPEG / BMP / TIFF / WebP；前置魔数与尺寸头解析实施**解压炸弹与总像素上限防护（40M px）**；具备 Pillow/OpenCV 增强路径 + **零第三方依赖纯 Python PNG/BMP 像素解码、连通域 BBox 检测与真 RGBA PNG 差异热力图编码**，输出 SSIM/PSNR/MAE/dHash 指标，并在缺少外部解码器且遇到有损/压缩格式时诚实 Fail-Closed 降级。
+- **Markdown 引擎（`markdown_engine.py` · `markdown_v1`）**：源码层 + CommonMark/GFM AST 结构层（标题/表格/列表/任务清单/代码块/链接/图片）+ **严格白名单 HTML 净化与 XSS/`javascript:` 拦截渲染层**，清晰区分“仅源码格式差异”与“渲染效果实质差异”。
+- **多语言代码引擎（`code_engine.py` · `code_v1`）**：纯静态分析（绝不执行任何上传代码），支持 11+ 语言；Python 启用标准库 `ast` 原生语义对比（函数签名/参数/控制流/逻辑变更），JS/TS/Java/Go/Rust/C/C++/SQL/HTML/CSS/Shell 启用轻量静态结构 + Token 对比，支持忽略注释/忽略空白格式模式，语法错误时诚实降级并标记 `syntaxDegraded`。
+
+### 9.2 单源执行桥接与前端统一工作台
+
+- **单源执行路径（`compare_platform/cli_runner.py` + `server.ts` + `backend/app/api/v1/compare.py`）**：FastAPI 生产服务与 Node 开发预览网关均直接调用同一套 Python `FormatRegistry` + `EngineRouter` + 原生引擎，杜绝双套差异算法漂移；Node 网关使用 `execFile`（无 Shell 拼接）+ 受限 `.data/tmp` 临时文件（`finally` 清理）并复用会话 RBAC/CSRF 鉴权与 `audit_logs`。
+- **前端统一工作台与专业查看器（`src/components/MultiFormatWorkbench.tsx` + `src/components/viewers/`）**：
+  - 统一接入 `SidebarNav` 6 大格式入口与 `/compare/new`、`/compare/{image,text,markdown,code,structured}` 路由（PDF 路由 `/`、`/compare/pdf` 100% 沿用 `RealPdfDualViewer` 并支持自动移交）。
+  - 5 套专业查看器（`TextDiffViewer`、`StructuredDataViewer`、`ImageDiffViewer` [并排/叠加/卷帘/热力图/-+缩放/框选]、`MarkdownDiffViewer` [`<iframe sandbox="" srcDoc={...} />` 零脚本安全渲染]、`CodeDiffViewer` [离线词法高亮 + 符号大纲 + 能力边界徽标]）共用 `UnifiedDiffInspector`（检索/筛选/跳转/复核/JSON 与 Markdown 导出）及内置离线示例加载能力。
+
+---
+
+## 10. Phase 4 全系统质量治理、安全加固与性能优化（2026-12-14 `[已完成·RC 候选]`）
+
+在不触碰 42 个受保护 PDF/治理/基线测试文件的前提下，Phase 4 完成了独立审计、多格式 Ground Truth 评测体系建设、资源守卫与全栈安全/性能收敛（详见 [PHASE_4_AUDIT_AND_RC_ACCEPTANCE_REPORT.md](docs/proposals/multi-format-platform/PHASE_4_AUDIT_AND_RC_ACCEPTANCE_REPORT.md)）：
+
+- **分层解耦与资源预算治理（`compare_platform/resource_guard.py`、`formats.py`、`task_model.py`）**：
+  - 新增 `resource_guard.py` 统一执行按 `ResourceProfile` 分级的体积上限、超时上限与并发槽位背压（`LIGHT_INLINE` 20 MiB / 15s / 8 并发，`MEDIUM_WORKER` 40 MiB / 30s / 4 并发，`HEAVY_ISOLATED_SUBPROCESS` 50 MiB / 120s / 2 并发），同步接入 `service.py` 与 `cli_runner.py`，超限返回结构化 `413` / `429` / `504`。
+  - 解除 `formats.py` 对 `compare_engines/code_engine.py` 的反向依赖，恢复平台底座 → 引擎层的严格单向依赖；在 `task_model.py` 与 `server.ts` 统一输出 `baselineFileName` / `targetFileName` 字段口径。
+- **全格式精度与安全深度加固（48 用例多格式 Ground Truth 达到 100% 准确率/召回率/Fail-Closed）**：
+  - `text_engine.py` / `text_common.py`：二进制伪装 Fail-Closed `INCOMPLETE`、严格模式末尾换行与 `"NONE"` 行尾符差异、段落模式空白规范化、行对齐 $O(N)$ 首尾剪枝；
+  - `json_engine.py` / `xml_engine.py` / `yaml_engine.py` / `csv_engine.py`：64 位大整数 `Decimal` 精确比较、JSON/XML `128` 层与 YAML `64` 层/`20,000` 节点防 DoS 守卫、XML 全量 `DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION` 拦截与完整子树 SHA-256 + 混合内容 `.tail` 差异检测、YAML 引号感知流式拆分与容差/键序/无序数组选项、CSV 重复表头消歧、参差行溢出检测、重复主键漏检行计入 `uninspected` 与电子表格公式前缀风险检测；
+  - `image_engine.py`：PNG IDAT 流式有界解压拦截压缩炸弹、`bytearray` 切片转换 + 同行快路 + 大图步进 SSIM（Large 样本 P50 `912.67ms → 62.75ms`，提速 **14.54×**）与全透明像素视觉等价；
+  - `markdown_engine.py`：控制字符剔除白名单 URL 校验、GFM 表格单元格内联安全扫描与 `<script|iframe|svg|math|object|embed|style|form>` + 事件属性预转义阻断、标题层级与代码块语言键区分、$O(N)$ 剪枝（Large P50 `474.13ms → 179.14ms`，提速 **2.65×**）；
+  - `code_engine.py`：Python 三引号多行字符串感知注释剔除、AST 默认参数/装饰器/模块级常量与确定性 SHA-256 `bodyDigest`、语法降级强制 `REVIEW_REQUIRED`、`O(T)` 首尾剪枝（Large P50 `874.48ms → 125.75ms`，提速 **6.95×**）。
+- **内嵌节点 API 安全对齐（`server.ts`）与前端清理**：补齐全站安全响应头（`X-Content-Type-Options` / `Referrer-Policy` / `X-Frame-Options`）、13 处 RBAC 角色守卫、4 类接口字段白名单（防批量赋值）、并发上限 `4`（`429`）与超时 `504` 处理；清理 6 个零引用历史死组件。
+
+
+

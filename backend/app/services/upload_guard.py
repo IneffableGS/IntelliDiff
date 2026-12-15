@@ -83,7 +83,7 @@ def read_bounded_pdf_upload(
 def _route_max_body_bytes(path: str, *, compare_max: int, evidence_max: int, default_max: int) -> int:
     if path.endswith("/evidence"):
         return evidence_max
-    if path.startswith("/api/v1/pdf-compare/tasks"):
+    if path.startswith("/api/v1/pdf-compare/tasks") or path.startswith("/api/v1/compare/tasks") or path.startswith("/api/v1/compare/detect"):
         return compare_max
     return default_max
 

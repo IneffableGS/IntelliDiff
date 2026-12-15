@@ -106,7 +106,8 @@ def test_build_alert_message_structure():
         event="batch_job_errors",
         job_id="job1",
     )
-    assert subject.startswith("[Print-Platform][P1]")
+    assert subject.startswith("[IntelliDiff][P1]")
+    assert "【系统】瑞智核芯 • 智核比对（IntelliDiff）" in body
     assert "批量任务失败" in subject
     assert "job1" in subject
     assert "【级别】P1 紧急" in body

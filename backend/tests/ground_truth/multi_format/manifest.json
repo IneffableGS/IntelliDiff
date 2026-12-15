@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "civs-multi-format-gt-v1.0",
+  "datasetVersion": "2026.12.14-rc1",
+  "description": "Independent multi-format Ground Truth & Fail-Closed/Security benchmark suite for CIVS Phase 4 audit and release-candidate evaluation. Strictly separate from frozen PDF baseline ground truth.",
+  "formats": [
+    "text",
+    "json",
+    "xml",
+    "yaml",
+    "csv",
+    "image",
+    "markdown",
+    "code"
+  ],
+  "scenarioCoverage": [
+    "identical",
+    "single_add_del_mod",
+    "multi_diff",
+    "move_and_reorder",
+    "duplicate_key_or_pk",
+    "formatting_only",
+    "visually_or_structurally_similar_with_content_diff",
+    "empty_and_boundary",
+    "invalid_malformed_parse_fail",
+    "unicode_cjk_mixed",
+    "large_file",
+    "security_malicious",
+    "realistic_business"
+  ],
+  "cases": [
+    {"id": "TXT-01", "format": "text", "mode": "strict", "scenario": "identical", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "TXT-02", "format": "text", "mode": "strict", "scenario": "single_add_del_mod", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1, "expectedLocationTypes": ["line_range"]},
+    {"id": "TXT-03", "format": "text", "mode": "strict", "scenario": "move_and_reorder", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "TXT-04", "format": "text", "mode": "strict", "scenario": "empty_and_boundary", "description": "Trailing newline mismatch in strict mode must NOT PASS", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "TXT-05", "format": "text", "mode": "normalized", "scenario": "formatting_only", "description": "Whitespace/CRLF differences normalized to PASS", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "TXT-06", "format": "text", "mode": "paragraph", "scenario": "unicode_cjk_mixed", "description": "Paragraph mode honors unicodeNorm/ignoreWhitespace", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "TXT-07", "format": "text", "mode": "strict", "scenario": "security_malicious", "description": "Binary NUL-byte payload disguised as .txt must Fail-Closed", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+    {"id": "TXT-08", "format": "text", "mode": "strict", "scenario": "realistic_business", "description": "GBK vs UTF-8 Chinese policy clauses with numeric waiting period change", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+
+    {"id": "JSON-01", "format": "json", "mode": "standard", "scenario": "identical", "description": "Key-order-only difference with ignoreKeyOrder=true", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "JSON-02", "format": "json", "mode": "standard", "scenario": "visually_or_structurally_similar_with_content_diff", "description": "String '100' vs number 100 and null vs '' must FAIL", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 2, "expectedLocationTypes": ["json_path"]},
+    {"id": "JSON-03", "format": "json", "mode": "standard", "scenario": "empty_and_boundary", "description": "64-bit integer precision 9007199254740992 vs 9007199254740993 must FAIL (no float64 truncation)", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "JSON-04", "format": "json", "mode": "standard", "scenario": "duplicate_key_or_pk", "description": "Duplicate JSON object keys and duplicate by_key array records trigger Fail-Closed / integrity diff", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "JSON-05", "format": "json", "mode": "standard", "scenario": "invalid_malformed_parse_fail", "description": "Truncated malformed JSON returns INCOMPLETE", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+    {"id": "JSON-06", "format": "json", "mode": "standard", "scenario": "security_malicious", "description": "Deeply nested JSON (250 levels) handled safely Fail-Closed without RecursionError crash", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+    {"id": "JSON-07", "format": "json", "mode": "standard", "scenario": "move_and_reorder", "description": "by_key array matching detects rider limit change without positional drift", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+
+    {"id": "XML-01", "format": "xml", "mode": "standard", "scenario": "identical", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "XML-02", "format": "xml", "mode": "standard", "scenario": "visually_or_structurally_similar_with_content_diff", "description": "Mixed-content tail text change <p>Pay <b>100</b> USD</p> vs EUR MUST FAIL", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1, "expectedLocationTypes": ["xml_xpath"]},
+    {"id": "XML-03", "format": "xml", "mode": "standard", "scenario": "move_and_reorder", "description": "Reordered sibling elements WITH nested leaf text change MUST NOT be masked by shallow signature", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "XML-04", "format": "xml", "mode": "standard", "scenario": "visually_or_structurally_similar_with_content_diff", "description": "Namespace URI change on identical local tag name MUST FAIL", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "XML-05", "format": "xml", "mode": "standard", "scenario": "security_malicious", "description": "XXE DOCTYPE/ENTITY injection blocked Fail-Closed", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+    {"id": "XML-06", "format": "xml", "mode": "standard", "scenario": "security_malicious", "description": "Deeply nested XML (220 levels) blocked Fail-Closed without RecursionError", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+
+    {"id": "YAML-01", "format": "yaml", "mode": "standard", "scenario": "identical", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "YAML-02", "format": "yaml", "mode": "standard", "scenario": "multi_diff", "description": "Multi-document YAML (---) with key/value & bool-vs-string changes", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 2},
+    {"id": "YAML-03", "format": "yaml", "mode": "standard", "scenario": "empty_and_boundary", "description": "Quoted flow commas/colons and YAML options (ignoreKeyOrder=false) honored", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "YAML-04", "format": "yaml", "mode": "standard", "scenario": "security_malicious", "description": "!!python/object unsafe tag blocked Fail-Closed", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+    {"id": "YAML-05", "format": "yaml", "mode": "standard", "scenario": "security_malicious", "description": "YAML exponential alias bomb (Billion Laughs) blocked Fail-Closed", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+
+    {"id": "CSV-01", "format": "csv", "mode": "standard", "scenario": "identical", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "CSV-02", "format": "csv", "mode": "standard", "scenario": "visually_or_structurally_similar_with_content_diff", "description": "Leading-zero code '00123' vs '123' MUST NOT coerce to equal", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1, "expectedLocationTypes": ["csv_cell"]},
+    {"id": "CSV-03", "format": "csv", "mode": "standard", "scenario": "empty_and_boundary", "description": "Ragged row with extra columns beyond header MUST be detected", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "CSV-04", "format": "csv", "mode": "standard", "scenario": "duplicate_key_or_pk", "description": "Duplicate CSV header names and duplicate primary keys MUST surface integrity diffs and Fail-Closed coverage", "expectedVerdict": "FAIL", "expectedCoverage": "partial", "expectedDiffCountMin": 1},
+    {"id": "CSV-05", "format": "csv", "mode": "standard", "scenario": "security_malicious", "description": "CSV formula injection payload (=CMD|...) flagged in security metadata & diffs", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "CSV-06", "format": "csv", "mode": "standard", "scenario": "realistic_business", "description": "Primary-key reordered insurance rate table matches by key and flags exact premium delta", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+
+    {"id": "IMG-01", "format": "image", "mode": "visual_content", "scenario": "identical", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "IMG-02", "format": "image", "mode": "visual_content", "scenario": "single_add_del_mod", "description": "Localized pixel edit produces accurate bounding box & heatmap", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1, "expectedLocationTypes": ["pixel_rect"]},
+    {"id": "IMG-03", "format": "image", "mode": "strict_pixel", "scenario": "empty_and_boundary", "description": "Dimension mismatch detected and Fail-Closed", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "IMG-04", "format": "image", "mode": "visual_content", "scenario": "security_malicious", "description": "PNG pixel bomb (20000x20000 IHDR) rejected Fail-Closed", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+    {"id": "IMG-05", "format": "image", "mode": "visual_content", "scenario": "security_malicious", "description": "PNG IDAT zlib decompression bomb rejected Fail-Closed without OOM", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+    {"id": "IMG-06", "format": "image", "mode": "strict_pixel", "scenario": "invalid_malformed_parse_fail", "description": "Corrupt/truncated PNG fails closed to INCOMPLETE", "expectedVerdict": "INCOMPLETE", "expectedCoverage": "incomplete", "failClosed": true},
+
+    {"id": "MD-01", "format": "markdown", "mode": "comprehensive", "scenario": "identical", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "MD-02", "format": "markdown", "mode": "comprehensive", "scenario": "formatting_only", "description": "Equivalent *em* vs _em_ with ignoreFormattingOnly=true collapses to PASS", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "MD-03", "format": "markdown", "mode": "comprehensive", "scenario": "visually_or_structurally_similar_with_content_diff", "description": "Heading level change (# Title vs ### Title) and fence lang change (py vs js) MUST FAIL", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 2},
+    {"id": "MD-04", "format": "markdown", "mode": "comprehensive", "scenario": "single_add_del_mod", "description": "GFM table cell number change and link URL change with real line numbers", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 2},
+    {"id": "MD-05", "format": "markdown", "mode": "comprehensive", "scenario": "security_malicious", "description": "Control-char XSS [x](java&#x09;script:alert(1)), <svg onload=...>, and table XSS all blocked", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+
+    {"id": "CODE-01", "format": "code", "mode": "ast_structural", "scenario": "identical", "expectedVerdict": "PASS", "expectedCoverage": "complete", "expectedDiffCountMin": 0, "expectedDiffCountMax": 0},
+    {"id": "CODE-02", "format": "code", "mode": "ast_structural", "scenario": "visually_or_structurally_similar_with_content_diff", "description": "Python default parameter change (rate=0.05 -> 0.10) & module constant change MUST FAIL", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 2, "expectedLocationTypes": ["code_ast_node", "line_range"]},
+    {"id": "CODE-03", "format": "code", "mode": "ignore_comments", "scenario": "formatting_only", "description": "Comment-only change ignored while '#' inside triple-quoted string IS preserved", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1},
+    {"id": "CODE-04", "format": "code", "mode": "ast_structural", "scenario": "invalid_malformed_parse_fail", "description": "Python syntax error degrades Fail-Closed to REVIEW_REQUIRED with syntaxDegraded=true", "expectedVerdict": "REVIEW_REQUIRED", "expectedCoverage": "partial", "failClosed": true},
+    {"id": "CODE-05", "format": "code", "mode": "standard", "scenario": "realistic_business", "description": "TypeScript & SQL multi-language structural diff with static-only guarantee", "expectedVerdict": "FAIL", "expectedCoverage": "complete", "expectedDiffCountMin": 1}
+  ]
+}

@@ -1,15 +1,15 @@
-# Print-Platform (CIVS) 无网络 Linux 服务器离线部署手册
+# IntelliDiff（瑞智核芯 • 智核比对）无网络 Linux 服务器离线部署手册
 
 本文档面向**完全不联网（无外网访问）**的 Linux x86_64 生产或测试服务器（传统原生离线部署，**不使用 Docker / Docker Compose / CI-CD**，**不要求服务器联网、Git 或 Node.js**），覆盖从**准备机离线打包**到**目标服务器安装、数据库初始化/Alembic 审批升级、服务启动（支持 `systemd` 与非 root `nohup`）、健康检查、运维启停、增量升级/回滚及 V1/V2/V3 验收**的完整操作流程。
 
-已部署实例需要升级时，可直接按[第九节第 4 项](#4-现有实例增量升级整包升级与回滚)执行（推荐使用增量升级包 `civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz`）。首装按第三至八节执行。
+已部署实例需要升级时，可直接按[第九节第 4 项](#4-现有实例增量升级整包升级与回滚)执行（推荐使用增量升级包 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`）。首装按第三至八节执行。
 
 > **网络边界总览**
 >
 > | 阶段 | 执行位置 | 网络要求 | 说明 |
 > |---|---|---|---|
-> | 阶段 A：准备与构建 | 开发机 / 联网打包机 | **【需联网准备】**（离线素材齐备后可离线构建） | 构建前端 `dist/`，用 `scripts/build_civs_offline_packages.py` 校验 99 个 Linux wheels、Python 3.11.18、OCR 模型和 `libgomp.so.1`，生成全量包与增量升级包 |
-> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `civs-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（增量升级）及同名 `.sha256` 文件 |
+> | 阶段 A：准备与构建 | 开发机 / 联网打包机 | **【需联网准备】**（离线素材齐备后可离线构建） | 构建前端 `dist/`，用 `scripts/build_intellidiff_offline_packages.py`（兼容旧入口 `scripts/build_civs_offline_packages.py`）校验 99 个 Linux wheels、Python 3.11.18、OCR 模型和 `libgomp.so.1`，生成全量包与增量升级包 |
+> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（增量升级）及同名 `.sha256` 文件 |
 > | 阶段 C：安装、配置、建库、启动、验收、运维 | 目标 Linux 服务器 | **【完全离线】** | 全程不访问 PyPI、npm、GitHub、CDN 或任何外网地址；不使用 `--index-url`，全程 `--no-index` |
 
 ---
@@ -38,7 +38,7 @@
 
 ### 3. 执行用户与权限约定
 
-CIVS 原生离线部署同时支持**有 root/sudo（systemd 托管）**与**无 root/sudo（普通业务账号 + `nohup` 后台托管）**两种模式：
+IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**与**无 root/sudo（普通业务账号 + `nohup` 后台托管）**两种模式（保持公司内网服务器现有 `/civs` 部署目录与 `civs.service` 兼容，无需迁移目录）：
 
 | 模式 | 执行账号 | 默认部署目录 | 服务管理方式 | 是否需要管理员配合 |
 |---|---|---|---|---|
@@ -53,13 +53,15 @@ CIVS 原生离线部署同时支持**有 root/sudo（systemd 托管）**与**无
 
 本版本提供两类离线压缩包（均**不包含** Docker/Compose 文件、Windows wheel、真实保单 PDF、`.env` 凭据或 `.data` 本地数据）：
 
-1. **完整离线部署包**：`civs-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
-2. **增量升级包**：`civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
+1. **完整离线部署包**：`intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
+2. **增量升级包**：`intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
+
+> **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经 Phase 4 核验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。目标离线环境已安装的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展；`ai-studio-import` 沙箱不含 `public/fonts`、`backend/vendor/wheels/` 与 `backend/vendor/paddleocr/`，完整 Linux 离线 `.tar.gz` 组装与目标机安装复验留待 Phase 5 在宿主机打包环境执行。
 
 解压完整部署包后，核心目录结构如下：
 
 ```text
-print-platform-offline/
+intellidiff-linux-x86_64-offline-full/
 ├── dist/                          # 前端预构建产物（零外网 CDN 引用）
 │   ├── assets/                    # 打包后的 JS/CSS 与本地图片资源
 │   ├── fonts/                     # 7 套全量自托管字体（汇文明朝体、源云明体、EB Garamond、Inter、Geist Mono、Noto Sans/Serif SC）
@@ -106,7 +108,7 @@ print-platform-offline/
 ## 三、阶段 A：部署包准备（在开发机 / 准备机执行）
 
 > **网络标记**：
-> - 若仓库中已有齐全的 `backend/vendor/wheels/`（92 个 `.whl`）、`backend/vendor/paddleocr/`、`backend/vendor/syslibs/x86_64/libgomp.so.1`、`offline_wheels/python-3.11.18-linux-x86_64.tar.gz` 与 `node_modules/`，重新构建与打包**可完全离线**完成。
+> - 若仓库中已有齐全的 `backend/vendor/wheels/`（99 个 `.whl`，详见 `docs/OFFLINE_DEPENDENCIES_MANIFEST.json`）、`backend/vendor/paddleocr/`、`backend/vendor/syslibs/x86_64/libgomp.so.1`、`offline_wheels/python-3.11.18-linux-x86_64.tar.gz` 与 `node_modules/`，重新构建与打包**可完全离线**完成。
 > - 若在全新克隆的仓库中首次补齐 wheel / Python 归档 / npm 依赖，则该准备步骤**【需要联网】**（仅在准备机执行，绝不在离线目标服务器上执行）。
 
 ### 1. 【按需联网】确认准备机离线素材齐全
@@ -134,8 +136,8 @@ python3 scripts/build_civs_offline_packages.py --skip-build
 ```
 
 产物位于 `dist-offline/`：
-- `dist-offline/civs-1.0.0-linux-x86_64-offline-full.tar.gz` 与 `.sha256`（完整离线部署包）
-- `dist-offline/civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 与 `.sha256`（增量升级包）
+- `dist-offline/intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz` 与 `.sha256`（完整离线部署包）
+- `dist-offline/intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 与 `.sha256`（增量升级包）
 
 > **打包硬守卫**：脚本在打包前自动拦截任何外网 CDN 引用、Windows/macOS wheel、Docker/Compose 文件、`.env`、`.data/`、真实 `.pdf` 及缺失的 OCR 模型/`libgomp.so.1`，同时强制将所有 `.sh` 转为 Unix LF 并赋权 `0755`，生成 `BUILD_MANIFEST.json`、`RELEASE.json` 与完整 `SHA256SUMS`。
 
@@ -147,13 +149,13 @@ python3 scripts/build_civs_offline_packages.py --skip-build
 
 ## 四、阶段 B：上传并校验离线包
 
-将 `print-platform-linux-x86_64-offline.tar.gz` 和同名 `.sha256` 文件上传到目标机。使用新目录进行首装或验收。已有生产实例按第九节备份和升级。
+将 `intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（存量增量升级）和同名 `.sha256` 文件上传到目标机。使用新目录进行首装或验收。已有生产实例按第九节备份和升级。
 
 ```bash
 cd /home/ruiapp
-sha256sum -c print-platform-linux-x86_64-offline.tar.gz.sha256
+sha256sum -c intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz.sha256
 install -d /civs
-tar -xzf print-platform-linux-x86_64-offline.tar.gz -C /civs --strip-components=1
+tar -xzf intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz -C /civs --strip-components=1
 cd /civs
 sha256sum --check --strict --quiet SHA256SUMS
 cat RELEASE.json
@@ -678,13 +680,13 @@ tail -f /civs/.data/diagnostics/server.log
 
 #### 4.0 推荐：使用增量升级包（保留 `.env`、`.data/`、OCR 模型与 `.venv`）
 
-当目标服务器已部署旧版 CIVS 且底层 Python 3.11.18 与 99 个离线 wheel 均已就绪时，优先上传增量升级包 `civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 及 `.sha256`：
+当目标服务器已部署旧版 CIVS 且底层 Python 3.11.18 与 99 个离线 wheel 均已就绪时，优先上传增量升级包 `intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz` 及 `.sha256`：
 
 ```bash
 cd /home/ruiapp
-sha256sum --check --strict civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
+sha256sum --check --strict intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
 mkdir -p /tmp/civs-upgrade
-tar -xzf civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/civs-upgrade --strip-components=1
+tar -xzf intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/civs-upgrade --strip-components=1
 
 # 1) 停止旧服务（按实际运行方式二选一）
 #    systemd: sudo systemctl stop civs
@@ -694,13 +696,15 @@ tar -xzf civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/civs-upgrade --s
 cd /tmp/civs-upgrade
 bash deploy/offline-upgrade.sh /civs
 
-# 3) 如需 MySQL 迁移，先由 DBA 按第六节 B-2 审批执行 Alembic 升级
+# 3) 如需 MySQL 迁移（含 20261214_0008 新增 compare_tasks 表），先由 DBA 按第六节 B-2 审批执行 Alembic 升级
+#    注意：Oracle 业务源严格只读，绝不在 Oracle 上执行 CIVS Alembic 迁移
 # 4) 重启服务并验收
 cd /civs
 bash deploy/offline-service.sh start    # 或非 root: bash deploy/offline-nohup.sh start
 ./deploy/offline-verify.sh http://127.0.0.1:8011
 
-# 5) 若验收失败，一键回滚运行文件（保留 .env 与 .data；涉及 DB 迁移需 DBA 先核对兼容性）
+# 5) 若验收失败，一键回滚运行文件（保留 .env 与 .data；注意：运行文件回滚不会自动回退 DB 迁移，
+#    且 alembic downgrade 20261213_0007 会 DROP TABLE compare_tasks 属于破坏性操作，如需回退须 DBA 先保全数据并审批）
 # cd /civs && bash deploy/offline-rollback.sh <STAMP>
 ```
 
@@ -877,3 +881,12 @@ tail -n 60 /civs/.data/diagnostics/server.log
 | 打开 `/docs`（Swagger UI）白屏 | FastAPI 默认 Swagger UI 引用公网 CDN（`cdn.jsdelivr.net`） | 属于开发接口文档页，**完全不影响**业务前端与 `/api/v1/*` 接口离线运行；离线环境无需访问 `/docs` |
 | 离线环境执行 `./start.sh` 时仍试图运行 `npm ci` | `.env` 未设置 `OFFLINE_MODE=1` 且机器恰巧装了 Node 22 | 在 `/civs/.env` 显式写入 `OFFLINE_MODE=1` 和 `SKIP_BUILD=1` 后重启 |
 | 需要把故障现场带回定位 | — | 导出 `/civs/.data/diagnostics/latest.txt` 与 `/civs/.data/diagnostics/server.log`（密钥已自动脱敏） |
+
+---
+
+## 十一、Phase 1 多格式统一平台底座升级离线影响说明（2026-12-14）
+
+1. **零新增外部依赖**：Phase 1A（后端统一对比平台底座）与 Phase 1B（左侧可折叠导航与五区前端壳层）均**不新增任何 Python wheel、不新增任何 npm 包、不新增系统共享库或离线模型**，现有 `backend/vendor/wheels/`、`backend/vendor/paddleocr/` 与 `dist/fonts/` 离线清单无需扩增。
+2. **数据库增量迁移（`20261214_0008_p1a_unified_compare_tasks`）**：新增轻量表 `compare_tasks`（`down_revision = 20261213_0007`），纯增量建表、不修改或删除任何既有 `pdf_compare_tasks` / `verification_records` / `batch_*` 表结构与历史数据。使用 MySQL 生产库（`DATABASE_AUTO_MIGRATE=false`）升级时，请由 DBA 审批执行 `alembic upgrade 20261214_0008` 或等价 DDL 建表；SQLite 调试环境由应用启动幂等自动创建。
+3. **历史 M0 DBA 预检脚本缺失说明**：历史审计文档中曾引用 `docs/pilot/m0_intranet_readonly_checks.sql` 与 `docs/pilot/M0_DBA_EXECUTION_GUIDE.md`，但该两份文件当前不在仓库磁盘中。存量库升级前请改用本手册第六/九节标准只读检查与 `backend/.venv/bin/python scripts/doctor.py diagnose --env-file .env --check mysql`，并与现场 DBA 确认 `alembic_version` 后再执行迁移。
+

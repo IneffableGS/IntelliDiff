@@ -7,7 +7,7 @@ setlocal
 cd /d "%~dp0"
 
 echo.
-echo [Print-Platform] starting...
+echo [IntelliDiff] starting...
 echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start.ps1" %*
@@ -15,7 +15,7 @@ set "ERR=%ERRORLEVEL%"
 
 if not "%ERR%"=="0" (
   echo.
-echo [Print-Platform] failed with exit code %ERR%.
+echo [IntelliDiff] failed with exit code %ERR%.
 echo Diagnostic report:
 echo   .data\diagnostics\latest.txt
 echo Please copy that file. Common causes:

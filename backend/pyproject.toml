@@ -1,7 +1,7 @@
 [project]
 name = "print-platform-api"
 version = "1.0.0"
-description = "保险电子保单比对工作台 API"
+description = "瑞智核芯 • 智核比对（RZCore · IntelliDiff）多格式内容与双版 PDF 比对 API"
 requires-python = ">=3.11"
 dependencies = [
   "alembic>=1.14",

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
   EyeOff,
   HelpCircle,
   Loader2,
+  ShieldCheck,
 } from 'lucide-react';
 import { AuthSession, apiJson, saveAuthSession } from '../utils/api';
 
@@ -25,10 +26,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [needsBootstrap, setNeedsBootstrap] = useState(false);
 
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [confirmPasswordError, setConfirmPasswordError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [ssoNotice, setSsoNotice] = useState<string | null>(null);
   const [supportOpen, setSupportOpen] = useState(false);
@@ -37,6 +41,31 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [isSsoRedirecting, setIsSsoRedirecting] = useState(false);
 
   const isBusy = isSubmitting || isSsoRedirecting;
+
+  useEffect(() => {
+    let cancelled = false;
+    void apiJson<{
+      data?: {
+        needsSetup?: boolean;
+        defaultUsername?: string;
+      };
+    }>('/api/v1/auth/bootstrap-status')
+      .then(({ response, data }) => {
+        if (cancelled || !response.ok) return;
+        if (data?.data?.needsSetup) {
+          setNeedsBootstrap(true);
+          if (data.data.defaultUsername) {
+            setUsername((prev) => prev || data.data?.defaultUsername || '');
+          }
+        }
+      })
+      .catch(() => {
+        // 标准后端未提供该探测接口时保持普通登录模式
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /**
    * 第三方 / 企业快捷认证入口
@@ -82,10 +111,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
 
     if (!password) {
-      setPasswordError('请输入密码');
+      setPasswordError(needsBootstrap ? '请设置管理员密码（至少 8 位）' : '请输入密码');
+      hasValidationError = true;
+    } else if (needsBootstrap && password.length < 8) {
+      setPasswordError('管理员密码长度至少为 8 位');
       hasValidationError = true;
     } else {
       setPasswordError(null);
+    }
+
+    if (needsBootstrap) {
+      if (confirmPassword !== password) {
+        setConfirmPasswordError('两次输入的密码不一致');
+        hasValidationError = true;
+      } else {
+        setConfirmPasswordError(null);
+      }
     }
 
     if (hasValidationError) {
@@ -94,6 +135,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     setIsSubmitting(true);
     try {
+      const endpoint = needsBootstrap ? '/api/v1/auth/bootstrap' : '/api/v1/sessions';
       const { response, data } = await apiJson<{
         data?: {
           token?: string;
@@ -104,7 +146,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           code?: string;
           message?: string;
         };
-      }>('/api/v1/sessions', {
+      }>(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -115,10 +157,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
       if (!response.ok || !data?.data?.token) {
         const rawMsg = data?.error?.message || '';
+        if (data?.error?.code === 'bootstrap_required') {
+          setNeedsBootstrap(true);
+          setSubmitError(rawMsg || '请先初始化管理员账号密码');
+          return;
+        }
         const friendlyMsg =
           response.status === 401 || rawMsg.includes('用户名或密码不正确')
             ? '工号或密码不正确，请核对后重试'
-            : rawMsg || '登录失败，请稍后重试';
+            : rawMsg || (needsBootstrap ? '初始化失败，请稍后重试' : '登录失败，请稍后重试');
         setSubmitError(friendlyMsg);
         return;
       }
@@ -126,8 +173,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       const session: AuthSession = {
         token: data.data.token,
         username: data.data.username || trimmedUsername,
-        role: data.data.role || 'reviewer',
+        role: data.data.role || (needsBootstrap ? 'admin' : 'reviewer'),
       };
+      setNeedsBootstrap(false);
       saveAuthSession(session);
       onLoginSuccess(session);
     } catch (err) {
@@ -168,7 +216,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               >
                 <div className="flex items-center gap-2 text-[14.5px] font-semibold text-ink-900">
                   <HelpCircle className="w-4 h-4 text-brand-600 shrink-0" />
-                  <span>文档比对工作台技术支持</span>
+                  <span>智核比对（IntelliDiff）技术支持</span>
                 </div>
                 <p className="wb-meta text-[13.5px] text-ink-600 leading-[1.68]">
                   单机默认账号由服务端环境变量 <code className="wb-kbd">BOOTSTRAP_ADMIN_USERNAME</code> 初始化；如需重置口令或配置值班告警，请联系平台运维工程组。
@@ -187,7 +235,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         >
           <header className="text-center">
             <h1 className="wb-display text-[28px] sm:text-[31px] leading-[1.24] text-ink-900">
-              瑞智核芯 • 通用文档比对
+              瑞智核芯 • 智核比对
             </h1>
           </header>
 
@@ -229,6 +277,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </div>
 
           <form onSubmit={handleFormSubmit} noValidate className="space-y-5">
+            {needsBootstrap && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 rounded-[3px] border border-brand-500/35 bg-brand-50/75 px-4 py-3 text-brand-800 wb-meta text-[13.5px] leading-relaxed"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-brand-600" />
+                <span>
+                  首次启动初始化：请设置管理员账号与密码（至少 8 位），保存后将自动登录工作台。
+                </span>
+              </div>
+            )}
+
             {submitError && (
               <div
                 role="alert"
@@ -283,21 +343,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 htmlFor="login-password"
                 className="block text-[14.5px] font-medium text-ink-800"
               >
-                密码
+                {needsBootstrap ? '设置管理员密码' : '密码'}
               </label>
               <div className="relative">
                 <input
                   id="login-password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
+                  autoComplete={needsBootstrap ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
                     if (passwordError) setPasswordError(null);
                     if (submitError) setSubmitError(null);
                   }}
-                  placeholder="请输入密码"
+                  placeholder={needsBootstrap ? '请设置至少 8 位密码' : '请输入密码'}
                   disabled={isBusy}
                   aria-invalid={Boolean(passwordError)}
                   aria-describedby={
@@ -333,6 +393,47 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               )}
             </div>
 
+            {needsBootstrap && (
+              <div className="space-y-2">
+                <label
+                  htmlFor="login-confirm-password"
+                  className="block text-[14.5px] font-medium text-ink-800"
+                >
+                  确认密码
+                </label>
+                <input
+                  id="login-confirm-password"
+                  name="confirmPassword"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value);
+                    if (confirmPasswordError) setConfirmPasswordError(null);
+                    if (submitError) setSubmitError(null);
+                  }}
+                  placeholder="请再次输入密码"
+                  disabled={isBusy}
+                  aria-invalid={Boolean(confirmPasswordError)}
+                  aria-describedby={
+                    confirmPasswordError ? 'login-confirm-password-error' : undefined
+                  }
+                  className={`wb-input h-12 w-full text-[15px] ${
+                    confirmPasswordError ? 'wb-input-error' : ''
+                  }`}
+                />
+                {confirmPasswordError && (
+                  <p
+                    id="login-confirm-password-error"
+                    role="alert"
+                    className="wb-meta text-[13.5px] text-danger"
+                  >
+                    {confirmPasswordError}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="pt-1.5">
               <button
                 type="submit"
@@ -342,7 +443,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 {isSubmitting && (
                   <Loader2 className="w-4 h-4 animate-spin text-white" />
                 )}
-                <span>{isSubmitting ? '登录中...' : '登录'}</span>
+                <span>
+                  {isSubmitting
+                    ? needsBootstrap
+                      ? '初始化中...'
+                      : '登录中...'
+                    : needsBootstrap
+                      ? '设置密码并进入工作台'
+                      : '登录'}
+                </span>
               </button>
             </div>
           </form>

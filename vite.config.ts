@@ -12,7 +12,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      host: '127.0.0.1',
+      host: process.env.VITE_DEV_HOST || '0.0.0.0',
       port: 3000,
       allowedHosts: true as const,
       proxy: {
@@ -29,7 +29,7 @@ export default defineConfig(() => {
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
     preview: {
-      host: '127.0.0.1',
+      host: process.env.VITE_DEV_HOST || '0.0.0.0',
       port: 3000,
       allowedHosts: true as const,
       proxy: {

@@ -58,7 +58,7 @@ function Clear-ListenPort {
     try { $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$procId" -ErrorAction SilentlyContinue } catch {}
     $cmd = if ($proc) { [string]$proc.CommandLine } else { "" }
     $name = if ($proc) { [string]$proc.Name } else { "" }
-    $looksLikeOurs = ($cmd -match 'uvicorn') -or ($cmd -match 'app\.main:app') -or ($cmd -match 'Print-Platform') -or ($name -match '^(python|pythonw|uvicorn)(\.exe)?$')
+    $looksLikeOurs = ($cmd -match 'uvicorn') -or ($cmd -match 'app\.main:app') -or ($cmd -match 'IntelliDiff') -or ($cmd -match 'Print-Platform') -or ($name -match '^(python|pythonw|uvicorn)(\.exe)?$')
     if (-not $looksLikeOurs) {
       Fail "端口 ${Address}:${ListenPort} 被其他进程占用（PID $procId：$name）。请先结束该进程，或换端口：powershell -File .\start.ps1 -Port 8002"
     }
@@ -140,7 +140,7 @@ function Invoke-Logged {
     [ValidateSet("blocker", "warning")][string]$Severity,
     [scriptblock]$Action
   )
-  $log = Join-Path $env:TEMP ("print-platform-" + [guid]::NewGuid().ToString("n") + ".log")
+  $log = Join-Path $env:TEMP ("intellidiff-" + [guid]::NewGuid().ToString("n") + ".log")
   # Windows PowerShell 5.1：原生命令写到 stderr 会变成 NativeCommandError。
   # 在 ErrorActionPreference=Stop 时，npm/vite/pip 的警告会直接终止脚本，
   # 即使进程本身已经成功（例如 Vite configLoader 提示）。
@@ -248,7 +248,7 @@ function Test-OcrReady([string]$PythonExe) {
 
 function Install-OfflinePackages([string]$Title) {
   Write-Step $Title
-  $log = Join-Path $env:TEMP ("print-platform-offline-" + [guid]::NewGuid().ToString("n") + ".log")
+  $log = Join-Path $env:TEMP ("intellidiff-offline-" + [guid]::NewGuid().ToString("n") + ".log")
   Push-Location (Join-Path $Root "backend")
   $prevErrorAction = $ErrorActionPreference
   try {
@@ -283,7 +283,7 @@ if ((Test-BackendReady $venvPython) -and (Test-OcrReady $venvPython)) {
 } else {
   Write-Step "安装后端依赖和 PaddleOCR"
   Invoke-Logged "升级 pip" warning { & $venvPython -m pip install -U pip }
-  $coreLog = Join-Path $env:TEMP ("print-platform-core-" + [guid]::NewGuid().ToString("n") + ".log")
+  $coreLog = Join-Path $env:TEMP ("intellidiff-core-" + [guid]::NewGuid().ToString("n") + ".log")
   Push-Location (Join-Path $Root "backend")
   $prevErrorAction = $ErrorActionPreference
   try {

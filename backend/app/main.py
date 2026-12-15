@@ -26,6 +26,7 @@ from app.models.batch import (  # noqa: F401 - register tables
     BatchJobRow,
     QingcloudPdfDownloadRow,
 )
+from app.models.compare import CompareTaskRow  # noqa: F401 - register tables
 from app.models.pdf_compare import PdfCompareTaskRow  # noqa: F401 - register tables
 from app.models.records import Base, VerificationRecordRow  # noqa: F401 - register tables
 from app.models.roadmap import RoadmapEntryRow  # noqa: F401 - register tables
@@ -381,7 +382,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine.dispose()
 
     app = FastAPI(
-        title="瑞智核芯 · 通用文档比对工作台 API",
+        title="瑞智核芯 • 智核比对（IntelliDiff）API",
         version=resolved.service_version,
         docs_url="/docs",
         openapi_url="/openapi.json",

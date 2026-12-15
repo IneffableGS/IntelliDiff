@@ -33,22 +33,22 @@ is_running() {
 
 do_start() {
   if is_running; then
-    echo "CIVS 已在运行（PID=$(cat "$PID_FILE")）。"
+    echo "IntelliDiff 已在运行（PID=$(cat "$PID_FILE")）。"
     exit 0
   fi
-  echo "正在后台启动 CIVS（端口 ${PORT}，日志 ${LOG_FILE}）..."
+  echo "正在后台启动 IntelliDiff（端口 ${PORT}，日志 ${LOG_FILE}）..."
   nohup env OFFLINE_MODE=1 SKIP_BUILD=1 bash "$ROOT/start.sh" >> "$LOG_FILE" 2>&1 < /dev/null &
   local pid=$!
   echo "$pid" > "$PID_FILE"
   echo "已拉起后台进程 PID=${pid}，正在等待 /api/v1/health 就绪..."
   for _ in $(seq 1 60); do
     if ! kill -0 "$pid" 2>/dev/null; then
-      echo "错误：CIVS 进程已提前退出，请检查 $LOG_FILE 与 $DIAG_DIR/latest.txt" >&2
+      echo "错误：IntelliDiff 进程已提前退出，请检查 $LOG_FILE 与 $DIAG_DIR/latest.txt" >&2
       rm -f "$PID_FILE"
       exit 1
     fi
     if curl -fsS "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null 2>&1; then
-      echo "CIVS 启动成功（PID=${pid}，健康检查通过：http://127.0.0.1:${PORT}/api/v1/health）。"
+      echo "IntelliDiff 启动成功（PID=${pid}，健康检查通过：http://127.0.0.1:${PORT}/api/v1/health）。"
       exit 0
     fi
     sleep 2
@@ -59,14 +59,14 @@ do_start() {
 
 do_stop() {
   if ! is_running; then
-    echo "CIVS 当前未运行。"
+    echo "IntelliDiff 当前未运行。"
     rm -f "$PID_FILE"
     bash "$ROOT/start.sh" --release-port >/dev/null 2>&1 || true
     exit 0
   fi
   local pid
   pid="$(cat "$PID_FILE")"
-  echo "正在停止 CIVS（PID=${pid}）..."
+  echo "正在停止 IntelliDiff（PID=${pid}）..."
   kill -TERM "$pid" 2>/dev/null || true
   for _ in $(seq 1 20); do
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -80,7 +80,7 @@ do_stop() {
   fi
   rm -f "$PID_FILE"
   bash "$ROOT/start.sh" --release-port >/dev/null 2>&1 || true
-  echo "CIVS 已停止。"
+  echo "IntelliDiff 已停止。"
 }
 
 do_status() {

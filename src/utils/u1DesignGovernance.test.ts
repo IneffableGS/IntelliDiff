@@ -41,3 +41,47 @@ test('U1 governance: zero retired release-blocking copy and zero unauthorized la
   assert.deepEqual(copyViolations, [], `Found retired copy '严禁上线' in: ${copyViolations.join(', ')}`);
   assert.deepEqual(radiusViolations, [], `Found unauthorized large radii in: ${radiusViolations.join(', ')}`);
 });
+
+test('Phase 2-3 governance: AppShell + SidebarNav expose all 6 active format routes and MultiFormatWorkbench is mounted', () => {
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const sidebarSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SidebarNav.tsx'), 'utf-8');
+
+  assert.ok(appSrc.includes('<AppShell'), 'App.tsx must render inside reusable AppShell');
+  assert.ok(appSrc.includes('<MultiFormatWorkbench'), 'App.tsx must mount MultiFormatWorkbench for non-PDF format routes');
+  assert.ok(!appSrc.includes('<DirectoryFloatingPillNav'), 'Retired top DirectoryFloatingPillNav must not be mounted in App.tsx');
+  assert.ok(sidebarSrc.includes('SIDEBAR_NAV_ITEMS'), 'SidebarNav must declare SIDEBAR_NAV_ITEMS');
+  for (const activeRoute of ['/compare/new', '/compare/image', '/compare/text', '/compare/markdown', '/compare/code', '/compare/structured']) {
+    assert.ok(sidebarSrc.includes(activeRoute), `SidebarNav must expose implemented Phase 2-3 route ${activeRoute}`);
+  }
+  assert.ok(sidebarSrc.includes('w-[248px]'), 'SidebarNav mobile drawer width must match DESIGN.md (248px)');
+  assert.ok(!sidebarSrc.includes('PDF 引擎 v3.1 已就绪'), 'SidebarNav must not hardcode engine readiness without backend capability status');
+});
+
+test('Brand governance: IntelliDiff / 瑞智核芯 • 智核比对 naming is consistent across active UI shells', () => {
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+  const loginSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginPage.tsx'), 'utf-8');
+  const sidebarSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SidebarNav.tsx'), 'utf-8');
+  const footerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DirectoryPrimitives.tsx'), 'utf-8');
+  const inspectorSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/viewers/UnifiedDiffInspector.tsx'), 'utf-8');
+
+  assert.ok(indexHtml.includes('<title>瑞智核芯 • 智核比对</title>'), 'index.html title must use 瑞智核芯 • 智核比对');
+  assert.ok(loginSrc.includes('瑞智核芯 • 智核比对'), 'LoginPage must display 瑞智核芯 • 智核比对');
+  assert.ok(sidebarSrc.includes('智核比对 · IntelliDiff'), 'SidebarNav must display 智核比对 · IntelliDiff');
+  assert.ok(sidebarSrc.includes('瑞智核芯 • 智核比对'), 'SidebarNav mobile drawer must display 瑞智核芯 • 智核比对');
+  assert.ok(footerSrc.includes('瑞智核芯 • 智核比对'), 'DirectoryFooter must display 瑞智核芯 • 智核比对');
+  assert.ok(inspectorSrc.includes('IntelliDiff'), 'UnifiedDiffInspector export report must reference IntelliDiff');
+
+  const retiredUI = ['瑞智核芯 • 通用文档比对', '瑞智核芯 • 电子保单核验', '瑞智核芯 • CIVS', 'CIVS 内容对比平台'];
+  for (const [name, content] of [
+    ['index.html', indexHtml],
+    ['LoginPage.tsx', loginSrc],
+    ['SidebarNav.tsx', sidebarSrc],
+    ['DirectoryPrimitives.tsx', footerSrc],
+    ['UnifiedDiffInspector.tsx', inspectorSrc],
+  ] as const) {
+    for (const token of retiredUI) {
+      assert.ok(!content.includes(token), `${name} must not contain retired brand token "${token}"`);
+    }
+  }
+});
+

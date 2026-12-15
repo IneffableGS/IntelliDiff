@@ -1,4 +1,4 @@
-"""Linux port ownership and readiness checks for the offline CIVS service."""
+"""Linux port ownership and readiness checks for the offline IntelliDiff service (compatible with /civs)."""
 
 import argparse
 import ctypes
@@ -15,7 +15,7 @@ from urllib.request import ProxyHandler, build_opener
 
 
 PROC = Path("/proc")
-SERVICE_UNITS = {"civs.service", "print-platform.service"}
+SERVICE_UNITS = {"civs.service", "print-platform.service", "intellidiff.service"}
 ALREADY_RUNNING = 10
 
 
@@ -96,7 +96,7 @@ def identified(root, port, *, pending=False):
     pids = set().union(*sockets.values())
     unknown = sorted(pid for pid in pids if not is_civs(pid, root, port))
     if unknown:
-        raise RuntimeError(f"监听 PID {unknown} 无法证明属于 {root} 的 CIVS，保留现有进程")
+        raise RuntimeError(f"监听 PID {unknown} 无法证明属于 {root} 的 IntelliDiff 服务，保留现有进程")
     return pids
 
 
@@ -149,7 +149,7 @@ def release(root, host, port, *, keep_healthy=False):
     if keep_healthy and healthy(host, port):
         if identified(root, port) != pids:
             raise RuntimeError("健康检查期间监听进程已变化")
-        print(f"CIVS 已就绪，沿用当前实例（PID {sorted(pids)}）")
+        print(f"IntelliDiff 已就绪，沿用当前实例（PID {sorted(pids)}）")
         return ALREADY_RUNNING
     managed = {unit for unit in units.values() if unit in SERVICE_UNITS}
     for unit in managed:
@@ -174,7 +174,7 @@ def release(root, host, port, *, keep_healthy=False):
         if time.monotonic() >= deadline:
             raise RuntimeError(f"等待旧实例退出超时，当前监听 PID {sorted(set().union(*listeners(port).values()))}")
         time.sleep(0.2)
-    print("旧 CIVS 实例已停止，端口已释放")
+    print("旧 IntelliDiff 实例已停止，端口已释放")
     return 0
 
 
@@ -207,10 +207,10 @@ def wait_ready(root, host, port, target):
             else:
                 matches = not target or all(unit_of(owner) == target for owner in pids)
             if pids and matches and healthy(host, port) and pids == identified(root, port, pending=True):
-                print(f"CIVS 健康检查通过（PID {sorted(pids)}）")
+                print(f"IntelliDiff 健康检查通过（PID {sorted(pids)}）")
                 return
         time.sleep(0.25)
-    raise RuntimeError("等待已识别的 CIVS 实例通过健康检查超时，请查看 server.log 与服务日志")
+    raise RuntimeError("等待已识别的 IntelliDiff 实例通过健康检查超时，请查看 server.log 与服务日志")
 
 
 def launch(root, host, port, parent):
@@ -220,7 +220,7 @@ def launch(root, host, port, parent):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
     if os.getppid() != int(parent):
-        raise RuntimeError("CIVS 启动器已退出")
+        raise RuntimeError("IntelliDiff 启动器已退出")
     python = root / "backend/.venv/bin/python"
     os.chdir(root / "backend")
     os.execv(python, [str(python), "-m", "uvicorn", "app.main:app",

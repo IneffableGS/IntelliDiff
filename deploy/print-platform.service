@@ -1,5 +1,5 @@
 [Unit]
-Description=Print Platform
+Description=IntelliDiff (RZCore)
 After=network.target
 
 [Service]

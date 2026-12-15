@@ -22,6 +22,7 @@ backend/vendor/wheels/
 backend/vendor/paddleocr/
 backend/vendor/syslibs/
 backend/vendor/paddleocr-src/
+backend/vendor/python-*.tar.gz
 
 # 手工放入的新旧合同原件不入库。
 oldContracts/
@@ -31,4 +32,7 @@ new-contracts/**
 
 # 本地开发笔记，不上传 GitLab / GitHub。
 development-log.md
+!docs/development-log.md
+
+docs/showcase/DESIGN.md
 

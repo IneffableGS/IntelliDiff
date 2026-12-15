@@ -109,7 +109,7 @@ if [ "$CHECK_ONLY" = "0" ]; then
   exec 9>>"$ROOT/.data/diagnostics/start.lock"
   if ! flock -n 9; then
     if [ -n "${INVOCATION_ID:-}" ]; then
-      echo "已有启动流程持有 CIVS 启动锁，请查看 .data/diagnostics/server.log" >&2
+      echo "已有启动流程持有 IntelliDiff 启动锁，请查看 .data/diagnostics/server.log" >&2
       exit 1
     fi
     port_control wait

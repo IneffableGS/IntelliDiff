@@ -148,14 +148,14 @@ def build_alert_message(
     short_job = ""
     if job_id:
         short_job = job_id if len(job_id) <= 24 else f"{job_id[:20]}…"
-    subject_bits = [f"[Print-Platform][{level_key}]", category]
+    subject_bits = [f"[IntelliDiff][{level_key}]", category]
     if short_job:
         subject_bits.append(f"· {short_job}")
     subject = " ".join(subject_bits)
 
     lines = [
         f"【级别】{level_key} {level_label} | 【类别】{category}",
-        "【系统】瑞智核芯·通用文档比对平台（Print-Platform）",
+        "【系统】瑞智核芯 • 智核比对（IntelliDiff）",
         "",
         f"摘要：{summary}",
         "",
@@ -535,7 +535,7 @@ def send_test_email(session: Session, settings: Settings) -> dict:
             password=cfg["smtpPassword"],
             mail_from=mail_from,
             recipients=cfg["recipients"],
-            subject="[Print-Platform] 告警邮件测试",
+            subject="[IntelliDiff] 告警邮件测试",
             body=body,
         )
         record_alert_result(

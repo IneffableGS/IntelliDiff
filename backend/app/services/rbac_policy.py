@@ -1,11 +1,11 @@
-"""Declarative 79-endpoint RBAC, Service Account, Cookie + CSRF & default-deny policy engine (ADR-01 / Track S1).
+"""Declarative 101-endpoint RBAC, Service Account, Cookie + CSRF & default-deny policy engine (ADR-01 / Track S1 + Phase 1A).
 
 Security invariants:
 - Exact 3-endpoint public whitelist:
     1. GET  /api/v1/health
     2. POST /api/v1/auth/login
     3. POST /api/v1/sessions
-- All other 76/79 API v1 endpoints default-deny anonymous access (HTTP 401).
+- All other 98/101 API v1 endpoints default-deny anonymous access (HTTP 401).
 - Three human roles: viewer < reviewer < admin (new users default to viewer).
 - Independent Service Account (`svc:<name>`) authenticated via `Authorization: Bearer`
   with strict minimal Scope whitelist (never admin:* by default; CSRF-exempt).
@@ -159,6 +159,15 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PATCH", "/api/v1/pdf-compare/tasks/{task_id}/diffs/{diff_id}", roles=REVIEWER_PLUS),
     _p("POST", "/api/v1/pdf-compare/tasks/{task_id}/cancel", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     _p("POST", "/api/v1/pdf-compare/tasks/{task_id}/cancellations", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
+    # 2.4b Phase 1A Unified Multi-Format Compare Platform Routes (8)
+    _p("GET", "/api/v1/compare/capabilities", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
+    _p("POST", "/api/v1/compare/detect", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
+    _p("POST", "/api/v1/compare/tasks", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
+    _p("GET", "/api/v1/compare/tasks", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
+    _p("GET", "/api/v1/compare/tasks/{task_id}", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
+    _p("GET", "/api/v1/compare/tasks/{task_id}/evidences", roles=REVIEWER_PLUS, scopes=frozenset({"report:read"})),
+    _p("PATCH", "/api/v1/compare/tasks/{task_id}/diffs/{diff_id}", roles=REVIEWER_PLUS),
+    _p("POST", "/api/v1/compare/tasks/{task_id}/cancel", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     # 2.5 Batch & Workbench Settings (24)
     _p("GET", "/api/v1/batch/health", roles=ALL_ROLES, scopes=frozenset({"health:read", "batch:trigger"})),
     _p("POST", "/api/v1/batch/connections/check", roles=ADMIN_ONLY, scopes=frozenset({"batch:trigger"})),

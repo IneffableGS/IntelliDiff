@@ -5,6 +5,10 @@ export const AUTH_USER_KEY = 'wb.auth.user';
 export const OPERATOR_IDENTITY_KEY = 'wb.operator.identity';
 export const ADMIN_TOKEN_KEY = 'wb.admin.token';
 
+// Held strictly in JS memory (never written to localStorage/sessionStorage) as an
+// iframe-safe fallback alongside HttpOnly civs_session + civs_csrf cookies.
+let inMemoryAuthToken = '';
+
 export interface AuthSession {
   token: string;
   username: string;
@@ -127,6 +131,9 @@ export function getStoredAuthSession(): AuthSession | null {
 }
 
 export function saveAuthSession(session: AuthSession): void {
+  if (session.token) {
+    inMemoryAuthToken = session.token;
+  }
   try {
     // Never write session.token into localStorage (XSS protection); HttpOnly cookie holds session.
     localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -140,6 +147,7 @@ export function saveAuthSession(session: AuthSession): void {
 }
 
 export function clearAuthSession(): void {
+  inMemoryAuthToken = '';
   try {
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(AUTH_USER_KEY);
@@ -162,6 +170,9 @@ export async function apiJson<T = unknown>(
 ): Promise<{ response: Response; data: T }> {
   const headers = new Headers(init?.headers);
   const method = (init?.method || 'GET').toUpperCase();
+  if (inMemoryAuthToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  }
   if (MUTATING_METHODS.has(method) && !headers.has('X-CSRF-Token')) {
     const csrf = getCsrfCookieToken();
     if (csrf) {
@@ -243,6 +254,7 @@ export async function downloadRecordsExport(
 ): Promise<void> {
   if (!recordIds.length) return;
   const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (inMemoryAuthToken) headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
   const csrf = getCsrfCookieToken();
   if (csrf) headers.set('X-CSRF-Token', csrf);
 

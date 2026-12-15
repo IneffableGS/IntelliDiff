@@ -512,9 +512,9 @@ export const DirectoryFooter: React.FC<{
     <footer className="mt-20 sm:mt-24 border-t border-border-strong/75 pt-10 pb-6">
       <div className="grid grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr] gap-10">
         <div className="col-span-2 lg:col-span-1 space-y-3.5">
-          <div className="wb-display text-[21px] leading-snug text-ink-900">瑞智核芯 • 通用文档比对</div>
+          <div className="wb-display text-[21px] leading-snug text-ink-900">瑞智核芯 • 智核比对</div>
           <p className="wb-meta text-ink-600 max-w-[320px] leading-[1.72]">
-            通用 PDF 与多类型文档双版本差异比对、精准坐标溯源与批量自动化回归工作台。
+            RZCore · IntelliDiff 多格式文档与内容双版本差异比对、精准坐标溯源与批量自动化回归工作台。
           </p>
           <div className="pt-1">
             <CtaArrowButton label="查阅实施指南" onClick={onOpenMethodology} />
