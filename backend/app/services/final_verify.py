@@ -150,12 +150,20 @@ def final_verify_with_ai(
     if identity_conflict:
         res["verdict"] = "FAIL"
         res["summary"] = "规则终验：基准和目标保单号不同"
-    changed = [
+    eligible_engine_checks = [
         c for c in engine_checks
-        if isinstance(c, dict) and c.get("status") != "MATCH" and c.get("fieldKey") not in exempted_fields
+        if isinstance(c, dict) and c.get("fieldKey") not in exempted_fields
     ]
+    changed = [
+        c for c in eligible_engine_checks
+        if c.get("status") != "MATCH"
+    ]
+    matrix_checks = changed if changed else eligible_engine_checks
+    doc_type_for_matrix = (comparison or {}).get("documentType") or "generic_doc"
+    has_matrix_checks = bool(matrix_checks and doc_type_for_matrix in FIELD_KEYS)
+    effective_max_rows = max(cfg["maxBatchSize"], len(FIELD_KEYS.get(doc_type_for_matrix, ())))
     candidate: dict[str, Any] = {}
-    reason = "无可供 AI 终验的后端核心矩阵差异"
+    reason = "无可供 AI 终验的后端核心矩阵字段"
     ai_error = ""
     with model_scene.capture_ai_traces() as traces:
         if identity_conflict:
@@ -170,12 +178,12 @@ def final_verify_with_ai(
                 error_message=reason,
                 failure_stage="precheck",
             )
-        elif comparison is not None and changed and llm_enabled and model_scene.configured():
+        elif comparison is not None and has_matrix_checks and llm_enabled and model_scene.configured():
             try:
-                matrix = MatrixInput.from_core_checks(comparison.get("documentType") or "generic_doc", changed)
+                matrix = MatrixInput.from_core_checks(doc_type_for_matrix, matrix_checks)
                 candidate = model_scene.review_matrix(
                     matrix, stage="final_verify", timeout_seconds=cfg["timeoutSeconds"],
-                    max_retries=cfg["maxRetries"], max_rows=cfg["maxBatchSize"],
+                    max_retries=cfg["maxRetries"], max_rows=effective_max_rows,
                     max_chars=cfg["tokenBudget"] * 2,
                 )
                 reason = "AI 建议仅供复核，终验裁决由确定性规则和覆盖记录决定"
@@ -186,7 +194,7 @@ def final_verify_with_ai(
                     model_scene.record_ai_event(
                         stage="final_verify",
                         status="timeout" if exc.error_code == "timeout" else "failed",
-                        input_summary=f"核心矩阵 {len(changed)} 项",
+                        input_summary=f"核心矩阵 {len(matrix_checks)} 项",
                         adopted=False,
                         adoption_reason=reason,
                         error_code=exc.error_code,
@@ -212,12 +220,12 @@ def final_verify_with_ai(
             model_scene.record_ai_event(
                 stage="final_verify",
                 status="skipped",
-                input_summary=f"核心矩阵 {len(changed)} 项",
+                input_summary=f"核心矩阵 {len(matrix_checks)} 项",
                 adopted=False,
                 adoption_reason=reason,
                 error_code="disabled_by_setting",
             )
-        elif changed and not model_scene.configured():
+        elif has_matrix_checks and not model_scene.configured():
             missing = model_scene.missing_config_keys()
             reason = (
                 f"AI 基座文本场景未配齐（缺少：{', '.join(missing)}），采用确定性规则"
@@ -227,7 +235,7 @@ def final_verify_with_ai(
             model_scene.record_ai_event(
                 stage="final_verify",
                 status="degraded_unconfigured",
-                input_summary=f"核心矩阵 {len(changed)} 项",
+                input_summary=f"核心矩阵 {len(matrix_checks)} 项",
                 adopted=False,
                 adoption_reason=reason,
                 error_code="unconfigured",
@@ -236,10 +244,15 @@ def final_verify_with_ai(
                 diagnostic_hint=f"请在 .env 补齐 {', '.join(missing)} 并重启服务" if missing else "",
             )
         else:
+            reason = (
+                f"当前文档类型（{doc_type_for_matrix}）无核心字段矩阵定义"
+                if doc_type_for_matrix not in FIELD_KEYS
+                else "无可供 AI 终验的后端核心矩阵字段"
+            )
             model_scene.record_ai_event(
                 stage="final_verify",
                 status="skipped",
-                input_summary=f"核心字段 {len(engine_checks)} 项（无非 MATCH 差异）",
+                input_summary=f"文档类型 {doc_type_for_matrix}，可用核心字段 0 项",
                 adopted=False,
                 adoption_reason=reason,
                 error_code="skipped_no_core_diff",

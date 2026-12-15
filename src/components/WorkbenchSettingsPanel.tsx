@@ -120,7 +120,7 @@ interface SettingsSnapshot {
 
 const DEFAULT_LLM_ASSIST: LlmAssistSettings = {
   enabled: true,
-  maxBatchSize: 12,
+  maxBatchSize: 20,
   maxConcurrency: 2,
   timeoutSeconds: 30,
   maxRetries: 1,

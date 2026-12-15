@@ -38,7 +38,9 @@ for item in \
   "dist" \
   "deploy" \
   "scripts" \
+  "docs" \
   "start.sh" \
+  ".env.example" \
   "BUILD_MANIFEST.json"
 do
   if [ -e "$TARGET_DIR/$item" ]; then

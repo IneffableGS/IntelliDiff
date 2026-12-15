@@ -28,7 +28,9 @@ for item in \
   "dist" \
   "deploy" \
   "scripts" \
+  "docs" \
   "start.sh" \
+  ".env.example" \
   "BUILD_MANIFEST.json"
 do
   if [ -e "$BACKUP_DIR/$item" ]; then

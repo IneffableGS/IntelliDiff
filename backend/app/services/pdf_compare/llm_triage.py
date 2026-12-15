@@ -15,7 +15,7 @@ from app.services.pdf_compare.normalize import normalize_text
 
 DEFAULT_LLM_ASSIST_CONFIG: dict[str, Any] = {
     "enabled": True,
-    "maxBatchSize": 12,
+    "maxBatchSize": 20,
     "maxConcurrency": 2,
     "timeoutSeconds": 30.0,
     "maxRetries": 1,
@@ -76,9 +76,9 @@ def normalize_llm_assist_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     }
     cfg["enabled"] = _coerce_bool(cfg.get("enabled"), True)
     try:
-        cfg["maxBatchSize"] = max(1, min(50, int(cfg.get("maxBatchSize") or 12)))
+        cfg["maxBatchSize"] = max(1, min(50, int(cfg.get("maxBatchSize") or 20)))
     except (TypeError, ValueError):
-        cfg["maxBatchSize"] = 12
+        cfg["maxBatchSize"] = 20
     try:
         cfg["maxConcurrency"] = max(1, min(8, int(cfg.get("maxConcurrency") or 2)))
     except (TypeError, ValueError):
@@ -116,9 +116,11 @@ def run_batch_llm_assist(
     from app.services.ai_matrix import FIELD_KEYS, MatrixInput, different_policy_numbers
 
     cfg = normalize_llm_assist_config(config)
-    matrix = MatrixInput.from_core_checks(policy_id, [
-        row for row in (core_checks or []) if row.get("status") != "MATCH"
-    ])
+    all_rows = [row for row in (core_checks or []) if isinstance(row, dict)]
+    non_match_rows = [row for row in all_rows if row.get("status") != "MATCH"]
+    selected_rows = non_match_rows if non_match_rows else all_rows
+    matrix = MatrixInput.from_core_checks(policy_id, selected_rows)
+    effective_max_rows = max(cfg["maxBatchSize"], len(FIELD_KEYS.get(policy_id, ())))
     started = time.monotonic()
     called_at = datetime.now(timezone.utc).isoformat()
     status = "completed"
@@ -157,12 +159,12 @@ def run_batch_llm_assist(
             reason = (
                 f"当前文档类型（{policy_id}）无核心字段矩阵定义，未触发矩阵 AI 复核"
                 if policy_id not in FIELD_KEYS
-                else "核心字段全部一致（无非 MATCH 项），无需触发矩阵 AI 复核"
+                else "当前任务无可供矩阵 AI 复核的核心字段"
             )
             model_scene.record_ai_event(
                 stage="matrix_review",
                 status="skipped",
-                input_summary=f"文档类型 {policy_id}，差异 {len(diffs)} 条，非 MATCH 核心字段 0 项",
+                input_summary=f"文档类型 {policy_id}，差异 {len(diffs)} 条，可用核心字段 0 项",
                 adopted=False,
                 adoption_reason=reason,
                 error_code="skipped_no_complex_diffs",
@@ -191,7 +193,7 @@ def run_batch_llm_assist(
                 if client is None:
                     result = model_scene.review_matrix(
                         matrix, stage="matrix_review", timeout_seconds=cfg["timeoutSeconds"],
-                        max_retries=cfg["maxRetries"], max_rows=cfg["maxBatchSize"],
+                        max_retries=cfg["maxRetries"], max_rows=effective_max_rows,
                         max_chars=cfg["tokenBudget"] * 2,
                     )
                 elif not client.is_available():
@@ -208,7 +210,7 @@ def run_batch_llm_assist(
                     )
                 else:
                     matrix_ref = secrets.token_hex(12)
-                    title, article = model_scene.matrix_prompt(matrix, matrix_ref, cfg["maxBatchSize"], cfg["tokenBudget"] * 2)
+                    title, article = model_scene.matrix_prompt(matrix, matrix_ref, effective_max_rows, cfg["tokenBudget"] * 2)
                     candidate = client.run_json_task(
                         title=title, prompt_body=article,
                         timeout_seconds=cfg["timeoutSeconds"],

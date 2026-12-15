@@ -7,8 +7,9 @@ Create Date: 2026-12-14
 
 from __future__ import annotations
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
+from sqlalchemy import inspect
 
 revision = "20261214_0008"
 down_revision = "20261213_0007"
@@ -17,6 +18,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    if not context.is_offline_mode():
+        bind = op.get_bind()
+        if "compare_tasks" in set(inspect(bind).get_table_names()):
+            return
     op.create_table(
         "compare_tasks",
         sa.Column("id", sa.String(40), primary_key=True),

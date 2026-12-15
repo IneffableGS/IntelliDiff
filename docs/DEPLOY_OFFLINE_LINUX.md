@@ -56,7 +56,7 @@ IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**�
 1. **完整离线部署包**：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
 2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
 
-> **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经 Phase 4 核验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。目标离线环境已安装的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展；`ai-studio-import` 沙箱不含 `public/fonts`、`backend/vendor/wheels/` 与 `backend/vendor/paddleocr/`，完整 Linux 离线 `.tar.gz` 组装与目标机安装复验留待 Phase 5 在宿主机打包环境执行。
+> **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经打包脚本硬校验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。离线包内置的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展。
 
 解压完整部署包后，核心目录结构如下：
 
@@ -370,6 +370,9 @@ compose_thick exec -T api python /app/doctor.py diagnose --root /app --check ora
 ```bash
 cd /idiff
 mysql -h 127.0.0.1 -P 3306 -u root -p < docs/mysql-schema.sql
+# 随后补齐 Alembic 治理与多格式迁移链（20261116_0001 → 20261214_0008，含 ai_invocation_logs、service_accounts、compare_tasks 等表）
+cd /idiff/backend
+.venv/bin/python -m alembic upgrade head
 ```
 
 建议为应用创建最小权限业务账号（示例）：
@@ -860,9 +863,9 @@ curl -fsS "$API/api/v1/health"
 
 ### 端口冲突与旧进程排查
 
-启动脚本先尝试绑定配置的地址和端口，再根据 Linux `/proc` 的监听套接字识别进程。自动接管只处理本安装目录中可核实的 IntelliDiff（idiff）进程。已识别且配置匹配的历史 `idiff.service` / `civs.service` / `print-platform.service` 通过 systemd 停止。无托管的残留仅在进程归属明确、运行用户相同且内核支持 pidfd 时发送 SIGTERM，再等待端口释放。新版前台启动器退出时会通知其 API 子进程退出。
+启动脚本先尝试绑定配置的地址和端口，再根据 Linux `/proc` 的监听套接字识别进程。自动接管只处理本安装目录中可核实的 IntelliDiff（idiff）进程。已识别且配置匹配的历史 `idiff.service` / `civs.service` / `print-platform.service` 通过 systemd 停止。无托管的残留进程在严格校验归属（`cmdline`、`cwd`、`exe`、UID、cgroup 与端口监听归属）后发送 SIGTERM 并等待端口释放：Linux 5.3+ 优先使用内核 `pidfd` 原子发信号；麒麟 Kylin V10 等 `< 5.3` 旧内核（`pidfd_open` 返回 `ENOSYS`）会自动在复核归属后安全回退至 `SIGTERM`。新版前台启动器退出时会通知其 API 子进程退出。
 
-端口由其他服务占用、监听 PID 不可见、工作目录或解释器身份不符、旧内核不支持安全锁定残留 PID、或者等待释放超时时，脚本会退出并显示地址、端口和可判定的归属信息。配置的端口保持原值。旧内核上的无托管旧进程，可从原启动终端按 Ctrl+C 停止；若属于历史 systemd 单元，核实后停止该单元，再运行部署命令。
+端口由其他服务占用、监听 PID 不可见、工作目录或解释器身份不符、或者等待释放超时时，脚本会退出并显示地址、端口和可判定的归属信息。配置的端口保持原值。若属于非本目录服务或历史 systemd 单元，核实后手动停止对应进程或单元，再运行部署命令。
 
 ```bash
 # 若自定义了 PORT，把 8011 替换为已配置的端口
@@ -986,8 +989,9 @@ cd /tmp/idiff-upgrade
 bash deploy/offline-upgrade.sh /idiff
 
 # 2) 按需执行 Alembic 增量迁移（生产 MySQL 须先经 DBA 审批执行，绝不对外部 Oracle 执行）
+cd /idiff/backend
+# .venv/bin/python -m alembic upgrade head
 cd /idiff
-# backend/.venv/bin/alembic -c backend/alembic.ini upgrade head
 
 # 3) 停用并移除旧 civs.service（systemd 模式），启用新 idiff.service
 if [ -f /etc/systemd/system/civs.service ]; then
