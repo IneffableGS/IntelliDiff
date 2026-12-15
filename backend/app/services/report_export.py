@@ -149,8 +149,12 @@ def _render_html_report(
                 "</tr>"
             )
 
+        is_batch_record = (
+            str(rec.get("source") or "").upper() == "BATCH"
+            or bool(rec.get("batchItemId"))
+        )
         diff_cards: list[str] = []
-        for d in rec.get("compareDiffsSnapshot") or []:
+        for d in ([] if is_batch_record else (rec.get("compareDiffsSnapshot") or [])):
             if not isinstance(d, dict):
                 continue
             exempt = bool(d.get("exempted"))
@@ -299,7 +303,15 @@ def build_export_markdown(records: list[dict[str, Any]]) -> bytes:
             lines.append(
                 f"| {_safe_md_cell(chk.get('fieldLabel'))} | {_safe_md_cell(chk.get('oldPdfValue') or '-')} | {_safe_md_cell(chk.get('newPdfValue') or '-')} | {_safe_md_cell(status)} | {_safe_md_cell(crops)} |"
             )
-        compare_diffs = [d for d in (rec.get("compareDiffsSnapshot") or []) if isinstance(d, dict)]
+        is_batch_record = (
+            str(rec.get("source") or "").upper() == "BATCH"
+            or bool(rec.get("batchItemId"))
+        )
+        compare_diffs = (
+            []
+            if is_batch_record
+            else [d for d in (rec.get("compareDiffsSnapshot") or []) if isinstance(d, dict)]
+        )
         if compare_diffs:
             lines.extend(
                 [
@@ -450,3 +462,400 @@ def build_export_zip(settings: Settings, records: list[dict[str, Any]]) -> bytes
         for arcname, content in sorted(zip_files.items()):
             zf.writestr(arcname, content)
     return out.getvalue()
+
+
+_BATCH_STATUS_LABELS = {
+    "COMPLETED": "已完成",
+    "COMPLETED_WITH_ERRORS": "完成（含异常）",
+    "FAILED": "执行失败",
+    "INTERRUPTED": "已中断",
+    "CANCELLED": "已取消",
+    "RUNNING": "执行中",
+    "PENDING": "排队中",
+}
+
+_CHECK_STATUS_LABELS = {
+    "MATCH": "一致",
+    "OLD_MATCH_XML_ONLY": "基准一致",
+    "NEW_MATCH_XML_ONLY": "目标一致",
+    "XML_ONLY": "仅源数据",
+    "BOTH_DIFF": "双端差异",
+    "OLD_PLATFORM_DIFF": "基准差异",
+    "NEW_PLATFORM_ERR": "目标异常",
+}
+
+_TRIGGER_LABELS = {
+    "MANUAL": "手动触发",
+    "SCHEDULED": "定时调度",
+    "RESUME": "断点续跑",
+}
+
+
+def _format_duration_ms(ms: object) -> str:
+    try:
+        val = int(ms or 0)
+    except (TypeError, ValueError):
+        return "—"
+    if val <= 0:
+        return "—"
+    if val < 1000:
+        return f"{val} ms"
+    secs = val / 1000.0
+    if secs < 60:
+        return f"{secs:.1f} s"
+    mins = int(secs // 60)
+    rem = secs % 60
+    return f"{mins}m {rem:.0f}s"
+
+
+def _format_iso_local(raw: object) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return text
+
+
+def _policy_sort_key(policy: dict[str, Any]) -> tuple[int, str]:
+    exec_status = str(policy.get("executionStatus") or "").upper()
+    fv = str(policy.get("finalVerdict") or "").upper()
+    if fv == "FAIL":
+        rank = 0
+    elif fv == "INCOMPLETE" or exec_status in {"FAILED", "INTERRUPTED"}:
+        rank = 1
+    elif fv == "REVIEW_REQUIRED":
+        rank = 2
+    elif exec_status == "SKIPPED":
+        rank = 3
+    elif exec_status in {"PENDING", "RUNNING"}:
+        rank = 4
+    else:
+        rank = 5
+    return (rank, str(policy.get("policyNo") or ""))
+
+
+def _verdict_badge_class(verdict: str, exec_status: str = "") -> str:
+    v = verdict.upper()
+    e = exec_status.upper()
+    if v == "PASS":
+        return "pass"
+    if v in {"FAIL", "INCOMPLETE", "REVIEW_REQUIRED"} or e in {"FAILED", "INTERRUPTED"}:
+        return "fail"
+    return "neutral"
+
+
+def build_batch_ledger_html(
+    settings: Settings,  # noqa: ARG001 - kept for signature parity with other export builders
+    report: dict[str, Any],
+    records_by_id: dict[str, dict[str, Any]] | None = None,
+) -> bytes:
+    """Render one clean, print-ready acceptance ledger HTML report for an entire batch job.
+
+    Deliberately omits the verbose '引擎差异与结构化证据' section while preserving all
+    essential batch KPIs, risk-ordered policy summary table, core-field verification
+    matrices, verdict reasons, reviewer/engine metadata, and failure/skip diagnostics.
+    """
+    now_str = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    job = report.get("job") if isinstance(report.get("job"), dict) else {}
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    raw_policies = [p for p in (report.get("policies") or []) if isinstance(p, dict)]
+    policies = sorted(raw_policies, key=_policy_sort_key)
+    rec_map = records_by_id or {}
+
+    job_id = str(job.get("id") or "batch")
+    job_name = str(job.get("name") or f"批量核验任务 {job_id}")
+    job_status = str(job.get("status") or "").upper()
+    job_status_label = _BATCH_STATUS_LABELS.get(job_status, job_status or "—")
+    job_status_cls = "pass" if job_status == "COMPLETED" else "fail" if job_status in {"FAILED", "INTERRUPTED", "COMPLETED_WITH_ERRORS"} else "neutral"
+    trigger_label = _TRIGGER_LABELS.get(str(job.get("trigger") or "").upper(), str(job.get("trigger") or "—"))
+
+    total_policies = int(summary.get("totalPolicies") or len(policies))
+    compared_policies = int(summary.get("comparedPolicies") or 0)
+    pass_policies = int(summary.get("passPolicies") or summary.get("consistentPolicies") or 0)
+    fail_policies = int(summary.get("failPolicies") or summary.get("inconsistentPolicies") or 0)
+    review_policies = int(summary.get("reviewRequiredPolicies") or 0)
+    incomplete_policies = int(summary.get("incompletePolicies") or 0)
+    failed_exec = int(summary.get("failedPolicies") or 0)
+    skipped_exec = int(summary.get("skippedPolicies") or 0)
+    interrupted_exec = int(summary.get("interruptedPolicies") or 0)
+    abnormal_exec = failed_exec + skipped_exec + interrupted_exec
+    core_diff_total = int(summary.get("totalCoreFieldsDiff") or 0)
+    core_checked_total = int(summary.get("totalCoreFieldsChecked") or 0)
+    pass_rate = f"{(pass_policies / compared_policies * 100):.1f}%" if compared_policies > 0 else "—"
+
+    overview_rows: list[str] = []
+    detail_cards: list[str] = []
+
+    for idx, pol in enumerate(policies, start=1):
+        anchor = f"policy-{idx}"
+        policy_no = str(pol.get("policyNo") or "—")
+        exec_status = str(pol.get("executionStatus") or "").upper()
+        fv = str(pol.get("finalVerdict") or "").upper()
+        fv_label = str(pol.get("finalVerdictLabel") or _VERDICT_TEXT.get(fv, "") or pol.get("verdictLabel") or exec_status or "—")
+        badge_cls = _verdict_badge_class(fv, exec_status)
+
+        rec_id = str(pol.get("verificationRecordId") or "")
+        rec = rec_map.get(rec_id) if rec_id else None
+
+        cf_summary = pol.get("coreFieldSummary") if isinstance(pol.get("coreFieldSummary"), dict) else {}
+        cf_matched = int(cf_summary.get("matched") or 0)
+        cf_diff = int(cf_summary.get("diff") or 0)
+        cf_exempt = int(cf_summary.get("exempted") or 0)
+        cf_total = int(cf_summary.get("total") or 0)
+
+        diff_fields = [d for d in (pol.get("diffCoreFields") or []) if isinstance(d, dict)]
+        reasons = [str(r) for r in (pol.get("verdictReasons") or []) if str(r).strip()]
+        error_msg = str(pol.get("errorMessage") or "").strip()
+        skip_reason = str(pol.get("skipReason") or "").strip()
+
+        if diff_fields:
+            brief_labels = "、".join(
+                str(d.get("fieldLabel") or d.get("fieldKey") or "")
+                for d in diff_fields[:4]
+                if (d.get("fieldLabel") or d.get("fieldKey"))
+            )
+            key_note = f"核心字段差异：{brief_labels}" + (f" 等 {len(diff_fields)} 项" if len(diff_fields) > 4 else "")
+        elif error_msg:
+            key_note = error_msg[:120]
+        elif skip_reason:
+            key_note = f"跳过原因：{skip_reason}"
+        elif reasons and fv != "PASS":
+            key_note = "；".join(reasons[:2])[:140]
+        elif fv == "PASS":
+            key_note = "核心字段与双版校验全部一致"
+        else:
+            key_note = "—"
+
+        old_pages = int(pol.get("oldPageCount") or 0)
+        new_pages = int(pol.get("newPageCount") or 0)
+        page_text = f"{old_pages} / {new_pages}" if (old_pages or new_pages) else "—"
+        cf_cell = (
+            f"<span class='num-ok'>{cf_matched}</span> / "
+            f"<span class='{'num-err' if cf_diff > 0 else 'num-muted'}'>{cf_diff}</span>"
+            + (f" <span class='sub'>(豁免 {cf_exempt})</span>" if cf_exempt else "")
+            if cf_total > 0
+            else "<span class='muted'>—</span>"
+        )
+
+        overview_rows.append(
+            f"<tr class='{'row-alert' if badge_cls == 'fail' else ''}'>"
+            f"<td class='num'>{idx}</td>"
+            f"<td><a class='policy-link' href='#{anchor}'>{_escape(policy_no)}</a>"
+            + (f"<div class='sub'>{_escape(pol.get('contractName'))}</div>" if pol.get("contractName") else "")
+            + "</td>"
+            f"<td><span class='badge {badge_cls}'>{_escape(fv_label)}</span></td>"
+            f"<td class='num'>{cf_cell}</td>"
+            f"<td class='num'>{_escape(page_text)}</td>"
+            f"<td class='num'>{_escape(_format_duration_ms(pol.get('durationMs')))}</td>"
+            f"<td class='note-cell'>{_escape(key_note)}</td>"
+            "</tr>"
+        )
+
+        # Build concise detail card for this policy (NO 引擎差异与结构化证据)
+        core_fields = [c for c in (pol.get("coreFields") or []) if isinstance(c, dict)]
+        if not core_fields and rec and isinstance(rec.get("checksSnapshot"), list):
+            core_fields = [c for c in rec["checksSnapshot"] if isinstance(c, dict)]
+
+        reviewer = str((rec or {}).get("reviewer") or job.get("actor") or "系统批量核验")
+        verify_engine_raw = str((rec or {}).get("verifyEngine") or "")
+        verify_engine_label = _ENGINE_TEXT.get(verify_engine_raw, verify_engine_raw or "确定性规则终验")
+        round_no = int((rec or {}).get("roundNo") or 1)
+        notes = str((rec or {}).get("notes") or "").strip()
+
+        meta_bits = [f"序号 #{idx}"]
+        if rec_id:
+            meta_bits.append(f"台账编号：{rec_id}")
+            meta_bits.append(f"第 {round_no} 轮")
+        meta_bits.append(f"终验方式：{verify_engine_label}")
+        meta_bits.append(f"审核人：{reviewer}")
+        if old_pages or new_pages:
+            meta_bits.append(f"页数：{old_pages} / {new_pages}")
+        if pol.get("durationMs"):
+            meta_bits.append(f"耗时：{_format_duration_ms(pol.get('durationMs'))}")
+
+        reason_html = ""
+        if reasons and fv != "PASS":
+            reason_items = "".join(f"<li>{_escape(r)}</li>" for r in reasons[:5])
+            reason_html = f"<div class='callout callout-alert'><strong>裁决依据</strong><ul>{reason_items}</ul></div>"
+        elif error_msg or skip_reason:
+            msg = error_msg or f"跳过原因：{skip_reason}"
+            reason_html = f"<div class='callout callout-alert'><strong>执行说明</strong><div>{_escape(msg)}</div></div>"
+
+        notes_html = (
+            f"<div class='callout callout-note'><strong>审核备注</strong>：{_escape(notes)}</div>"
+            if notes
+            else ""
+        )
+
+        if core_fields:
+            field_rows: list[str] = []
+            for chk in core_fields:
+                exempt = bool(chk.get("exempted"))
+                raw_st = str(chk.get("status") or "").upper()
+                is_diff_row = (not exempt) and raw_st not in {"MATCH", "OLD_MATCH_XML_ONLY", "NEW_MATCH_XML_ONLY", "XML_ONLY", ""}
+                st_label = "已豁免" if exempt else _CHECK_STATUS_LABELS.get(raw_st, raw_st or "—")
+                st_cls = "neutral" if exempt else ("fail" if is_diff_row else "pass")
+                exempt_reason = str(chk.get("exemptReason") or "").strip()
+                field_rows.append(
+                    f"<tr class='{'row-diff' if is_diff_row else ''}'>"
+                    f"<td><strong>{_escape(chk.get('fieldLabel') or chk.get('fieldKey'))}</strong>"
+                    f"<div class='sub mono'>{_escape(chk.get('fieldKey') or '')}</div></td>"
+                    f"<td>{_escape(chk.get('oldPdfValue') or '—')}</td>"
+                    f"<td>{_escape(chk.get('newPdfValue') or '—')}</td>"
+                    f"<td><span class='badge {st_cls}'>{_escape(st_label)}</span>"
+                    + (f"<div class='sub'>{_escape(exempt_reason)}</div>" if exempt and exempt_reason else "")
+                    + "</td></tr>"
+                )
+            body_html = (
+                "<div class='table-wrap'>"
+                "<table><thead><tr>"
+                "<th style='width:22%'>核心字段</th>"
+                "<th style='width:31%'>基准文档</th>"
+                "<th style='width:31%'>目标文档</th>"
+                "<th style='width:16%'>比对结论</th>"
+                "</tr></thead>"
+                f"<tbody>{''.join(field_rows)}</tbody></table></div>"
+            )
+        else:
+            body_html = (
+                "<div class='empty-state'>"
+                f"本保单执行状态为 <strong>{_escape(exec_status or '未知')}</strong>，未生成核心字段核对矩阵。"
+                "</div>"
+            )
+
+        detail_cards.append(
+            f"<article id='{anchor}' class='card policy-card'>"
+            f"<div class='card-head'>"
+            f"<div>"
+            f"<h3>{_escape(policy_no)}"
+            + (f" <span class='sub'>· {_escape(pol.get('contractName'))}</span>" if pol.get("contractName") else "")
+            + "</h3>"
+            f"<div class='sub'>{' ｜ '.join(_escape(b) for b in meta_bits)}</div>"
+            f"</div>"
+            f"<div class='card-head-right'>"
+            f"<span class='badge {badge_cls}'>{_escape(fv_label)}</span>"
+            f"<a class='top-link' href='#top'>返回总览</a>"
+            f"</div>"
+            f"</div>"
+            f"{reason_html}{notes_html}{body_html}"
+            "</article>"
+        )
+
+    s3_prefix = str(job.get("s3Prefix") or "").strip() or "—"
+    error_summary = str(job.get("errorSummary") or "").strip()
+    error_banner = (
+        f"<div class='callout callout-alert' style='margin-bottom:18px'><strong>批次异常摘要</strong>：{_escape(error_summary)}</div>"
+        if error_summary
+        else ""
+    )
+
+    html_doc = (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
+        f"<title>批量任务验收台账报告 · {_escape(job_id)}</title>"
+        "<style>"
+        "*{box-sizing:border-box}"
+        "body{font-family:'Inter','Noto Sans SC','Source Han Sans SC','PingFang SC','Microsoft YaHei',system-ui,sans-serif;"
+        "background:#f1f6fe;color:#0b1220;margin:0;padding:28px 20px;line-height:1.6;font-size:14px}"
+        ".wrap{max-width:1180px;margin:0 auto}"
+        ".card{position:relative;background:#ffffff;border:1px solid #d5e0ef;border-radius:0;padding:20px 24px;margin-bottom:18px}"
+        ".card::before,.card::after{content:'';position:absolute;width:8px;height:8px;border-color:#2563eb;border-style:solid;pointer-events:none}"
+        ".card::before{top:-1px;left:-1px;border-width:1.5px 0 0 1.5px}"
+        ".card::after{bottom:-1px;right:-1px;border-width:0 1.5px 1.5px 0}"
+        "header.card{padding:22px 26px}"
+        ".brand-line{font-size:12px;color:#2563eb;font-weight:600;letter-spacing:0.04em;margin-bottom:6px}"
+        ".head-row{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}"
+        "h1{margin:0 0 8px;font-size:22px;font-weight:600;color:#0b1220;letter-spacing:0.01em}"
+        "h2{margin:0 0 14px;font-size:17px;font-weight:600;color:#0b1220}"
+        "h3{margin:0 0 4px;font-size:15.5px;font-weight:600;color:#0b1220}"
+        ".sub,.muted{font-size:12.5px;color:#475569}"
+        ".mono{font-family:'Geist Mono','JetBrains Mono','Consolas',monospace;font-size:12px}"
+        ".meta-grid{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:12px;padding-top:12px;border-top:1px solid #e2e9f3;font-size:12.5px;color:#334155}"
+        ".kpi-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;background:#d5e0ef;border:1px solid #d5e0ef;margin-bottom:18px}"
+        ".kpi-cell{background:#ffffff;padding:14px 16px}"
+        ".kpi-label{font-size:12px;color:#475569;margin-bottom:6px}"
+        ".kpi-val{font-size:22px;font-weight:600;color:#0b1220;font-variant-numeric:tabular-nums;line-height:1.2}"
+        ".kpi-sub{font-size:12px;color:#475569;margin-top:4px;font-variant-numeric:tabular-nums}"
+        ".kpi-ok{color:#0a7d32}.kpi-err{color:#D2042D}.kpi-brand{color:#2563eb}"
+        ".badge{display:inline-block;padding:2px 9px;border-radius:2px;font-size:12px;font-weight:600;border:1px solid transparent;white-space:nowrap}"
+        ".badge.pass{background:#eef8f2;color:#0a7d32;border-color:#c5e4d0}"
+        ".badge.fail{background:#fdf2f4;color:#D2042D;border-color:#f0c4cc}"
+        ".badge.neutral{background:#f1f5fb;color:#475569;border-color:#d5e0ef}"
+        ".table-wrap{overflow-x:auto}"
+        "table{width:100%;border-collapse:collapse;font-size:13.5px}"
+        "th,td{border-bottom:1px solid #e2e9f3;padding:9px 11px;text-align:left;vertical-align:top;word-break:break-word}"
+        "th{background:#f1f5fb;color:#334155;font-size:12.5px;font-weight:600;border-bottom:1px solid #d5e0ef}"
+        "tr.row-alert td{background:#fff8f9}"
+        "tr.row-diff td{background:#fdf2f4}"
+        ".num{font-variant-numeric:tabular-nums;white-space:nowrap}"
+        ".num-ok{color:#0a7d32;font-weight:600}.num-err{color:#D2042D;font-weight:600}.num-muted{color:#475569}"
+        ".policy-link{color:#2563eb;font-weight:600;text-decoration:none}"
+        ".policy-link:hover{text-decoration:underline}"
+        ".note-cell{color:#334155;font-size:13px}"
+        ".card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:1px solid #e2e9f3;padding-bottom:12px;margin-bottom:12px}"
+        ".card-head-right{display:flex;align-items:center;gap:10px;flex-shrink:0}"
+        ".top-link{font-size:12px;color:#2563eb;text-decoration:none}"
+        ".top-link:hover{text-decoration:underline}"
+        ".callout{padding:10px 14px;border:1px solid #e2e9f3;margin-bottom:12px;font-size:13px}"
+        ".callout ul{margin:4px 0 0;padding-left:18px}"
+        ".callout-alert{background:#fdf2f4;border-color:#f0c4cc;color:#9f1239}"
+        ".callout-note{background:#fbfdff;border-color:#d5e0ef;color:#334155}"
+        ".empty-state{padding:14px 16px;background:#fbfdff;border:1px solid #e2e9f3;color:#475569;font-size:13px}"
+        ".section-title{display:flex;justify-content:space-between;align-items:baseline;margin:24px 0 12px}"
+        "footer{text-align:center;font-size:12px;color:#475569;padding:12px 0 24px}"
+        "@media (max-width:900px){.kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}"
+        "@media (max-width:560px){.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}"
+        "@media print{body{background:#fff;padding:0}.card{break-inside:avoid;border-color:#cbd5e1}.top-link{display:none}}"
+        "</style></head><body id='top'><div class='wrap'>"
+        "<header class='card'>"
+        "<div class='brand-line'>瑞智核芯 • 智核比对（IntelliDiff）</div>"
+        "<div class='head-row'>"
+        f"<div><h1>批量任务验收台账报告 · {_escape(job_name)}</h1>"
+        f"<div class='sub'>一个批次统一一份验收报告，聚焦批次裁决总览、核心字段一致性核对与异常清单</div></div>"
+        f"<span class='badge {job_status_cls}'>{_escape(job_status_label)}</span>"
+        "</div>"
+        "<div class='meta-grid'>"
+        f"<span>批次编号：<strong class='mono'>{_escape(job_id)}</strong></span>"
+        f"<span>触发方式：{_escape(trigger_label)}</span>"
+        f"<span>执行时间：{_escape(_format_iso_local(job.get('startedAt')))} ～ {_escape(_format_iso_local(job.get('finishedAt')))}</span>"
+        f"<span>总耗时：{_escape(_format_duration_ms(job.get('durationMs')))}</span>"
+        f"<span>扫描前缀：<span class='mono'>{_escape(s3_prefix)}</span></span>"
+        f"<span>规则/执行版本：<span class='mono'>{_escape(job.get('rulesVersion') or '—')} / {_escape(job.get('execVersion') or '1.0.0')}</span></span>"
+        f"<span>导出时间：{_escape(now_str)}</span>"
+        "</div>"
+        "</header>"
+        f"{error_banner}"
+        "<section class='kpi-grid' aria-label='批次验收核心指标'>"
+        f"<div class='kpi-cell'><div class='kpi-label'>合同总数 / 已比对</div><div class='kpi-val'>{total_policies}</div><div class='kpi-sub'>已比对 {compared_policies} 份</div></div>"
+        f"<div class='kpi-cell'><div class='kpi-label'>验收通过（PASS）</div><div class='kpi-val kpi-ok'>{pass_policies}</div><div class='kpi-sub'>通过率 {pass_rate}</div></div>"
+        f"<div class='kpi-cell'><div class='kpi-label'>核验不通过（FAIL）</div><div class='kpi-val {'kpi-err' if fail_policies > 0 else ''}'>{fail_policies}</div><div class='kpi-sub'>存在实质差异</div></div>"
+        f"<div class='kpi-cell'><div class='kpi-label'>待复核 / 无法判定</div><div class='kpi-val {'kpi-err' if (review_policies + incomplete_policies) > 0 else ''}'>{review_policies + incomplete_policies}</div><div class='kpi-sub'>复核 {review_policies} · 无法判定 {incomplete_policies}</div></div>"
+        f"<div class='kpi-cell'><div class='kpi-label'>执行失败 / 跳过 / 中断</div><div class='kpi-val {'kpi-err' if abnormal_exec > 0 else ''}'>{abnormal_exec}</div><div class='kpi-sub'>失败 {failed_exec} · 跳过 {skipped_exec} · 中断 {interrupted_exec}</div></div>"
+        f"<div class='kpi-cell'><div class='kpi-label'>核心字段差异数</div><div class='kpi-val {'kpi-err' if core_diff_total > 0 else 'kpi-brand'}'>{core_diff_total}</div><div class='kpi-sub'>共核对 {core_checked_total} 项字段</div></div>"
+        "</section>"
+        "<section class='card'>"
+        f"<h2>批次保单验收总览（共 {len(policies)} 份，按风险优先级排序）</h2>"
+        + (
+            "<div class='table-wrap'><table><thead><tr>"
+            "<th style='width:5%'>#</th>"
+            "<th style='width:20%'>保单号 / 合同</th>"
+            "<th style='width:14%'>最终裁决</th>"
+            "<th style='width:14%'>核心字段（一致/差异）</th>"
+            "<th style='width:9%'>页数（旧/新）</th>"
+            "<th style='width:9%'>耗时</th>"
+            "<th>重点说明</th>"
+            "</tr></thead>"
+            f"<tbody>{''.join(overview_rows)}</tbody></table></div>"
+            if overview_rows
+            else "<div class='empty-state'>本批次暂无保单记录。</div>"
+        )
+        + "</section>"
+        f"<div class='section-title'><h2>逐单核心字段验收明细（{len(detail_cards)} 份）</h2>"
+        "<span class='sub'>仅展示核心字段对照、裁决结论与异常说明</span></div>"
+        + ("".join(detail_cards) if detail_cards else "<div class='card'><div class='empty-state'>暂无逐单明细。</div></div>")
+        + f"<footer>瑞智核芯 • 智核比对（IntelliDiff）· 批次 {_escape(job_id)} 验收台账报告 · 导出于 {_escape(now_str)}</footer>"
+        "</div></body></html>"
+    )
+    return html_doc.encode("utf-8")

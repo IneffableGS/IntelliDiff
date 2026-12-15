@@ -654,6 +654,46 @@ def batch_job_report(
     return {"data": {"report": report}}
 
 
+@router.get("/jobs/{job_id}/ledger-report")
+def batch_job_ledger_report(
+    job_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+):
+    from app.services.records import get_record
+    from app.services.report_export import build_batch_ledger_html
+
+    job = session.get(BatchJobRow, job_id)
+    if job is None:
+        raise ApiError(404, "not_found", "未找到批量任务")
+    report = build_batch_report(session, job, settings=settings)
+    records_by_id: dict[str, dict] = {}
+    for pol in report.get("policies") or []:
+        rid = str(pol.get("verificationRecordId") or "").strip()
+        if rid and rid not in records_by_id:
+            rec = get_record(session, rid, include_deleted=True)
+            if rec is not None:
+                records_by_id[rid] = rec
+    content = build_batch_ledger_html(settings, report, records_by_id=records_by_id)
+    safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
+    record_audit_log(
+        session,
+        operator=get_operator(request),
+        action="EXPORT_BATCH_LEDGER_REPORT",
+        target_type="batch_job",
+        target_id=job.id,
+        detail={"policyCount": len(report.get("policies") or []), "format": "html"},
+    )
+    return Response(
+        content=content,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="batch_ledger_report_{safe_id}.html"'
+        },
+    )
+
+
 @router.get("/jobs/{job_id}/email-attachment-summary")
 def batch_job_email_attachment_summary(
     job_id: str,

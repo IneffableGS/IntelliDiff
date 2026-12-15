@@ -292,6 +292,7 @@ export function BatchJobsPanel({
   const [reportOpen, setReportOpen] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [exportingLedger, setExportingLedger] = useState(false);
   const [reportFilter, setReportFilter] = useState<BatchReportFilterMode>('all');
   const [reportCopied, setReportCopied] = useState(false);
   const reportCopyTimerRef = useRef<number | null>(null);
@@ -737,6 +738,39 @@ export function BatchJobsPanel({
     }
   };
 
+  const downloadBatchLedgerReport = async (jobId: string) => {
+    setExportingLedger(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(jobId)}/ledger-report`),
+        { credentials: 'include' }
+      );
+      if (!response.ok) {
+        let msg = `导出批量验收台账报告失败 (HTTP ${response.status})`;
+        try {
+          const payload = (await response.json()) as { error?: { message?: string } };
+          if (payload?.error?.message) msg = payload.error.message;
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(msg);
+      }
+      const blob = await response.blob();
+      const safeId = jobId.replace(/[^A-Za-z0-9_.-]+/g, '_');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `batch_ledger_report_${safeId}.html`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '导出批量验收台账报告失败');
+    } finally {
+      setExportingLedger(false);
+    }
+  };
+
   const downloadBatchReportJson = async (jobId: string) => {
     const report = jobReport && jobReport.job.id === jobId ? jobReport : await loadJobReport(jobId);
     if (!report) return;
@@ -900,22 +934,11 @@ export function BatchJobsPanel({
 
       {/* Manual Batch Scan Time-Range Configuration Bar */}
       <section aria-label="手动跑批时间范围配置" className="glass-panel p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h3 className="wb-card-title">手动跑批扫描时间范围</h3>
-            <p className="wb-meta text-ink-600">
-              按业务日期与左闭右开时间窗口精准扫描青云对象存储文件，不影响现有定时跑批任务。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="wb-badge wb-num">时区：{batchTimezone}</span>
-            {health?.s3QingcloudDateLayout && (
-              <span className="wb-badge wb-mono">
-                目录：{health.s3QingcloudScanRoot || 'ppf/new/'}
-                {health.s3QingcloudDateLayout === 'year_month_hour' ? 'YYYY/MM/HH/' : 'YYYY/MM/DD/'}
-              </span>
-            )}
-          </div>
+        <div className="space-y-1">
+          <h3 className="wb-card-title">手动跑批扫描时间范围</h3>
+          <p className="wb-meta text-ink-600">
+            按业务日期与左闭右开时间窗口精准扫描青云对象存储文件，不影响现有定时跑批任务。
+          </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1021,17 +1044,6 @@ export function BatchJobsPanel({
             )}
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              className="wb-btn-ghost text-xs"
-              onClick={() => {
-                setManualStartTime('');
-                setManualEndIs24(false);
-                setManualEndTime('09:00');
-              }}
-            >
-              00:00–09:00
-            </button>
             <button
               type="button"
               className="wb-btn-ghost text-xs"
@@ -1190,7 +1202,6 @@ export function BatchJobsPanel({
                   <span className={`wb-badge ${health.s3Configured ? 'wb-badge-success' : 'wb-badge-warning'}`}>
                     {health.s3Configured ? '已配置' : '未配置'}
                   </span>
-                  <span className="wb-mono text-ink-800">{health.s3OldPdfRoot || 'pdf/old/'}</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   目标文档（Oracle）：
@@ -1207,13 +1218,7 @@ export function BatchJobsPanel({
                         ? '已配置'
                         : '未配置'}
                   </span>
-                  <span className="wb-mono text-ink-800">{health.oracleTarget || 'PUBDATA.PUB_EMAIL_SEND'}</span>
                 </span>
-                {health.downloadedNewPdfDir && (
-                  <span>
-                    下载落盘：<span className="wb-mono text-ink-800">{health.downloadedNewPdfDir}</span>
-                  </span>
-                )}
               </>
             ) : (
               <>
@@ -1526,6 +1531,20 @@ export function BatchJobsPanel({
                     <FileJson className="w-3.5 h-3.5" />
                   )}
                   {reportOpen ? '收起报告 JSON' : '批量报告 JSON'}
+                </button>
+                <button
+                  type="button"
+                  className="wb-btn-secondary"
+                  disabled={exportingLedger}
+                  onClick={() => void downloadBatchLedgerReport(detail.id)}
+                  title="导出本批次统一验收台账报告（单份离线 HTML，含批次总览与核心字段明细）"
+                >
+                  {exportingLedger ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5" />
+                  )}
+                  {exportingLedger ? '生成台账报告…' : '导出验收台账报告'}
                 </button>
                 <button
                   type="button"
