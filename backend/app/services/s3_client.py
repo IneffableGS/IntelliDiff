@@ -975,7 +975,7 @@ def resolve_qingcloud_date_scan_prefix(
     - ``yyyy/mm/dd`` or ``yyyy-mm-dd`` -> ``{root}{mm}/{dd}/`` (preserving yyyy)
     - Explicit S3 prefix such as ``ppf/new/12/08/`` or ``ppf/new/12/08/09/`` -> used directly
     """
-    root_n = _normalize_prefix(root) or "ppf/new/"
+    root_n = _normalize_prefix(root) or "print-verify/inbound/new-pdf/"
     raw = (explicit_prefix or "").strip()
     if not raw:
         return f"{root_n}{target_mm}/{target_dd}/", target_yyyy, target_mm, target_dd
@@ -1226,7 +1226,7 @@ def collect_qingcloud_date_pdfs(
     else:
         win_tz = None
 
-    root_n = _normalize_prefix(root) or "ppf/new/"
+    root_n = _normalize_prefix(root) or "print-verify/inbound/new-pdf/"
     scan_prefix, eff_yyyy, eff_mm, eff_dd = resolve_qingcloud_date_scan_prefix(
         root_n,
         target_yyyy=target_yyyy,
@@ -1250,7 +1250,7 @@ def collect_qingcloud_date_pdfs(
         elif date_layout == "year_month_hour":
             # Ensure scan_prefix ends with / and matches yyyy/mm/ when explicit prefix is yyyy/mm
             scan_prefixes = [scan_prefix]
-    elif cutoff is not None and is_default_date_prefix:
+    elif is_default_date_prefix:
         if date_layout == "year_month_hour":
             scan_prefix = f"{root_n}{eff_yyyy}/{eff_mm}/"
             scan_prefixes = [scan_prefix]

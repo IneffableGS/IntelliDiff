@@ -54,7 +54,7 @@ IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**�
 本版本提供两类离线压缩包（均**不包含** Docker/Compose 文件、Windows wheel、真实保单 PDF、`.env` 凭据或 `.data` 本地数据）：
 
 1. **完整离线部署包**：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
-2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
+2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。`UPGRADE_MANIFEST.json` 的 `replacedPaths` 须与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 备份替换清单一致（含 `docs`、`.env.example`）。
 
 > **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经打包脚本硬校验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。离线包内置的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展。
 
@@ -228,6 +228,12 @@ DOWNLOADED_NEW_PDF_DIR="/idiff/.data/new-pdfs"
 OLD_CONTRACT_DIR="/tmp/pdf"
 COMPARE_USE_SUBPROCESS="true"
 COMPARE_TASK_TIMEOUT_SECONDS="480"
+COMPARE_TIMEOUT_PER_SCAN_PAGE_SECONDS="8"
+COMPARE_TIMEOUT_MAX_SECONDS="2400"
+BATCH_ITEM_TIMEOUT_SECONDS="480"
+BATCH_ITEM_TIMEOUT_PER_EXTRA_PAGE_SECONDS="3"
+BATCH_ITEM_TIMEOUT_PER_SCAN_PAGE_SECONDS="8"
+BATCH_ITEM_TIMEOUT_MAX_SECONDS="2400"
 COMPARE_MAX_PAGES="300"
 # 根据服务器 CPU 核数与并发度显式设置（避免被 OMP_NUM_THREADS=1 限速）
 PADDLE_OCR_CPU_THREADS="4"
@@ -239,24 +245,29 @@ S3_ACCESS_KEY_ID=""
 S3_SECRET_ACCESS_KEY=""
 S3_BUCKET="ppfverify"
 S3_PREFIX="pdf-verify/"
+S3_QINGCLOUD_SCAN_ROOT="print-verify/inbound/new-pdf/"
 S3_NEW_PDF_ROOT="pdf/"
 S3_OLD_PDF_ROOT="pdf/old/"
 S3_FORCE_PATH_STYLE="true"
 S3_UPLOAD_RESULT_JSON="true"
 
-# === 6. 打印平台电子保单来源（Oracle） ===
-BATCH_PIPELINE_MODE="qingcloud_oracle"
-ORACLE_CLIENT_MODE="thin"
-ORACLE_HOST="10.0.15.115"
-ORACLE_PORT="1521"
-ORACLE_SERVICE_NAME="dev4"
-ORACLE_USER="<ORACLE_USER>"
-ORACLE_PASSWORD=""
-ORACLE_SCHEMA="PUBDATA"
-ORACLE_TABLE="PUB_EMAIL_SEND"
-ORACLE_POLICY_NO_COLUMN="BUSINESS_NO"
-ORACLE_EDOR_URL_COLUMN="EDOR_URL"
-# 确认 Oracle 业务列的版本顺序后才配置 ORACLE_ORDER_BY_COLUMN。
+# === 6. 打印商电子保单来源（本地只读目录；原 Oracle 查询已注释停用） ===
+# 打印平台 PDF 保持青云对象存储获取不变；打印商 PDF 直接从部署服务器本地目录读取 {保单号}.pdf
+BATCH_PIPELINE_MODE="qingcloud_local"
+# 部署服务器 10.154.0.73 默认目录 /home/ruiapp/rzpdf，请确保服务运行用户对该目录及文件具有读权限
+VENDOR_PDF_DIR="/home/ruiapp/rzpdf"
+# [已注释停用 - 2026-12-16] 原 Oracle 查询配置保留以便后续恢复：
+# BATCH_PIPELINE_MODE="qingcloud_oracle"
+# ORACLE_CLIENT_MODE="thin"
+# ORACLE_HOST="10.0.15.115"
+# ORACLE_PORT="1521"
+# ORACLE_SERVICE_NAME="dev4"
+# ORACLE_USER="<ORACLE_USER>"
+# ORACLE_PASSWORD=""
+# ORACLE_SCHEMA="PUBDATA"
+# ORACLE_TABLE="PUB_EMAIL_SEND"
+# ORACLE_POLICY_NO_COLUMN="BUSINESS_NO"
+# ORACLE_EDOR_URL_COLUMN="EDOR_URL"
 # 兼容部署可显式选择 qingcloud_mysql，并配置独立 PUB_EMAIL_MYSQL_URL。
 # 仅经确认业务表确实位于主库的兼容部署可设 PUB_EMAIL_USE_APP_DB=true。
 PUB_EMAIL_USE_APP_DB=false
@@ -271,8 +282,8 @@ PUB_EMAIL_USE_APP_DB=false
 # MODEL_CLIENT_KEY=""
 # MODEL_CLIENT_SEC=""
 # MODEL_USER_INFO='{"userId":1,"appId":"rizecore-aip","businessId":1,"orgId":1,"channelId":1}'
-# 调用场景接口时是否同时发送 appId 请求头（若遇 HTTP 401，可用系统诊断「实测 AI 基座连通性」自动做 A/B 排查）
-# MODEL_SEND_APP_ID_HEADER="true"
+# 调用场景接口时默认仅发送 token Header（不附带 appId Header）；若个别网关要求携带 appId Header 可设为 true
+MODEL_SEND_APP_ID_HEADER="false"
 # AI 场景接口超时秒数（默认 30，上限 120）
 # MODEL_TIMEOUT_SECONDS="30"
 

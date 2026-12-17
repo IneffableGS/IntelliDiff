@@ -143,7 +143,7 @@ export interface BatchItemDetail {
 }
 
 export interface BatchHealth {
-  pipelineMode?: 'QINGCLOUD_MYSQL' | 'QINGCLOUD_ORACLE' | 'LEGACY_S3_LOCAL' | string;
+  pipelineMode?: 'QINGCLOUD_LOCAL' | 'QINGCLOUD_MYSQL' | 'QINGCLOUD_ORACLE' | 'LEGACY_S3_LOCAL' | string;
   s3Configured: boolean;
   s3MissingFields?: string[];
   s3QingcloudScanRoot?: string;
@@ -155,6 +155,9 @@ export interface BatchHealth {
   oracleDriverAvailable?: boolean;
   oracleMissingFields?: string[];
   oracleTarget?: string;
+  vendorPdfDir?: string;
+  vendorPdfDirReady?: boolean;
+  vendorPdfDirError?: string;
   downloadedNewPdfDir?: string;
   batchReady?: boolean;
   oldContractDirReady?: boolean;

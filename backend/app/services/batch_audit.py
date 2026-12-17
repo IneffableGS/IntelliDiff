@@ -628,17 +628,44 @@ def recover_interrupted_jobs(session: Session, *, settings: Any | None = None) -
 
 
 def recover_stale_running_jobs(session: Session, stale_minutes: int) -> int:
-    """Close open jobs that have not updated past stale_minutes."""
+    """Close open jobs that have not updated past stale_minutes.
+
+    Uses a two-phase pattern:
+    1. Lock-free read of candidate stale job IDs so frequent GET /batch/jobs polls
+       never acquire InnoDB FOR UPDATE next-key/gap locks on active RUNNING jobs.
+    2. Only when stale candidates actually exist, lock those specific primary keys
+       (with SKIP LOCKED on dialects that support it) and finalize them.
+    """
     if stale_minutes <= 0:
         return 0
     now = _now()
     cutoff = now - timedelta(minutes=stale_minutes)
-    jobs = list(session.scalars(
+    candidate_ids = list(
+        session.scalars(
+            select(BatchJobRow.id).where(
+                BatchJobRow.status.in_(_OPEN_STATUSES),
+                BatchJobRow.updated_at < cutoff,
+            )
+        ).all()
+    )
+    if not candidate_ids:
+        return 0
+
+    bind = session.get_bind()
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+    lock_stmt = (
         select(BatchJobRow)
-        .where(BatchJobRow.status.in_(_OPEN_STATUSES), BatchJobRow.updated_at < cutoff)
-        .with_for_update()
+        .where(
+            BatchJobRow.id.in_(candidate_ids),
+            BatchJobRow.status.in_(_OPEN_STATUSES),
+            BatchJobRow.updated_at < cutoff,
+        )
         .execution_options(populate_existing=True)
-    ))
+    )
+    if dialect_name != "sqlite":
+        lock_stmt = lock_stmt.with_for_update(skip_locked=True)
+
+    jobs = list(session.scalars(lock_stmt).all())
     recovered = 0
     for job in jobs:
         last_touch = _as_utc(job.updated_at or job.created_at)

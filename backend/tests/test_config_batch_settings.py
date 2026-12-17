@@ -51,7 +51,7 @@ def test_batch_and_s3_settings_defaults(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     s = Settings(database_url="sqlite+pysqlite:///:memory:")
     assert s.s3_prefix == "pdf-verify/"
-    assert s.s3_qingcloud_scan_root == "ppf/new/"
+    assert s.s3_qingcloud_scan_root == "print-verify/inbound/new-pdf/"
     assert s.batch_cron == "0 8 * * *"
     assert s.batch_schedule_interval_minutes == 60
     assert s.batch_timezone == "Asia/Shanghai"
@@ -62,7 +62,8 @@ def test_batch_and_s3_settings_defaults(monkeypatch):
     assert s.s3_new_pdf_root == "pdf/"
     assert s.s3_old_pdf_root == "pdf/old/"
     assert s.old_contract_dir.replace("\\", "/") == "/tmp/pdf"
-    assert s.batch_pipeline_mode == "qingcloud_oracle"
+    assert s.batch_pipeline_mode == "qingcloud_local"
+    assert s.vendor_pdf_dir == "/home/ruiapp/rzpdf"
     assert s.pub_email_use_app_db is False
     assert s.pub_email_table == "pub_email_send"
     assert s.pub_email_policy_no_column == "BUSINESS_NO"

@@ -232,7 +232,9 @@
   - **模块 2 · 4 格放行 KPI 摘要带（`AcceptanceAnalyticsSection.tsx`）**：单层直角 `.glass-panel` 均分 4 格（`1px` 发丝切分，桌面 4 列 / 平板 2×2 / 移动单列）；第 4 格「严重 / 轻微缺陷」以 `1px` 竖向发丝线并排呈现数值（无嵌套白底子盒）；激活筛选态顶部点亮 `2px` `#2563eb` 指示条与极淡蓝晕（`.wb-kpi-cell.is-active`）。
   - **模块 3 · 双轨健康摘要条 + 可折叠深度分析区**：直角 `.glass-panel` 左侧并排呈现手工与批量轨道通过率及 `h-2` 进度条（`0%` 或 `0/0` 时严格渲染 `0%` 纯空轨道，无误导性蓝色短块）；右侧并排放置次级玻璃按钮 `.wb-btn-secondary`「前往批量任务」（右箭头）与「展开深度分析 / 收起深度分析」（可旋转 `180deg` Chevron，展开态应用 `.wb-btn-secondary.is-active` 轻品牌蓝玻璃激活态）；下方通过 `.wb-collapse-panel`（CSS Grid `0fr → 1fr`）平滑展开双轨 4 格矩阵、终验引擎占比、Top 8 缺陷排行与每日双轨趋势。
   - **模块 4 · 主工作区（独立直角 `.glass-panel`）与详情弹窗**：
-    - 顶栏左为方案 03 `GlassRadioGroup` 主视图切换（「核验明细 | 归档文件」），右为轻量 `.wb-seg`「正常台账 | 回收站 (N)」分段开关。
+    - 顶栏左为方案 03 `GlassRadioGroup` 主视图切换（「批量任务报告 | 核验明细 | 归档文件」，正常台账默认展示「批量任务报告」，回收站视图仅保留「核验明细 | 归档文件」），右为轻量 `.wb-seg`「正常台账 | 回收站 (N)」分段开关。
+    - 「批量任务报告」（`BatchLedgerReportsSection.tsx`）以批次为最小归档与展示单位，提供按单日/日期范围（含今日/近 7 天/近 30 天快捷芯片）、状态及关键词检索；顶部 6 格 `.wb-hairline-grid` 汇总批次数、保单总数、一致数、差异数、异常数与综合通过率，列表每行对应一个批次，支持在 `z-50` `.wb-glass-modal` 弹窗中在线预览完整批次 HTML 对比报告（含批次总体统计、逐单核心字段矩阵及仅限核心矩阵字段直接相关的「引擎差异与结构化证据」）以及导出离线 HTML / JSON。
+    - 离线 HTML 对比报告（单笔与按批次共享 `_SHARED_REPORT_CSS`）严格对齐本规范：主容器/表格/KPI 发丝网格/差异卡/截图框一律 `border-radius: 0`（仅状态徽章保留 `2px` 微倒角）、四角 `8×8px` `1px` 品牌蓝建筑刻度、樱桃红 `#D2042D` 语义色、最小 `12px` 字号底线与统一中文化结论展示，零外网 CDN 依赖。
     - 筛选条收敛为单行「搜索输入框 + 4 枚带前缀标签的高通透玻璃下拉框（`.wb-filter-select-wrap`：来源 / 风险等级 / 核验结论 / 终验引擎）+ 动态「重置筛选」按钮」，彻底消除多组准星框扎堆。
     - 「核验明细」采用 `.wb-ledger-grid-head` / `.wb-ledger-grid-row` CSS Grid 严格 6 列对齐（表头左标准全选/半选复选框 + 已选计数，右「导出图文 ZIP (N)」与「导出离线 HTML」；行内保留 `local_ocr_preview` 琥珀色警告、`.wb-collapse-panel` 平滑展开 `历史(N)` 与软删除/恢复）；「归档文件」复用同筛选口径与同详情弹窗。
     - 详情弹窗（`z-50` `.wb-glass-modal`）与放大灯箱（`z-[60]`）保留多轮复测演化、BBox 截图证据与 `QuickExemptControl`，关闭时重置聚焦 ID。
@@ -292,6 +294,17 @@
 - 详情弹窗的 `z-50` 层次（高于 `z-30` scrim 与 `z-40` 导航）与放大灯箱的 `z-[60]` 层次
 
 ## Change Log
+
+### 2026-12-16 (Comparison Report Core-Matrix Evidence, Unified Chinese Conclusions, DESIGN.md Styling & Per-Batch Ledger View)
+
+- **对比报告核心矩阵证据恢复、结论中文化与视觉规范统一（`backend/app/services/report_export.py`、`backend/app/services/batch_report.py`）**：
+  - 恢复单笔与批次对比报告中的「引擎差异与结构化证据」模块，通过 `filter_core_matrix_diffs` 严格过滤并去重，仅统计和展示与核心对比矩阵字段直接相关的差异及结构化证据，排除无关噪声信息。
+  - 统一对比报告（HTML / Markdown / CSV / 批次报告）中所有「结论」与状态字段的中文展示（如 `match` / `MATCH` → `一致`、`BOTH_DIFF` → `双端差异`、`OLD_PLATFORM_DIFF` → `基准差异`、`NEW_PLATFORM_ERR` → `目标异常`、`PASS` → `一致`、`FAIL` → `不一致`、`REVIEW_REQUIRED` → `需复核`、`INCOMPLETE` → `无法判定`），不修改底层数据及状态定义。
+  - 单笔与批次 HTML 报告共享 `_SHARED_REPORT_CSS`，严格遵循本规范：取消所有面板/卡片/表格/KPI/差异框圆角（`border-radius: 0`），仅状态徽章保留 `2px` 微倒角；统一冷白纯蓝与樱桃红 `#D2042D` 语义色、四角建筑刻度、发丝线 KPI 网格、`≥ 12px` 字号与六字体回退栈，零外网 CDN。
+  - 修复批次摘要核心字段差异键名口径（统一 `diffCoreFields` 与 `totalCoreFieldsDiff`），补齐互不重叠的 `abnormalPolicies` 与 `passRate` 口径。
+- **验收台账按批次展示批量任务报告（`backend/app/api/v1/batch.py`、`src/components/BatchLedgerReportsSection.tsx`、`src/components/VerificationRecordsPanel.tsx`、`src/App.tsx`）**：
+  - 新增 `GET /api/v1/batch/ledger-reports` 按批次聚合报告检索接口（支持按单日、日期范围、状态和关键词筛选，含精确批次总体统计）及 `GET /api/v1/batch/jobs/{job_id}/ledger-report?inline=true` 在线预览参数，并同步登记 RBAC 策略。
+  - 验收台账主工作区新增「批量任务报告」主视图，按批次展示完整对比报告并支持在 `z-50` `.wb-glass-modal` 中在线查看与一键导出 HTML/JSON，同时完整保留单笔核验明细与归档文件能力。
 
 ### 2026-12-15 (Sidebar: drop guides entry, hide nav scrollbar, three-line brand)
 

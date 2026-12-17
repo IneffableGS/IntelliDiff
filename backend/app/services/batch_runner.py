@@ -225,8 +225,10 @@ def compute_effective_batch_item_timeout(
     per_extra_page_seconds: float = 3.0,
     max_timeout_seconds: int = 900,
     baseline_pages: int = 50,
+    scan_pages: int = 0,
+    per_scan_page_seconds: float = 8.0,
 ) -> int:
-    """Compute per-item timeout with elastic extension for long PDFs (>50 pages)."""
+    """Compute per-item timeout with elastic extension for long PDFs (>50 pages) and OCR scan pages."""
     base = int(base_timeout_seconds or 0)
     if base <= 0:
         return 0
@@ -234,7 +236,10 @@ def compute_effective_batch_item_timeout(
     extra_pages = max(0, pages - max(0, int(baseline_pages)))
     rate = max(0.0, float(per_extra_page_seconds or 0.0))
     bonus = int(round(extra_pages * rate)) if (extra_pages > 0 and rate > 0.0) else 0
-    raw_limit = base + bonus
+    scan_cnt = max(0, int(scan_pages or 0))
+    scan_rate = max(0.0, float(per_scan_page_seconds or 0.0))
+    scan_bonus = int(round(scan_cnt * scan_rate)) if (scan_cnt > 0 and scan_rate > 0.0) else 0
+    raw_limit = base + bonus + scan_bonus
     cap = int(max_timeout_seconds or 0)
     if cap > 0:
         return min(max(base, cap), raw_limit)
@@ -269,11 +274,12 @@ def _format_timeout_diagnostics(
     }
     kind_label = kind_label_map.get(timeout_kind, "单份合同比对超时")
     if timeout_reason:
-        headline = (
-            f"{kind_label}（{timeout_reason}），已强制终止隔离工作进程"
-            if subprocess_mode
+        core_reason = (
+            timeout_reason
+            if timeout_reason.startswith(kind_label)
             else f"{kind_label}（{timeout_reason}）"
         )
+        headline = f"{core_reason}，已强制终止隔离工作进程" if subprocess_mode else core_reason
     else:
         headline = (
             f"单份合同比对子进程超时（超过 {effective_timeout} 秒），已强制终止隔离工作进程"
@@ -866,19 +872,40 @@ def _execute_ready_bundles_unguarded(
     per_extra_page_sec = float(
         getattr(settings, "batch_item_timeout_per_extra_page_seconds", 3.0) or 0.0
     )
-    max_item_timeout = int(getattr(settings, "batch_item_timeout_max_seconds", 900) or 0)
+    per_scan_page_sec = float(
+        getattr(settings, "batch_item_timeout_per_scan_page_seconds", 8.0) or 0.0
+    )
+    max_item_timeout = int(getattr(settings, "batch_item_timeout_max_seconds", 2400) or 0)
     effective_concurrency = resolve_batch_concurrency(settings)
     rss_recycle_mb = _resolve_batch_rss_recycle_mb(settings)
 
-    def _effective_timeout_for(progress_path: Path | None) -> tuple[int, dict[str, Any] | None]:
+    def _effective_timeout_for(
+        progress_path: Path | None,
+        *,
+        observed_max_pages: int = 0,
+        observed_scan_pages: int = 0,
+    ) -> tuple[int, dict[str, Any] | None]:
         if item_timeout <= 0:
             return 0, None
+        from app.services.execution_governance import parse_ocr_progress_counts
+
         snap = read_batch_item_progress(progress_path)
-        max_pages = 0
+        max_pages = max(0, int(observed_max_pages or 0))
+        scan_pages = max(0, int(observed_scan_pages or 0))
         if isinstance(snap, dict):
             max_pages = max(
-                int(snap.get("oldPageCount") or 0),
-                int(snap.get("newPageCount") or 0),
+                max_pages,
+                int(snap.get("oldPageCount") or snap.get("oldPages") or 0),
+                int(snap.get("newPageCount") or snap.get("newPages") or 0),
+            )
+            _done, parsed_total = parse_ocr_progress_counts(
+                str(snap.get("stage") or ""),
+                str(snap.get("message") or ""),
+            )
+            scan_pages = max(
+                scan_pages,
+                int(snap.get("ocrPagesTotal") or snap.get("scanPages") or 0),
+                parsed_total,
             )
         return (
             compute_effective_batch_item_timeout(
@@ -886,6 +913,8 @@ def _execute_ready_bundles_unguarded(
                 max_pages=max_pages,
                 per_extra_page_seconds=per_extra_page_sec,
                 max_timeout_seconds=max_item_timeout,
+                scan_pages=scan_pages,
+                per_scan_page_seconds=per_scan_page_sec,
             ),
             snap,
         )
@@ -1157,7 +1186,11 @@ def _execute_ready_bundles_unguarded(
                         elapsed_sec = now_mono - submit_ts
                         if lease is not None:
                             GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease)
-                        eff_timeout, snap = _effective_timeout_for(prog_path)
+                        eff_timeout, snap = _effective_timeout_for(
+                            prog_path,
+                            observed_max_pages=tracker.max_pages,
+                            observed_scan_pages=tracker.scan_pages,
+                        )
                         if isinstance(snap, dict):
                             tracker.observe(snap, now_mono=now_mono)
                             if (
@@ -1423,10 +1456,10 @@ def _load_latest_verified_fingerprints(
 
 
 def _pipeline_mode(settings: Settings) -> str:
-    mode = str(getattr(settings, "batch_pipeline_mode", "qingcloud_mysql") or "qingcloud_mysql").strip().lower()
-    if mode in {"qingcloud_mysql", "qingcloud_oracle", "legacy_s3_local"}:
+    mode = str(getattr(settings, "batch_pipeline_mode", "qingcloud_local") or "qingcloud_local").strip().lower()
+    if mode in {"qingcloud_local", "qingcloud_mysql", "qingcloud_oracle", "legacy_s3_local"}:
         return mode
-    return "qingcloud_mysql"
+    return "qingcloud_local"
 
 
 def _stored_pipeline_mode(job: BatchJobRow, cfg: dict[str, Any]) -> str:
@@ -1435,6 +1468,7 @@ def _stored_pipeline_mode(job: BatchJobRow, cfg: dict[str, Any]) -> str:
         return configured
     source = str(job.source or "").strip().upper()
     return {
+        "QINGCLOUD_LOCAL": "qingcloud_local",
         "QINGCLOUD_MYSQL": "qingcloud_mysql",
         "QINGCLOUD_ORACLE": "qingcloud_oracle",
         "QINGCLOUD": "legacy_s3_local",
@@ -1443,7 +1477,7 @@ def _stored_pipeline_mode(job: BatchJobRow, cfg: dict[str, Any]) -> str:
 
 def _oracle_scan_date(settings: Settings, prefix: str | None, now_local: datetime) -> str:
     raw = (prefix or "").strip().strip("/")
-    root = (settings.s3_qingcloud_scan_root or "ppf/new/").strip("/")
+    root = (settings.s3_qingcloud_scan_root or "print-verify/inbound/new-pdf/").strip("/")
     if not raw or raw == root:
         return now_local.strftime("%Y/%m/%d")
     if raw.startswith(root + "/"):
@@ -1497,6 +1531,399 @@ def _qingcloud_cached_paths(session: Session, object_ids: list[str]) -> dict[str
     return paths
 
 
+def _local_vendor_verified_fingerprints(session: Session, policy_nos: list[str]) -> dict[str, str]:
+    latest: dict[str, str] = {}
+    for offset in range(0, len(policy_nos), 500):
+        rows = session.execute(
+            select(BatchJobItemRow.policy_no, BatchJobItemRow.source_fingerprint)
+            .join(VerificationRecordRow, VerificationRecordRow.id == BatchJobItemRow.verification_record_id)
+            .where(
+                BatchJobItemRow.policy_no.in_(policy_nos[offset:offset + 500]),
+                BatchJobItemRow.status == "SUCCESS",
+                BatchJobItemRow.new_source_kind == "LOCAL_VENDOR",
+                VerificationRecordRow.deleted_at.is_(None),
+            )
+            .order_by(BatchJobItemRow.finished_at.desc(), BatchJobItemRow.updated_at.desc())
+        ).all()
+        for pol, fp in rows:
+            if pol not in latest and fp:
+                latest[pol] = str(fp)
+    return latest
+
+
+def _local_vendor_pair_fingerprint(object_identity: str, file_size: int, mtime_ns: int) -> str:
+    if not object_identity or file_size <= 0:
+        return ""
+    raw = f"local_vendor|{object_identity}|{file_size}|{mtime_ns}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _run_qingcloud_local_scan(
+    session: Session,
+    storage: S3Storage,
+    settings: Settings,
+    *,
+    job: BatchJobRow,
+    prefix: str | None,
+    policy_nos: list[str] | None,
+    force: bool,
+) -> tuple[list[tuple[str, PolicyBundle]], list[BatchJobItemRow], dict[str, list[BatchJobItemRow]], int, dict[str, Any]]:
+    """Scan 打印平台 PDF from QingCloud S3 (unchanged) and pair with local 打印商 PDF ({VENDOR_PDF_DIR}/{policyNo}.pdf)."""
+    from app.services.vendor_pdf_loader import check_vendor_pdf_dir, lookup_vendor_local_pdf
+
+    job_id = job.id
+    cfg = job.config_json or {}
+    scan_root = _normalize_prefix(str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root)) or "print-verify/inbound/new-pdf/"
+    tz_name = str(cfg.get("batchTimezone") or settings.batch_timezone)
+    date_layout = str(cfg.get("s3QingcloudDateLayout") or settings.s3_qingcloud_date_layout)
+    time_window = parse_batch_time_window_from_config(cfg, default_tz=tz_name)
+    if time_window is not None:
+        yyyy, mm, dd = time_window.yyyy, time_window.mm, time_window.dd
+        artifacts, unreadable_keys, duplicates_by_policy, eff_prefix = collect_qingcloud_date_pdfs(
+            storage,
+            scan_root,
+            target_yyyy=yyyy,
+            target_mm=mm,
+            target_dd=dd,
+            exclude_prefixes=[settings.s3_prefix] if (settings.s3_prefix or "").strip() else None,
+            window_start=time_window.window_start,
+            window_end=time_window.window_end,
+            date_layout=date_layout,
+        )
+        job.s3_prefix = eff_prefix
+    else:
+        cutoff = _as_utc(job.started_at or job.created_at).astimezone(_resolve_timezone(tz_name))
+        scan_date = str(cfg.get("datePrefix") or _oracle_scan_date(settings, prefix, cutoff))
+        yyyy, mm, dd = scan_date.split("/")
+        artifacts, unreadable_keys, duplicates_by_policy, _ = collect_qingcloud_date_pdfs(
+            storage,
+            scan_root,
+            target_yyyy=yyyy,
+            target_mm=mm,
+            target_dd=dd,
+            exclude_prefixes=[settings.s3_prefix] if (settings.s3_prefix or "").strip() else None,
+            cutoff=cutoff,
+            date_layout=date_layout,
+        )
+    old_by_policy = {art.policy_no: art for art in artifacts}
+
+    dir_status = check_vendor_pdf_dir(settings.vendor_pdf_dir)
+    if not dir_status.ok:
+        raise RuntimeError(dir_status.message)
+
+    waiting_by_policy: dict[str, list[BatchJobItemRow]] = {}
+    if not force:
+        for row in session.scalars(select(BatchJobItemRow).where(
+            BatchJobItemRow.pairing_state == "WAITING_PAIR",
+            BatchJobItemRow.new_source_kind.in_(("LOCAL_VENDOR", "ORACLE_URL")),
+        )):
+            if row.policy_no in old_by_policy:
+                waiting_by_policy.setdefault(row.policy_no, []).append(row)
+
+    requested_policies: list[str] = []
+    if policy_nos:
+        seen_pol: set[str] = set()
+        for raw_pol in policy_nos:
+            cleaned_pol = str(raw_pol or "").strip()
+            if cleaned_pol and cleaned_pol not in seen_pol:
+                seen_pol.add(cleaned_pol)
+                requested_policies.append(cleaned_pol)
+
+    for pol, dup_list in sorted(duplicates_by_policy.items()):
+        if requested_policies and pol not in requested_policies:
+            continue
+        chosen = dup_list[-1]
+        add_event(
+            session,
+            job_id,
+            "scan",
+            f"{pol} 在青云存在 {len(dup_list)} 份同名基准文档，已按最新路径选取 {chosen.key}",
+            level="warning",
+            detail="\n".join(d.key for d in dup_list),
+        )
+
+    created_items: list[BatchJobItemRow] = []
+    ready: list[tuple[str, PolicyBundle]] = []
+    repaired_targets: dict[str, list[BatchJobItemRow]] = {}
+    created = _now()
+
+    if requested_policies:
+        candidate_policies = [pol for pol in requested_policies if pol in old_by_policy]
+        missing_old_policies = [pol for pol in requested_policies if pol not in old_by_policy]
+    else:
+        candidate_policies = sorted(old_by_policy)
+        missing_old_policies = []
+
+    latest_verified = {} if force else _local_vendor_verified_fingerprints(session, candidate_policies)
+    unchanged_skipped = 0
+
+    # [DISABLED - 2026-12-16] 原打印商 PDF 的 Oracle 查询及获取逻辑已注释停用，不删除相关代码以便后续恢复：
+    # oracle_results = (
+    #     oracle_provider.lookup_policies(candidate_policies) if candidate_policies else {}
+    # )
+    vendor_results = {
+        pol: lookup_vendor_local_pdf(
+            settings.vendor_pdf_dir,
+            pol,
+            max_size_mb=int(getattr(settings, "pdf_download_max_size_mb", 100)),
+            validate_content=False,
+        )
+        for pol in candidate_policies
+    }
+    found_cnt = sum(1 for r in vendor_results.values() if r.status == "OK")
+    missing_cnt = sum(1 for r in vendor_results.values() if r.status == "NOT_FOUND")
+    err_cnt = sum(1 for r in vendor_results.values() if r.status not in {"OK", "NOT_FOUND"})
+
+    add_event(
+        session,
+        job_id,
+        "vendor_local",
+        f"打印商本地目录扫描完成（{dir_status.directory}）：待查 {len(candidate_policies)} 份，"
+        f"命中有效 PDF {found_cnt} 份，未找到 {missing_cnt} 份，异常（权限/损坏/非法路径）{err_cnt} 份",
+    )
+
+    if not requested_policies:
+        for bad_key in unreadable_keys:
+            fname = Path(bad_key).name
+            bad_policy = f"UNREADABLE-{hashlib.sha1(bad_key.encode('utf-8')).hexdigest()[:8]}"
+            item = BatchJobItemRow(
+                id=_new_id("BI"),
+                job_id=job_id,
+                policy_no=bad_policy,
+                status="SKIPPED",
+                s3_uri=f"inbound://unreadable/{bad_policy}",
+                xml_key="",
+                old_pdf_key=bad_key,
+                new_pdf_key="",
+                contract_name=fname[:200],
+                old_pdf_name=fname[:255],
+                new_pdf_name="",
+                skip_reason="UNREADABLE_NAME",
+                pairing_state="PAIRED",
+                old_source_kind="S3",
+                new_source_kind="LOCAL_VENDOR",
+                error_message=f"青云文件名无法提取保单号：{bad_key}",
+                created_at=created,
+                updated_at=created,
+                finished_at=created,
+            )
+            session.add(item)
+            created_items.append(item)
+            add_event(
+                session,
+                job_id,
+                "scan",
+                f"跳过无法识别保单号的文件：{bad_key}",
+                item_id=item.id,
+                level="warning",
+            )
+
+    for missing_pol in missing_old_policies:
+        item = BatchJobItemRow(
+            id=_new_id("BI"),
+            job_id=job_id,
+            policy_no=missing_pol,
+            status="SKIPPED",
+            s3_uri=f"inbound://{yyyy}/{mm}/{dd}/{missing_pol}",
+            xml_key="",
+            old_pdf_key="",
+            new_pdf_key="",
+            contract_name=missing_pol[:200],
+            skip_reason="MISSING_OLD",
+            pairing_state="WAITING_PAIR",
+            old_source_kind="S3",
+            new_source_kind="LOCAL_VENDOR",
+            error_message=f"青云对象存储 {scan_root} 中未找到文档 {missing_pol} 的基准文档",
+            created_at=created,
+            updated_at=created,
+            finished_at=created,
+        )
+        session.add(item)
+        created_items.append(item)
+        add_event(
+            session,
+            job_id,
+            "scan",
+            f"{missing_pol} 跳过：青云未找到基准文档",
+            item_id=item.id,
+            level="warning",
+        )
+
+    object_ids = {
+        pol: compute_qingcloud_object_identity(
+            bucket=settings.s3_bucket,
+            object_key=old_by_policy[pol].key,
+            etag=old_by_policy[pol].etag,
+            file_size=old_by_policy[pol].file_size,
+        )
+        for pol in candidate_policies
+        if old_by_policy[pol].fingerprint
+    }
+    cached_paths = _qingcloud_cached_paths(session, list(object_ids.values()))
+
+    for pol in candidate_policies:
+        art = old_by_policy[pol]
+        old_fp = art.fingerprint or (
+            storage.object_fingerprint(art.key)
+            if hasattr(storage, "object_fingerprint")
+            else ""
+        )
+        vres = vendor_results[pol]
+        result_prefix = build_verify_result_prefix(
+            settings.s3_prefix, art.yyyy, art.mm, art.dd, pol
+        )
+
+        if vres.status == "NOT_FOUND":
+            item = BatchJobItemRow(
+                id=_new_id("BI"),
+                job_id=job_id,
+                policy_no=pol,
+                status="SKIPPED",
+                s3_uri=f"inbound://{art.yyyy}/{art.mm}/{art.dd}/{pol}",
+                xml_key="",
+                old_pdf_key=art.key,
+                new_pdf_key="",
+                contract_name=art.filename[:200] or pol,
+                old_pdf_name=art.filename[:255],
+                new_pdf_name=f"{pol}.pdf"[:255],
+                skip_reason="VENDOR_PDF_NOT_FOUND",
+                pairing_state="WAITING_PAIR",
+                old_source_kind="S3",
+                new_source_kind="LOCAL_VENDOR",
+                error_message=vres.error_message[:2000],
+                created_at=created,
+                updated_at=created,
+                finished_at=created,
+            )
+            session.add(item)
+            created_items.append(item)
+            add_event(
+                session,
+                job_id,
+                "vendor_local",
+                f"{pol} 跳过：{vres.error_message}",
+                item_id=item.id,
+                level="warning",
+            )
+            continue
+
+        if vres.status != "OK" or vres.path is None:
+            item = BatchJobItemRow(
+                id=_new_id("BI"),
+                job_id=job_id,
+                policy_no=pol,
+                status="FAILED",
+                s3_uri=result_prefix,
+                xml_key="",
+                old_pdf_key=art.key,
+                new_pdf_key=str(vres.path or ""),
+                contract_name=art.filename[:200] or pol,
+                old_pdf_name=art.filename[:255],
+                new_pdf_name=f"{pol}.pdf"[:255],
+                skip_reason="",
+                pairing_state="PAIRED",
+                old_source_kind="S3",
+                new_source_kind="LOCAL_VENDOR",
+                error_message=vres.error_message[:2000],
+                created_at=created,
+                updated_at=created,
+                finished_at=created,
+            )
+            session.add(item)
+            created_items.append(item)
+            add_event(
+                session,
+                job_id,
+                "vendor_local",
+                f"{pol} 失败（{vres.status}）：{vres.error_message}",
+                item_id=item.id,
+                level="error",
+            )
+            continue
+
+        pair_fp = _local_vendor_pair_fingerprint(object_ids.get(pol, ""), vres.file_size, vres.mtime_ns)
+        if pair_fp and pair_fp == latest_verified.get(pol):
+            unchanged_skipped += 1
+            if pol in waiting_by_policy:
+                repaired_targets[pol] = waiting_by_policy[pol]
+            continue
+
+        item = BatchJobItemRow(
+            id=_new_id("BI"),
+            job_id=job_id,
+            policy_no=pol,
+            status="PENDING",
+            s3_uri=result_prefix,
+            xml_key="",
+            old_pdf_key=art.key,
+            new_pdf_key=str(vres.path),
+            contract_name=art.filename[:200] or pol,
+            old_pdf_name=art.filename[:255],
+            new_pdf_name=vres.path.name[:255],
+            old_sha256="",
+            new_sha256="",
+            skip_reason="",
+            pairing_state="PAIRED",
+            old_source_kind="S3",
+            new_source_kind="LOCAL_VENDOR",
+            new_pdf_local_path=str(vres.path),
+            qingcloud_object_identity=object_ids.get(pol, ""),
+            source_fingerprint=pair_fp,
+            error_message="",
+            created_at=created,
+            updated_at=created,
+        )
+        session.add(item)
+        created_items.append(item)
+
+        if pol in waiting_by_policy:
+            repaired_targets[pol] = waiting_by_policy[pol]
+            add_event(
+                session,
+                job_id,
+                "vendor_local",
+                f"{pol} 历史待配对记录已在打印商本地目录补齐 {vres.path.name}，纳入本轮核对",
+                item_id=item.id,
+            )
+
+        ready.append(
+            (
+                item.id,
+                PolicyBundle(
+                    yyyy=art.yyyy,
+                    mm=art.mm,
+                    dd=art.dd,
+                    policy_no=pol,
+                    old_pdf_key=art.key,
+                    new_pdf_key=str(vres.path),
+                    xml_key=None,
+                    hour=art.hh,
+                    old_source_kind="S3",
+                    new_source_kind="LOCAL_VENDOR",
+                    new_pdf_url="",
+                    old_fingerprint=old_fp,
+                    qingcloud_object_identity=object_ids.get(pol, ""),
+                    qingcloud_etag=art.etag,
+                    qingcloud_file_size=art.file_size,
+                    qingcloud_last_modified=art.last_modified,
+                    qingcloud_bucket=settings.s3_bucket,
+                    qingcloud_local_path=cached_paths.get(object_ids.get(pol, ""), ""),
+                ),
+            )
+        )
+
+    extra_cfg = {
+        "pipelineMode": "qingcloud_local",
+        "oldS3Root": scan_root,
+        "vendorPdfDir": dir_status.directory,
+        "unchangedSkippedCount": unchanged_skipped,
+        "vendorFoundCount": found_cnt,
+        "vendorMissingCount": missing_cnt,
+        "vendorErrorCount": err_cnt,
+    }
+    return ready, created_items, repaired_targets, unchanged_skipped, extra_cfg
+
+
 def _run_qingcloud_oracle_scan(
     session: Session,
     storage: S3Storage,
@@ -1510,7 +1937,7 @@ def _run_qingcloud_oracle_scan(
 ) -> tuple[list[tuple[str, PolicyBundle]], list[BatchJobItemRow], dict[str, list[BatchJobItemRow]], int, dict[str, Any]]:
     job_id = job.id
     cfg = job.config_json or {}
-    scan_root = _normalize_prefix(str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root)) or "ppf/new/"
+    scan_root = _normalize_prefix(str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root)) or "print-verify/inbound/new-pdf/"
     tz_name = str(cfg.get("batchTimezone") or settings.batch_timezone)
     date_layout = str(cfg.get("s3QingcloudDateLayout") or settings.s3_qingcloud_date_layout)
     time_window = parse_batch_time_window_from_config(cfg, default_tz=tz_name)
@@ -1545,12 +1972,13 @@ def _run_qingcloud_oracle_scan(
     old_by_policy = {art.policy_no: art for art in artifacts}
 
     waiting_by_policy: dict[str, list[BatchJobItemRow]] = {}
-    for row in session.scalars(select(BatchJobItemRow).where(
-        BatchJobItemRow.pairing_state == "WAITING_PAIR",
-        BatchJobItemRow.new_source_kind == "ORACLE_URL",
-    )):
-        if row.policy_no in old_by_policy:
-            waiting_by_policy.setdefault(row.policy_no, []).append(row)
+    if not force:
+        for row in session.scalars(select(BatchJobItemRow).where(
+            BatchJobItemRow.pairing_state == "WAITING_PAIR",
+            BatchJobItemRow.new_source_kind == "ORACLE_URL",
+        )):
+            if row.policy_no in old_by_policy:
+                waiting_by_policy.setdefault(row.policy_no, []).append(row)
 
     requested_policies: list[str] = []
     if policy_nos:
@@ -1941,7 +2369,7 @@ def _run_qingcloud_mysql_scan(
         target_yyyy = f"{now_local.year:04d}"
         target_mm = f"{now_local.month:02d}"
         target_dd = f"{now_local.day:02d}"
-    scan_root = _normalize_prefix(str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root)) or "ppf/new/"
+    scan_root = _normalize_prefix(str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root)) or "print-verify/inbound/new-pdf/"
     exclude_prefixes = [settings.s3_prefix] if (settings.s3_prefix or "").strip() else None
 
     artifacts, unreadable_keys, duplicates_by_policy, eff_prefix = collect_qingcloud_date_pdfs(
@@ -1960,12 +2388,16 @@ def _run_qingcloud_mysql_scan(
     old_by_policy: dict[str, HourlyArtifact] = {art.policy_no: art for art in artifacts}
 
     # Load historical WAITING_PAIR items waiting on MySQL pub_email_send repair.
-    waiting_rows = list(
-        session.scalars(
-            select(BatchJobItemRow)
-            .where(BatchJobItemRow.pairing_state == "WAITING_PAIR")
-            .order_by(BatchJobItemRow.created_at.desc())
-        ).all()
+    waiting_rows = (
+        []
+        if force
+        else list(
+            session.scalars(
+                select(BatchJobItemRow)
+                .where(BatchJobItemRow.pairing_state == "WAITING_PAIR")
+                .order_by(BatchJobItemRow.created_at.desc())
+            ).all()
+        )
     )
     waiting_by_policy: dict[str, list[BatchJobItemRow]] = {}
     for w in waiting_rows:
@@ -2531,6 +2963,70 @@ def _scan_and_execute_job(
             session_factory=session_factory,
         )
 
+    if pipeline_mode == "qingcloud_local":
+        try:
+            with _job_heartbeat(session_factory, job_id):
+                ready, created_items, repaired_targets, unchanged_skipped, extra_cfg = (
+                    _run_qingcloud_local_scan(
+                        session,
+                        storage,
+                        settings,
+                        job=job,
+                        prefix=prefix,
+                        policy_nos=policy_nos,
+                        force=force,
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            return _mark_scan_stage_failed(session, settings, job, exc)
+
+        with _sqlite_write_guard(session):
+            created = _now()
+            for _pol, old_items in repaired_targets.items():
+                for hist in old_items:
+                    hist.pairing_state = "REPAIRED"
+                    hist.repaired_by_job_id = job_id
+                    hist.updated_at = created
+
+            job.config_json = {
+                **(job.config_json if isinstance(job.config_json, dict) else {}),
+                **extra_cfg,
+            }
+            summarize_counts_only(job, created_items)
+            job.updated_at = _now()
+            total_scanned = len(created_items) + unchanged_skipped
+            win_cfg = job.config_json if isinstance(job.config_json, dict) else {}
+            win_desc = (
+                f"（时间范围 {win_cfg.get('businessDate')} {win_cfg.get('startTime')}-{win_cfg.get('endTime')} "
+                f"{win_cfg.get('batchTimezone') or settings.batch_timezone}）"
+                if win_cfg.get("businessDate") and win_cfg.get("endTime")
+                else ""
+            )
+            if total_scanned == 0:
+                scan_message = f"本次扫描{win_desc}没有合同"
+            elif not created_items and unchanged_skipped > 0:
+                scan_message = (
+                    f"扫描完成（青云打印平台 PDF{win_desc} + 本地打印商目录），共扫描 {total_scanned} 份，"
+                    f"全部未变更且已核对（自动跳过 {unchanged_skipped} 份），无需重复比对"
+                )
+            else:
+                skip_clause = f"，自动跳过未变更已核对 {unchanged_skipped} 份" if unchanged_skipped > 0 else ""
+                scan_message = (
+                    f"扫描完成（青云打印平台 PDF{win_desc} + 本地打印商目录），共扫描 {total_scanned} 份"
+                    f"{skip_clause}，其中 {len(ready)} 份进入比对"
+                )
+            add_event(session, job_id, "scan", scan_message)
+            _commit_with_retry(session)
+
+        return _execute_ready_bundles(
+            session,
+            storage,
+            settings,
+            job_id=job_id,
+            ready=ready,
+            session_factory=session_factory,
+        )
+
     if pipeline_mode == "qingcloud_oracle":
         active_oracle = oracle_provider or build_oracle_provider(settings)
         try:
@@ -2612,17 +3108,27 @@ def _scan_and_execute_job(
             else:
                 local_olds = scan_local_old_pdfs(Path(settings.old_contract_dir))
                 s3_olds = []
-            intakes, repaired_targets = _merge_waiting_pairs(
-                session,
-                storage,
-                settings,
-                job_id=job_id,
-                new_artifacts=new_artifacts,
-                local_olds=local_olds,
-                s3_olds=s3_olds,
-                old_source_kind=old_source_kind,
-                old_s3_root=old_s3_root,
-            )
+            if force:
+                # 手动强制全量重跑仅针对本次设定范围，不混入跨批待配对历史项，也不改写历史记录状态
+                intakes = intake_contracts(
+                    new_artifacts,
+                    local_olds,
+                    s3_olds=s3_olds,
+                    old_source_kind=old_source_kind,
+                )
+                repaired_targets = {}
+            else:
+                intakes, repaired_targets = _merge_waiting_pairs(
+                    session,
+                    storage,
+                    settings,
+                    job_id=job_id,
+                    new_artifacts=new_artifacts,
+                    local_olds=local_olds,
+                    s3_olds=s3_olds,
+                    old_source_kind=old_source_kind,
+                    old_s3_root=old_s3_root,
+                )
     except Exception as exc:  # noqa: BLE001
         return _mark_scan_stage_failed(session, settings, job, exc)
 
@@ -2774,7 +3280,13 @@ def run_batch(
     pipeline_mode = _pipeline_mode(settings)
     active_oracle = oracle_provider or build_oracle_provider(settings)
     active_pub_email: PubEmailSendProvider | None = None
-    if pipeline_mode == "qingcloud_mysql":
+    if pipeline_mode == "qingcloud_local":
+        from app.services.vendor_pdf_loader import check_vendor_pdf_dir
+
+        vendor_st = check_vendor_pdf_dir(settings.vendor_pdf_dir)
+        if not vendor_st.ok:
+            raise ApiError(503, "vendor_pdf_dir_unavailable", vendor_st.message)
+    elif pipeline_mode == "qingcloud_mysql":
         active_pub_email = pub_email_provider or build_pub_email_provider(
             settings, engine=session.get_bind()
         )
@@ -2807,11 +3319,11 @@ def run_batch(
 
     tz = _resolve_timezone(settings.batch_timezone)
     now_local = datetime.now(tz)
-    if pipeline_mode != "qingcloud_oracle" and not prefix and time_window is None:
+    if pipeline_mode not in {"qingcloud_oracle", "qingcloud_local"} and not prefix and time_window is None:
         prefix = ensure_settings(session, settings).scan_prefix or None
     if pipeline_mode == "qingcloud_mysql":
         if time_window is not None:
-            root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "ppf/new/"
+            root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "print-verify/inbound/new-pdf/"
             date_prefix = time_window.scan_date
             target_s3_prefix = (
                 f"{root}{time_window.yyyy}/{time_window.mm}/"
@@ -2826,13 +3338,13 @@ def run_batch(
                 target_dd=f"{now_local.day:02d}",
                 explicit_prefix=prefix,
             )
-    elif pipeline_mode == "qingcloud_oracle":
+    elif pipeline_mode in {"qingcloud_oracle", "qingcloud_local"}:
         date_prefix = (
             time_window.scan_date
             if time_window is not None
             else _oracle_scan_date(settings, prefix, now_local)
         )
-        root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "ppf/new/"
+        root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "print-verify/inbound/new-pdf/"
         directory = date_prefix[:7] if settings.s3_qingcloud_date_layout == "year_month_hour" else date_prefix
         target_s3_prefix = f"{root}{directory}/"
     else:
@@ -2849,12 +3361,17 @@ def run_batch(
         if existing is not None:
             return existing
         _check_no_overlapping_active_job(
-            session, settings, s3_prefix=target_s3_prefix, oracle_batch=pipeline_mode == "qingcloud_oracle"
+            session,
+            settings,
+            s3_prefix=target_s3_prefix,
+            oracle_batch=pipeline_mode in {"qingcloud_oracle", "qingcloud_local"},
         )
 
         now = _now()
         source = (
-            "QINGCLOUD_MYSQL"
+            "QINGCLOUD_LOCAL"
+            if pipeline_mode == "qingcloud_local"
+            else "QINGCLOUD_MYSQL"
             if pipeline_mode == "qingcloud_mysql"
             else "QINGCLOUD_ORACLE"
             if pipeline_mode == "qingcloud_oracle"
@@ -2863,12 +3380,12 @@ def run_batch(
         who = actor or ("scheduler" if trigger == "SCHEDULE" else "manual")
         if time_window is not None:
             date_prefix = time_window.scan_date
-        elif pipeline_mode != "qingcloud_oracle":
+        elif pipeline_mode not in {"qingcloud_oracle", "qingcloud_local"}:
             date_prefix = _resolve_scan_date_prefix(prefix) or now_local.strftime("%Y/%m/%d")
         old_source_kind, old_s3_root = _resolve_old_source_config(session, settings)
-        if pipeline_mode in {"qingcloud_mysql", "qingcloud_oracle"}:
+        if pipeline_mode in {"qingcloud_local", "qingcloud_mysql", "qingcloud_oracle"}:
             old_source_kind = "S3"
-            old_s3_root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "ppf/new/"
+            old_s3_root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "print-verify/inbound/new-pdf/"
         job_name = (
             f"合同比对 {source} {time_window.label}"
             if time_window is not None
@@ -3124,6 +3641,12 @@ def resume_batch_job(
                         raise ApiError(503, "pub_email_not_configured", "MySQL pub_email_send 未配置完整，无法执行续跑")
                     if not active_pub_email.driver_available():
                         raise ApiError(503, "pub_email_driver_missing", "未安装 pymysql 驱动包，无法执行续跑")
+                elif job_pipeline_mode == "qingcloud_local":
+                    from app.services.vendor_pdf_loader import check_vendor_pdf_dir
+
+                    vendor_st = check_vendor_pdf_dir(settings.vendor_pdf_dir)
+                    if not vendor_st.ok:
+                        raise ApiError(503, "vendor_pdf_dir_unavailable", f"{vendor_st.message}，无法执行续跑")
                 elif job_pipeline_mode == "qingcloud_oracle":
                     active_oracle = oracle_provider or build_oracle_provider(settings)
                     if not active_oracle.configured():
@@ -3255,7 +3778,7 @@ def resume_batch_job(
                     tz_name = str(cfg.get("batchTimezone") or settings.batch_timezone)
                     date_layout = str(cfg.get("s3QingcloudDateLayout") or settings.s3_qingcloud_date_layout)
                     tz = _resolve_timezone(tz_name)
-                    scan_root = str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root or "ppf/new/")
+                    scan_root = str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root or "print-verify/inbound/new-pdf/")
                     resume_window = parse_batch_time_window_from_config(cfg, default_tz=tz_name)
                     if resume_window is not None:
                         all_olds, _unreadable, _dups, _eff = collect_qingcloud_date_pdfs(
@@ -3420,6 +3943,102 @@ def resume_batch_job(
                                 qingcloud_last_modified=last_mod,
                                 qingcloud_bucket=settings.s3_bucket,
                                 qingcloud_local_path=cached_path,
+                            ),
+                        )
+                    )
+            elif job_pipeline_mode == "qingcloud_local":
+                from app.services.vendor_pdf_loader import check_vendor_pdf_dir, lookup_vendor_local_pdf
+
+                vendor_st = check_vendor_pdf_dir(settings.vendor_pdf_dir)
+                if not vendor_st.ok:
+                    raise ApiError(503, "vendor_pdf_dir_unavailable", f"{vendor_st.message}，无法执行续跑")
+
+                tz_name = str(cfg.get("batchTimezone") or settings.batch_timezone)
+                date_layout = str(cfg.get("s3QingcloudDateLayout") or settings.s3_qingcloud_date_layout)
+                scan_root = str(cfg.get("s3QingcloudScanRoot") or settings.s3_qingcloud_scan_root)
+                resume_window = parse_batch_time_window_from_config(cfg, default_tz=tz_name)
+                if resume_window is not None:
+                    artifacts, _, _, _ = collect_qingcloud_date_pdfs(
+                        storage,
+                        scan_root,
+                        target_yyyy=resume_window.yyyy,
+                        target_mm=resume_window.mm,
+                        target_dd=resume_window.dd,
+                        exclude_prefixes=[settings.s3_prefix] if (settings.s3_prefix or "").strip() else None,
+                        window_start=resume_window.window_start,
+                        window_end=resume_window.window_end,
+                        date_layout=date_layout,
+                    )
+                else:
+                    cutoff = now.astimezone(_resolve_timezone(tz_name))
+                    yyyy, mm, dd = str(cfg.get("datePrefix") or _as_utc(job.created_at).astimezone(cutoff.tzinfo).strftime("%Y/%m/%d")).split("/")
+                    artifacts, _, _, _ = collect_qingcloud_date_pdfs(
+                        storage,
+                        scan_root,
+                        target_yyyy=yyyy,
+                        target_mm=mm,
+                        target_dd=dd,
+                        exclude_prefixes=[settings.s3_prefix] if (settings.s3_prefix or "").strip() else None,
+                        cutoff=cutoff,
+                        date_layout=date_layout,
+                    )
+                s3_olds_by_policy = {artifact.policy_no: artifact for artifact in artifacts}
+                for item in targets:
+                    art = s3_olds_by_policy.get(item.policy_no)
+                    old_key = art.key if art is not None else item.old_pdf_key
+                    if not old_key:
+                        continue
+                    vres = lookup_vendor_local_pdf(
+                        settings.vendor_pdf_dir,
+                        item.policy_no,
+                        max_size_mb=int(getattr(settings, "pdf_download_max_size_mb", 100)),
+                        validate_content=False,
+                    )
+                    if vres.status != "OK" or vres.path is None:
+                        continue
+                    obj_id = (
+                        compute_qingcloud_object_identity(
+                            bucket=settings.s3_bucket,
+                            object_key=art.key,
+                            etag=art.etag,
+                            file_size=art.file_size,
+                        )
+                        if art is not None and art.fingerprint
+                        else (item.qingcloud_object_identity or "")
+                    )
+                    yyyy = art.yyyy if art is not None else now.strftime("%Y")
+                    mm = art.mm if art is not None else now.strftime("%m")
+                    dd = art.dd if art is not None else now.strftime("%d")
+                    item.status = "PENDING"
+                    item.skip_reason = ""
+                    item.error_message = ""
+                    item.pairing_state = "PAIRED"
+                    item.new_source_kind = "LOCAL_VENDOR"
+                    item.new_pdf_key = str(vres.path)
+                    item.new_pdf_local_path = str(vres.path)
+                    item.new_pdf_name = vres.path.name[:255]
+                    item.updated_at = now
+                    ready.append(
+                        (
+                            item.id,
+                            PolicyBundle(
+                                yyyy=yyyy,
+                                mm=mm,
+                                dd=dd,
+                                policy_no=item.policy_no,
+                                old_pdf_key=old_key,
+                                new_pdf_key=str(vres.path),
+                                xml_key=None,
+                                hour=art.hh if art is not None else None,
+                                old_source_kind="S3",
+                                new_source_kind="LOCAL_VENDOR",
+                                new_pdf_url="",
+                                qingcloud_object_identity=obj_id,
+                                qingcloud_etag=art.etag if art is not None else "",
+                                qingcloud_file_size=art.file_size if art is not None else 0,
+                                qingcloud_last_modified=art.last_modified if art is not None else "",
+                                qingcloud_bucket=settings.s3_bucket,
+                                qingcloud_local_path=item.qingcloud_local_path or "",
                             ),
                         )
                     )

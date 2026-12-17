@@ -53,6 +53,8 @@ logger = logging.getLogger(__name__)
 
 _TOKEN: str | None = None
 _TOKEN_EXPIRES_AT: float | None = None
+_TOKEN_CRED_SIG: str = ""
+_AUTO_OMIT_APP_ID_SIG: str = ""
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_GENERATION = 0
 _REQUEST_SLOTS = threading.BoundedSemaphore(2)
@@ -326,11 +328,25 @@ class ModelSceneError(RuntimeError):
 
 
 def clear_token_cache() -> None:
-    global _TOKEN, _TOKEN_EXPIRES_AT
+    global _TOKEN, _TOKEN_EXPIRES_AT, _TOKEN_CRED_SIG, _AUTO_OMIT_APP_ID_SIG
     with _TOKEN_LOCK:
         _TOKEN = None
         _TOKEN_EXPIRES_AT = None
+        _TOKEN_CRED_SIG = ""
+        _AUTO_OMIT_APP_ID_SIG = ""
         _LAST_TOKEN_META.clear()
+
+
+def _credential_signature() -> str:
+    raw = "|".join(
+        (
+            _resolved_token_url(),
+            _env("MODEL_CLIENT_KEY"),
+            _env("MODEL_CLIENT_SEC"),
+            _env("MODEL_APP_ID"),
+        )
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
 # 仅保留非敏感默认参数。内网基座地址与凭证必须通过环境变量 / .env 注入，禁止硬编码在源码中。
@@ -430,6 +446,12 @@ def _env(name: str) -> str:
 def _send_app_id_header() -> bool:
     raw = _raw_env("MODEL_SEND_APP_ID_HEADER").lower()
     if raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        if _AUTO_OMIT_APP_ID_SIG and _AUTO_OMIT_APP_ID_SIG == _credential_signature():
+            return False
+        return True
+    if _AUTO_OMIT_APP_ID_SIG and _AUTO_OMIT_APP_ID_SIG == _credential_signature():
         return False
     return True
 
@@ -1076,16 +1098,23 @@ def _token_usable() -> bool:
 
 
 def _ensure_token(deadline: float, failed_generation: int | None = None) -> tuple[str, int]:
-    global _TOKEN, _TOKEN_EXPIRES_AT
+    global _TOKEN, _TOKEN_EXPIRES_AT, _TOKEN_CRED_SIG, _AUTO_OMIT_APP_ID_SIG
     if not _TOKEN_LOCK.acquire(timeout=_remaining(deadline)):
         raise ModelSceneError("等待 AI Token 超时", error_code="timeout")
     try:
+        cred_sig = _credential_signature()
+        if _TOKEN_CRED_SIG and _TOKEN_CRED_SIG != cred_sig:
+            _TOKEN = None
+            _TOKEN_EXPIRES_AT = None
+            _AUTO_OMIT_APP_ID_SIG = ""
         if failed_generation == _TOKEN_GENERATION:
             _TOKEN = None
             _TOKEN_EXPIRES_AT = None
         if _token_usable() and _TOKEN is not None:
             return _TOKEN, _TOKEN_GENERATION
-        return _fetch_token(deadline), _TOKEN_GENERATION
+        tok = _fetch_token(deadline)
+        _TOKEN_CRED_SIG = cred_sig
+        return tok, _TOKEN_GENERATION
     finally:
         _TOKEN_LOCK.release()
 
@@ -1106,6 +1135,15 @@ def complete(*args: Any, **kwargs: Any) -> str:
     raise ModelSceneError("仅允许核心矩阵文本进入 AI 基座", error_code="matrix_required")
 
 
+def _include_content_length_param() -> bool:
+    """Default to False so promptParams strictly matches the 3 placeholders in scenes/audit.txt.
+
+    Legacy 4-placeholder scenes that declare {articleRefineContentLength} can opt in via
+    MODEL_INCLUDE_CONTENT_LENGTH_PARAM=true.
+    """
+    return _raw_env("MODEL_INCLUDE_CONTENT_LENGTH_PARAM").lower() in {"1", "true", "yes", "on"}
+
+
 def _matrix_params(matrix: MatrixInput, matrix_ref: str) -> list[dict[str, str]]:
     try:
         matrix.validate()
@@ -1118,15 +1156,17 @@ def _matrix_params(matrix: MatrixInput, matrix_ref: str) -> list[dict[str, str]]
     article = prompt.body
     if len(article) > _content_limit() or len(article.encode("utf-8")) > _content_limit() * 3:
         raise ModelSceneError("核心矩阵提示词超出模型输入预算", error_code="input_budget_exceeded")
-    output_limit = _env("MODEL_CONTENT_LENGTH") or "8000"
-    if not output_limit.isascii() or not output_limit.isdecimal() or len(output_limit) > 5 or not 0 < int(output_limit) <= 32000:
-        raise ModelSceneError("AI 基座输出预算配置无效", error_code="invalid_output_budget")
-    return [
+    params = [
         {"key": "taskType", "value": "audit"},
         {"key": "title", "value": prompt.title},
         {"key": "articleContent", "value": article},
-        {"key": "articleRefineContentLength", "value": output_limit},
     ]
+    if _include_content_length_param():
+        output_limit = _env("MODEL_CONTENT_LENGTH") or "8000"
+        if not output_limit.isascii() or not output_limit.isdecimal() or len(output_limit) > 5 or not 0 < int(output_limit) <= 32000:
+            raise ModelSceneError("AI 基座输出预算配置无效", error_code="invalid_output_budget")
+        params.append({"key": "articleRefineContentLength", "value": output_limit})
+    return params
 
 
 def _matrix_payload(matrix: MatrixInput) -> dict[str, Any]:
@@ -1247,7 +1287,11 @@ def _invoke(
         hint = (
             "平台业务层返回鉴权失效：请检查 Token 有效性及外部系统账号是否已关联授权该场景"
             if auth_expired
-            else f"平台返回非成功业务码 code={up_code or 'unknown'}：请核对场景上线状态、版本号及 promptParams 变量定义"
+            else (
+                "平台返回业务参数错误 code=400：请核对已发布场景提示词中的变量个数与名称（默认仅传 taskType / title / articleContent 3 项；若旧场景含 {articleRefineContentLength} 可设 MODEL_INCLUDE_CONTENT_LENGTH_PARAM=true）"
+                if up_code == "400"
+                else f"平台返回非成功业务码 code={up_code or 'unknown'}：请核对场景上线状态、版本号及 promptParams 变量定义"
+            )
         )
         raise ModelSceneError(
             full_msg,
@@ -1393,11 +1437,14 @@ def _review_locally(
     matrix: MatrixInput, stage: str, timeout_seconds: float | None, max_retries: int,
     max_rows: int, max_chars: int, *, send_app_id_header: bool | None = None,
 ) -> dict[str, Any]:
+    global _AUTO_OMIT_APP_ID_SIG
     started = time.monotonic()
     deadline = started + min(float(_timeout_seconds()), timeout_seconds or float("inf"))
     retry_count = 0
     transient_retries = 0
     refreshed = False
+    header_fallback_tried = False
+    effective_send_app_id = send_app_id_header
     trace_status = "failed"
     meta: dict[str, Any] = {}
     error: ModelSceneError | None = None
@@ -1421,12 +1468,16 @@ def _review_locally(
                     matrix,
                     matrix_ref,
                     deadline,
-                    send_app_id_header=send_app_id_header,
+                    send_app_id_header=effective_send_app_id,
                 )
+                if header_fallback_tried and effective_send_app_id is False:
+                    with _TOKEN_LOCK:
+                        _AUTO_OMIT_APP_ID_SIG = _credential_signature()
+                    logger.info("ai_scene_401_header_fallback_succeeded omitAppIdHeader=true")
                 trace_status = "succeeded"
                 return result
             except ModelSceneError as exc:
-                if exc.auth_expired and not refreshed:
+                if exc.auth_expired and exc.failure_stage != "token_fetch" and not refreshed:
                     logger.warning(
                         "ai_auth_expired_refresh stage=%s http=%s code=%s traceId=%s",
                         stage,
@@ -1437,6 +1488,22 @@ def _review_locally(
                     refreshed = True
                     retry_count += 1
                     token, generation = _ensure_token(deadline, failed_generation=generation)
+                elif (
+                    stage != "ai_probe"
+                    and exc.http_status == 401
+                    and exc.failure_stage == "scene_call"
+                    and not header_fallback_tried
+                    and (_send_app_id_header() if effective_send_app_id is None else bool(effective_send_app_id))
+                ):
+                    logger.warning(
+                        "ai_scene_401_retry_without_app_id_header stage=%s code=%s traceId=%s",
+                        stage,
+                        exc.upstream_code or "-",
+                        exc.upstream_trace_id or "-",
+                    )
+                    header_fallback_tried = True
+                    effective_send_app_id = False
+                    retry_count += 1
                 elif not exc.auth_expired and exc.retryable and transient_retries < min(2, max(0, max_retries)):
                     logger.warning(
                         "ai_transient_retry stage=%s attempt=%s http=%s errorCode=%s",
@@ -1449,6 +1516,20 @@ def _review_locally(
                     retry_count += 1
                     token, generation = _ensure_token(deadline)
                 else:
+                    if header_fallback_tried and exc.http_status == 401:
+                        scene = scene_config("audit")
+                        ret_app = str(_LAST_TOKEN_META.get("returnedAppId") or "").strip()
+                        cfg_app = _env("MODEL_APP_ID")
+                        mismatch = (
+                            f"（注意：getToken 返回 appId={ret_app} 与 MODEL_APP_ID={cfg_app} 不一致）"
+                            if ret_app and ret_app != cfg_app
+                            else ""
+                        )
+                        exc.diagnostic_hint = (
+                            f"已自动刷新 Token 并分别验证「token+appId」与「仅 token」请求头均返回 HTTP 401，"
+                            f"说明问题在 AI 基座平台权限侧：请管理员在「外部系统管理」核对账号 appId={cfg_app} "
+                            f"是否已关联授权场景 {scene['domain']} 且场景已上线{mismatch}"
+                        )
                     raise
     except ModelSceneError as exc:
         error = exc

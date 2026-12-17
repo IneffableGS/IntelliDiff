@@ -68,6 +68,7 @@ def _oracle_settings(tmp_path: Path, **overrides) -> Settings:
         "s3_secret_access_key": "sk",
         "s3_bucket": "policy-bucket",
         "s3_prefix": "pdf-verify/",
+        "s3_qingcloud_scan_root": "ppf/new/",
         "s3_old_pdf_root": "pdf/old/",
         "oracle_host": "10.0.15.115",
         "oracle_port": 1521,

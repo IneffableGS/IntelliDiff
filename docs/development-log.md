@@ -5,6 +5,97 @@
 
 ---
 
+## 2026-12-16 — 对比报告核心证据恢复、结论中文化、DESIGN.md 视觉统一与验收台账按批次重构
+
+### 一、背景与改造目标
+
+1. 恢复对比报告中的「引擎差异与结构化证据」模块，仅统计和展示与核心对比矩阵字段直接相关的差异及结构化证据，排除无关噪声。
+2. 统一对比报告中「结论」与状态字段的中文表述（如 `match` → `一致`、`BOTH_DIFF` → `双端差异`、`PASS` → `一致`、`FAIL` → `不一致` 等），不改动底层状态定义。
+3. 将单笔与批量 HTML 对比报告视觉样式统一收口至 `DESIGN.md`（直角 `0px` 主容器与表格/KPI/差异框、仅徽章 `2px` 微倒角、四角建筑刻度、樱桃红 `#D2042D` 语义色、`≥ 12px` 字号底线）。
+4. 重构批量任务报告与验收台账展示逻辑：以批次为最小报告生成、归档与展示单位；前端验收台账新增「批量任务报告」主视图，支持按单日及日期范围检索、筛选、在线预览与导出完整批次报告，同时不影响单笔对比与核验明细功能。
+
+### 二、关键代码变更
+
+- `backend/app/services/report_export.py`：新增 `filter_core_matrix_diffs`（按核心对比矩阵 `fieldKey` / `fieldLabel` / 差异值关联过滤并按 ID 去重）、`format_check_status_zh` / `format_verdict_zh` / `format_risk_zh` / `format_diff_type_zh` / `format_doc_type_zh` / `format_exec_status_zh` 统一中文化映射；抽取共享 `_SHARED_REPORT_CSS` 对齐 `DESIGN.md`；在单笔与批次报告中恢复核心矩阵相关的「引擎差异与结构化证据」并修正 `diffCoreFields` 统计口径。
+- `backend/app/services/batch_report.py`：在批次报告摘要中补充互不重叠的 `abnormalPolicies`、`passRate` 与 `totalCoreFieldsDiff` 对齐字段，确保统计口径与展示层完全一致。
+- `backend/app/api/v1/batch.py`、`backend/app/services/rbac_policy.py`：新增 `GET /api/v1/batch/ledger-reports`（支持 `date`、`dateFrom`、`dateTo`、`status`、`q` 及业务时区边界校验）与 `GET /api/v1/batch/jobs/{job_id}/ledger-report?inline=true` 在线预览支持，并纳入 RBAC 显式路由策略。
+- `src/components/BatchLedgerReportsSection.tsx`、`src/components/VerificationRecordsPanel.tsx`、`src/App.tsx`：新增验收台账「批量任务报告」主视图，按批次展示保单总数、一致数、差异数、异常数、通过率与核心差异数，支持单日/日期范围检索与 `z-50` 弹窗在线预览/导出完整报告，完整保留单笔核验明细与归档文件。
+
+### 三、回归验证结果
+
+- 后端测试：`pytest backend/tests/test_batch_ledger_report.py backend/tests/test_track_s1_rbac_and_sessions.py backend/tests/test_track_a1_reliability.py backend/tests/test_track_b_audit_fixes.py backend/tests/test_batch_report.py`（29 passed），及全量 `batch_report / batch_ledger / report_export / rbac` 回归（19 passed）。
+- 前端校验：`npx tsc --noEmit` 通过，`npm test` 72/72 通过（含 `u1DesignGovernance.test.ts`），`npm run build` 生产构建通过。
+
+### 四、同日补充修复（核心矩阵证据收紧、隔离子进程槽位泄漏与 AI 基座 HTTP 401 自愈）
+
+1. **核心矩阵证据严格收口（`backend/app/services/report_export.py`）**：收紧 `filter_core_matrix_diffs`，当核心对比矩阵存在时，未带 `fieldKey`/`fieldLabel` 的引擎差异仅关联到存在实际差异的核心矩阵字段，彻底避免全一致或正文偶然提及核心字段名时的无关差异混入。
+2. **PDF 隔离子进程启动握手与队列槽位防泄漏（`backend/app/services/pdf_compare_store.py`）**：
+   - 在 `_warm_compare_worker_loop` 与 `_WarmCompareSlot.ensure_started` 增加显式就绪握手与 30s 启动超时，子进程启动异常时快速失败并清理进程树，不再长期占满槽位。
+   - `_WarmComparePool.acquire` 增加超时与预热让出机制（真实对比任务到达时立即中止后台预热释放槽位），并将 `_WARM_POOL.acquire` 纳入 `GLOBAL_RESOURCE_GOVERNOR` 的 `try...finally` 保护，彻底消除 `当前活跃槽位 1/1` 泄漏引发的 120s 排队超时。
+3. **AI 基座场景调用 HTTP 401 自愈与诊断（`backend/app/services/model_scene.py`）**：
+   - 为 Token 缓存增加凭证指纹校验（`.env` 凭证变更自动失效旧 Token）。
+   - 正式场景调用（`matrix_review` / `final_verify`）在 `scene_call` 返回 HTTP 401 且刷新 Token 后仍被拒时，自动降级为仅携带 `token` Header（省略 `appId` Header）重试，成功即缓存该凭证的免 `appId` Header 偏好；若双模式均 401，输出包含 `getToken` 返回 `appId` 比对与平台授权检查的诊断提示。
+   - 回归验证：`pytest backend/tests/test_batch_ledger_report.py backend/tests/test_model_scene.py -k "core_matrix or 401 or ai_invocations_persist"`（7 passed）及 Windows 实机 `spawn` 隔离子进程握手验证通过。
+
+### 五、同日 AI 401 复核、文档治理与 Linux 离线部署包重建校验
+
+1. **AI 基座 401 令牌过期与直调请求头对齐（`backend/app/services/model_scene.py`、`.env.example`、`deploy/env.example`、`docs/DEPLOY_OFFLINE_LINUX.md`）**：
+   - 核验 `scene_call` 返回 HTTP 401 或业务 `code=401` 时，由 `_review_locally` 触发 `_ensure_token(..., failed_generation=generation)` 清理旧令牌并以 `autoFlush=True` 重新调用 `/api/getToken` 刷新令牌后重试；排除 `token_fetch` 阶段无效循环；若刷新后因携带 `appId` Header 仍 401 则自动降级仅携带 `token` Header 并记住该凭证偏好。
+   - 对齐直调场景接口规范（仅需 `token` Header，无需附带 `appId` Header），将 `.env.example`、`deploy/env.example`、`docs/DEPLOY_OFFLINE_LINUX.md` 与 `scripts/build_civs_offline_packages.py` 中的推荐配置统一更新为 `MODEL_SEND_APP_ID_HEADER=false`。
+   - 全量 `pytest backend/tests/test_model_scene.py` 通过（37 passed）。
+2. **核心文档与前端更新日志同步**：同步更新 `DESIGN.md`、`PRODUCT.md`、`AGENTS.md`、`docs/development-log.md`，以及前端/后端「更新日志」种子 `src/data/roadmapSeed.ts`、`backend/app/services/roadmap.py`（`RM-20261216-01`）。
+3. **Linux x86_64 离线部署包重建与全量校验**：执行 `python scripts/build_idiff_offline_packages.py` 重新构建全量包与增量升级包，逐项校验外层 `.sha256`、内层 `SHA256SUMS`、`.sh` LF 行尾与 `0755` 权限、无 `.env/.data/.venv/.pdf/Docker` 泄漏、99 个 Linux wheels + Python 3.11.18 + PP-OCRv4 + `libgomp.so.1`（全量包）、`UPGRADE_MANIFEST.json` 与 `offline-upgrade.sh`/`offline-rollback.sh` 路径一致性，以及最新前后端产物完整性：
+
+| 包 | bundleVersion | 文件数 | 体积 | 归档 SHA-256 |
+|---|---|---:|---:|---|
+| full | `1.0.0+281c37c9725b` | 1870 | 505.1 MB | `994984e3bab017957b6b3cd38f96646d751461b391f0dbb9bdcede33c031bcee` |
+| upgrade | `1.0.0+74381a462f6b` | 1760 | 59.2 MB | `031fd058c5c05ffe0c591898a8d697659d39100e82b38bb564ab2d01eb6a826e` |
+
+### 六、同日修复 AI 基座 `code=400` 场景参数个数不匹配
+
+1. **根因定位**：已发布场景提示词模板（`backend/app/prompts/scenes/audit.txt` 及 `docs/ai-base-scene-prompts.md`）仅定义了 **3** 个占位符（`{taskType}`、`{title}`、`{articleContent}`），但 `backend/app/services/model_scene.py` 的 `_matrix_params()` 默认发送了 **4** 个参数（多传了历史遗留的 `articleRefineContentLength`），导致 AI 基座平台参数个数校验不通过并返回 `code=400`（`【scene_rejected/scene_call】AI 基座场景业务失败（code=400）`）。
+2. **代码与文档修复**：
+   - `backend/app/services/model_scene.py`：默认 `promptParams` 严格收敛为与 `scenes/audit.txt` 一致的 3 个参数（`taskType`、`title`、`articleContent`），并保留可选环境变量 `MODEL_INCLUDE_CONTENT_LENGTH_PARAM=true` 兼容历史 4 参数场景；同时在 `code=400` 时输出明确的参数变量排查提示。
+   - `docs/ai-base-scene-prompts.md`：同步将参数表收敛为 3 项并注明对齐规则。
+   - `backend/tests/test_model_scene.py`：新增 `test_prompt_params_strictly_match_scene_audit_template_placeholders` 自动校验代码发送参数集合与 `scenes/audit.txt` 占位符集合完全一致，全量 `test_model_scene.py` 通过（38 passed）。
+
+### 七、同日调整打印商 PDF 获取路径为部署服务器本地目录（`VENDOR_PDF_DIR`）
+
+1. **需求与改造范围**：
+   - **打印商 PDF**：不再通过 Oracle 查询获取，默认切换为 `BATCH_PIPELINE_MODE=qingcloud_local`，直接从可配置的部署服务器本地只读目录 `VENDOR_PDF_DIR`（`10.154.0.73` 默认 `/home/ruiapp/rzpdf/`）读取 `{保单号}.pdf`。
+   - **打印平台 PDF**：保持现有青云对象存储扫描、下载与缓存逻辑完全不变。
+   - **原有逻辑保留**：将原 Oracle 查询及获取逻辑注释停用，不删除代码以便后续随时恢复。
+2. **代码实现与异常处理**：
+   - 新增 `backend/app/services/vendor_pdf_loader.py`：实现 `check_vendor_pdf_dir`、`resolve_vendor_pdf_path`、`lookup_vendor_local_pdf`，覆盖目录不存在（`DIR_NOT_FOUND`）、目录/文件读取权限不足（`DIR_PERMISSION_DENIED` / `PERMISSION_DENIED`）、文件不存在（`NOT_FOUND` -> 标记 `SKIPPED` + `WAITING_PAIR` 支持补齐后跨批重配）、非法保单号与路径越界/符号链接逃逸（`INVALID_PATH`）、空文件/非 `%PDF-` 魔数/超限/损坏文件（`CORRUPTED_PDF`）的结构化异常处理与日志记录，严格只读不改动源文件。
+   - 更新 `backend/app/core/config.py`、`backend/app/services/batch_runner.py`、`backend/app/services/batch_pipeline.py`、`backend/app/api/v1/batch.py`、`src/types/batch.ts`、`src/components/BatchJobsPanel.tsx` 与 `.env.example` / `deploy/env.example` / `docs/DEPLOY_OFFLINE_LINUX.md`。
+3. **测试与交付**：新增 `backend/tests/test_vendor_local_pdf_pipeline.py`，全量回归 `test_vendor_local_pdf_pipeline.py` + `test_config_batch_settings.py` + `test_qingcloud_oracle_pipeline.py` + `test_oracle_batch_daily.py` + `test_batch_ledger_report.py`（35 passed）及前端 `tsc --noEmit` + `npm test`（72/72 passed），并重新构建校验 Linux 离线全量/增量部署包。
+
+---
+
+## 2026-12-15 — 离线部署包重建校验：对齐 HEAD `51b670f`、增量清单与升级/回滚脚本
+
+### 一、背景与目标
+
+上一轮 `dist-offline` 产物 `RELEASE.gitCommitSha` 仍为 `c94431d`（且 `dirty=true`），未覆盖后续工作台 UI 收口提交；增量包 `UPGRADE_MANIFEST.replacedPaths` 亦未列出升级脚本实际替换的 `docs` / `.env.example`。本轮按 `docs/DEPLOY_OFFLINE_LINUX.md` 全量重建并校验全量安装、增量升级与回滚路径。
+
+### 二、已完成动作
+
+1. **打包脚本**：`scripts/build_civs_offline_packages.py`（经 `build_idiff_offline_packages.py` 入口）将 `UPGRADE_MANIFEST.replacedPaths` 与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 对齐，补入 `docs`、`.env.example`。
+2. **重建**：`python scripts/build_idiff_offline_packages.py`（含 `npm run build`），产物写入 `dist-offline/`。
+3. **文档**：`docs/DEPLOY_OFFLINE_LINUX.md` 明确增量包含 `.env.example`，并要求 `replacedPaths` 与升级/回滚脚本一致。
+4. **校验**：外层 `.sha256`、内层 `SHA256SUMS` 全量通过；`gitCommitSha=51b670f…`；99 wheels；无 `.env`/`.data`；升级包不含 wheels/OCR/Python 归档；前端含「高亮显示」与品牌栈、无「跨页重排流」。
+
+### 三、产物指纹（最终包）
+
+| 包 | bundleVersion | 归档 SHA-256 |
+|---|---|---|
+| full | `1.0.0+970b40d3811b` | `56bf4d4742da86572ec515acd7c4826094c26af481399ccc248e9d62787d31ed` |
+| upgrade | `1.0.0+f845a54752d1` | `dc2c87b0983f00b973b661f4ca60ce135a3fa06a673e10e3821bdd539383a0a3` |
+
+> 说明：本轮工作区含未提交的打包/文档修正，故 `RELEASE.dirty=true`；`gitCommitSha` 已对齐 `51b670f5da379491990c161bd4529aa9e8ddcd6e`。内网正式冻结前可先提交修正再于干净检出重打一版。
+
+---
+
 ## 2026-12-15 — 三栏 PDF 对比工作台顶栏收口：移除跨页重排流、高亮开关归位、缩放上限与按钮去图标
 
 ### 一、需求背景与改造目标

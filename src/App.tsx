@@ -161,7 +161,7 @@ export default function App() {
   const [auditModalOpen, setAuditModalOpen] = useState<boolean>(false);
   const activeTab: WorkbenchTab = tabFromPath(routePath) ?? 'visual';
   const setActiveTab = (tab: WorkbenchTab) => go(TAB_PATH[tab]);
-  const openLedger = (view: 'records' | 'files' = 'records') => {
+  const openLedger = (view: 'batchReports' | 'records' | 'files' = 'batchReports') => {
     setLedgerView(view);
     setActiveTab('reconciliation');
   };
@@ -195,12 +195,12 @@ export default function App() {
     if (path === LOGIN_PATH || tabFromPath(path) === null) go('/', 'replace');
   }, [authSession, routePath, go]);
   const [recordFocusId, setRecordFocusId] = useState<string | null>(null);
-  const [ledgerView, setLedgerView] = useState<'records' | 'files'>(() =>
+  const [ledgerView, setLedgerView] = useState<'batchReports' | 'records' | 'files'>(() =>
     isContractsAliasPath(
       typeof window !== 'undefined' ? window.location.pathname : '/'
     )
       ? 'files'
-      : 'records'
+      : 'batchReports'
   );
   const [analyticsRefreshTrigger, setAnalyticsRefreshTrigger] = useState<number>(0);
   const [defaultFocusKeys, setDefaultFocusKeys] = useState<string[]>(() => defaultCoreFieldKeys());
@@ -1774,7 +1774,7 @@ export default function App() {
       setFocusMode(false);
     }
     if (item.tab === 'reconciliation') {
-      openLedger('records');
+      openLedger('batchReports');
       return;
     }
     go(item.path);

@@ -500,6 +500,12 @@ def build_batch_report(
 
     non_pass_policies = fail_policies + incomplete_policies + review_required_policies
     compared_policies = pass_policies + non_pass_policies
+    abnormal_policies = (
+        review_required_policies
+        + incomplete_policies
+        + failed_policies
+        + interrupted_policies
+    )
     consistency_rate = (
         round((consistent_policies / compared_policies) * 100.0, 2)
         if compared_policies > 0
@@ -537,6 +543,7 @@ def build_batch_report(
             "failPolicies": fail_policies,
             "incompletePolicies": incomplete_policies,
             "reviewRequiredPolicies": review_required_policies,
+            "abnormalPolicies": abnormal_policies,
             "p1AlertPolicies": p1_alert_policies,
             "p2AlertPolicies": p2_alert_policies,
             "failedPolicies": failed_policies,
@@ -544,10 +551,12 @@ def build_batch_report(
             "skippedPolicies": skipped_policies,
             "pendingPolicies": pending_policies,
             "consistencyRate": consistency_rate,
+            "passRate": consistency_rate,
             "totalCoreFieldsChecked": total_core_checked,
             "matchedCoreFields": total_core_matched,
             "exemptedCoreFields": total_core_exempted,
             "diffCoreFields": total_core_diff,
+            "totalCoreFieldsDiff": total_core_diff,
         },
         "policies": policies,
     }

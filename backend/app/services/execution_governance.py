@@ -13,6 +13,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 try:
     import resource
 except ImportError:  # Windows native runtime
@@ -1888,6 +1889,23 @@ GLOBAL_RESOURCE_GOVERNOR = GlobalResourceGovernor()
 # ---------------------------------------------------------------------------
 # 5. Granular Timeout Policy & Effective Progress / Stall Tracker
 # ---------------------------------------------------------------------------
+_OCR_PROGRESS_PAGES_RE = re.compile(r"[（(]\s*(\d+)\s*/\s*(\d+)\s*页\s*[）)]")
+
+
+def parse_ocr_progress_counts(stage: str, message: str) -> tuple[int, int]:
+    """Extract `(completed_ocr_pages, total_ocr_pages)` from OCR progress messages."""
+    if str(stage or "").strip() not in {"ocr", "ocr_qr"}:
+        return 0, 0
+    m = _OCR_PROGRESS_PAGES_RE.search(str(message or ""))
+    if not m:
+        return 0, 0
+    done = int(m.group(1))
+    total = int(m.group(2))
+    if total <= 0 or done < 0 or done > total:
+        return 0, 0
+    return done, total
+
+
 @dataclass(frozen=True)
 class GranularTimeoutPolicy:
     queue_timeout_seconds: float = 120.0
@@ -1896,9 +1914,9 @@ class GranularTimeoutPolicy:
     progress_stall_timeout_seconds: float = 120.0
     ai_request_timeout_seconds: float = 15.0
     base_task_timeout_seconds: float = 300.0
-    per_extra_page_seconds: float = 2.5
-    per_scan_page_seconds: float = 4.0
-    hard_cap_timeout_seconds: float = 900.0
+    per_extra_page_seconds: float = 3.0
+    per_scan_page_seconds: float = 8.0
+    hard_cap_timeout_seconds: float = 2400.0
 
     def compute_dynamic_task_timeout(
         self,
@@ -1934,13 +1952,15 @@ class GranularTimeoutPolicy:
 def build_timeout_policy_from_settings(settings: Any, *, task_kind: str = "manual") -> GranularTimeoutPolicy:
     if task_kind == "batch":
         base = float(getattr(settings, "batch_item_timeout_seconds", 480) or 480)
-        per_page = float(getattr(settings, "batch_item_timeout_per_extra_page_seconds", 3) or 3)
-        hard_cap = float(getattr(settings, "batch_item_timeout_max_seconds", 900) or 900)
+        per_page = float(getattr(settings, "batch_item_timeout_per_extra_page_seconds", 3.0) or 3.0)
+        per_scan = float(getattr(settings, "batch_item_timeout_per_scan_page_seconds", 8.0) or 8.0)
+        hard_cap = float(getattr(settings, "batch_item_timeout_max_seconds", 2400) or 2400)
         queue_t = float(getattr(settings, "batch_queue_timeout_seconds", 300) or 300)
     else:
         base = float(getattr(settings, "compare_task_timeout_seconds", 300) or 300)
-        per_page = float(getattr(settings, "compare_timeout_per_extra_page_seconds", 2.5) or 2.5)
-        hard_cap = float(getattr(settings, "compare_timeout_max_seconds", 900) or 900)
+        per_page = float(getattr(settings, "compare_timeout_per_extra_page_seconds", 3.0) or 3.0)
+        per_scan = float(getattr(settings, "compare_timeout_per_scan_page_seconds", 8.0) or 8.0)
+        hard_cap = float(getattr(settings, "compare_timeout_max_seconds", 2400) or 2400)
         queue_t = float(getattr(settings, "compare_queue_timeout_seconds", 120) or 120)
 
     return GranularTimeoutPolicy(
@@ -1951,7 +1971,7 @@ def build_timeout_policy_from_settings(settings: Any, *, task_kind: str = "manua
         ai_request_timeout_seconds=max(3.0, float(getattr(settings, "compare_ai_request_timeout_seconds", 15) or 15)),
         base_task_timeout_seconds=max(10.0, base),
         per_extra_page_seconds=max(0.0, per_page),
-        per_scan_page_seconds=max(0.0, float(getattr(settings, "compare_timeout_per_scan_page_seconds", 4.0) or 4.0)),
+        per_scan_page_seconds=max(0.0, per_scan),
         hard_cap_timeout_seconds=max(base, hard_cap),
     )
 
@@ -1987,15 +2007,16 @@ class ProgressStallTracker:
         now = time.monotonic() if now_mono is None else float(now_mono)
         stage = str(snap.get("stage") or "").strip()
         percent = int(snap.get("percent") or 0)
-        completed_units = int(snap.get("completedPages") or snap.get("completedUnits") or 0)
         seq = int(snap.get("progressSeq") or 0)
         msg = str(snap.get("message") or "")
+        parsed_done, parsed_total = parse_ocr_progress_counts(stage, msg)
+        completed_units = max(int(snap.get("completedPages") or snap.get("completedUnits") or 0), parsed_done)
 
-        old_p = int(snap.get("oldPages") or 0)
-        new_p = int(snap.get("newPages") or 0)
+        old_p = int(snap.get("oldPages") or snap.get("oldPageCount") or 0)
+        new_p = int(snap.get("newPages") or snap.get("newPageCount") or 0)
         if max(old_p, new_p) > self.max_pages:
             self.max_pages = max(old_p, new_p)
-        scan_p = int(snap.get("ocrPagesTotal") or snap.get("scanPages") or 0)
+        scan_p = max(int(snap.get("ocrPagesTotal") or snap.get("scanPages") or 0), parsed_total)
         if scan_p > self.scan_pages:
             self.scan_pages = scan_p
         rw_sec = float(snap.get("resourceWaitSeconds") or 0.0)
@@ -2081,18 +2102,27 @@ class ProgressStallTracker:
                 policy.progress_stall_timeout_seconds,
             )
 
-        # 3. Single-stage timeout (scale gently for OCR on large scan docs, capped at dynamic task budget)
+        # 3. Single-stage timeout (scale by both page count and OCR scan page count for heavy stages,
+        # capped at dynamic task budget; truly hung workers are caught much earlier by progress_stall_timeout).
         dyn_task_limit = policy.compute_dynamic_task_timeout(
             max_pages=self.max_pages,
             scan_or_hybrid_pages=self.scan_pages,
         )
         stage_limit = float(policy.stage_timeout_seconds)
-        if self.current_stage in {"ocr", "ocr_qr", "compare", "visual"} and self.max_pages > 30:
-            stage_limit = min(dyn_task_limit, stage_limit + (self.max_pages - 30) * policy.per_extra_page_seconds)
+        if self.current_stage in {"ocr", "ocr_qr"}:
+            extra_page_bonus = max(0, self.max_pages - 30) * max(0.0, float(policy.per_extra_page_seconds))
+            scan_bonus = max(0, self.scan_pages) * max(0.0, float(policy.per_scan_page_seconds))
+            stage_limit = min(dyn_task_limit, stage_limit + extra_page_bonus + scan_bonus)
+        elif self.current_stage in {"compare", "visual"} and self.max_pages > 30:
+            stage_limit = min(
+                dyn_task_limit,
+                stage_limit + (self.max_pages - 30) * max(0.0, float(policy.per_extra_page_seconds)),
+            )
         if stage_limit > 0 and stage_elapsed > stage_limit:
+            scan_clause = f"，OCR页数={self.scan_pages}" if self.scan_pages > 0 else ""
             return (
                 "stage_timeout",
-                f"单阶段执行超时（阶段 {self.current_stage} 耗时 {stage_elapsed:.1f}s > {stage_limit:.0f}s，页数={self.max_pages}）",
+                f"单阶段执行超时（阶段 {self.current_stage} 耗时 {stage_elapsed:.1f}s > {stage_limit:.0f}s，页数={self.max_pages}{scan_clause}）",
                 stage_limit,
             )
 

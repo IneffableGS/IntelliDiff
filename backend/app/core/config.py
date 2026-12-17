@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     # 新合同在青云对象存储根前缀（支持 pdf/ 扁平、按日或按小时子目录，只读不移动）。
     s3_new_pdf_root: str = "pdf/"
     # 青云电子保单按日扫描根前缀（每次任务按当前日期扫描 {root}{mm}/{dd}/ 下所有子文件夹，只读不移动）。
-    s3_qingcloud_scan_root: str = "ppf/new/"
+    s3_qingcloud_scan_root: str = "print-verify/inbound/new-pdf/"
     s3_qingcloud_date_layout: Literal["day", "year_month_hour"] = "day"
     # 旧合同青云前缀（双端对象存储模式；可通过环境变量 OLD_S3_PREFIX 覆盖，只读不移动）。
     s3_old_pdf_root: str = "pdf/old/"
@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     compare_worker_max_tasks: int = 24
     compare_worker_rss_recycle_mb: int = 2048
     compare_task_timeout_seconds: int = 480
+    compare_stage_timeout_seconds: int = 180
+    compare_progress_stall_timeout_seconds: int = 120
+    compare_timeout_per_extra_page_seconds: float = 3.0
+    compare_timeout_per_scan_page_seconds: float = 8.0
+    compare_timeout_max_seconds: int = 2400
     compare_max_pages: int = 300
     # OCR 推理引擎偏好：rapidocr/onnx（4核纯 CPU 默认，内存更低、推理更快）或 paddleocr
     ocr_engine_preference: str = "rapidocr"
@@ -99,10 +104,13 @@ class Settings(BaseSettings):
 
     # Batch verification
     # 批量管道模式：
-    # - qingcloud_oracle（默认）：青云当日回传件 + Oracle PUBDATA.PUB_EMAIL_SEND.EDOR_URL
-    # - qingcloud_mysql：扫描青云 ppf/new/mm/dd/，从 MySQL pub_email_send 查 EDOR_URL
+    # - qingcloud_local（默认）：青云当日打印平台 PDF + 部署服务器本地目录 VENDOR_PDF_DIR/{保单号}.pdf（打印商 PDF）
+    # - qingcloud_oracle（已注释停用，保留以便恢复）：青云当日回传件 + Oracle PUBDATA.PUB_EMAIL_SEND.EDOR_URL
+    # - qingcloud_mysql：扫描青云 print-verify/inbound/new-pdf/{yyyy}/{mm}/{dd}/，从 MySQL pub_email_send 查 EDOR_URL
     # - legacy_s3_local（兼容旧模式）：青云新件 + 本地/青云旧件
-    batch_pipeline_mode: Literal["qingcloud_oracle", "qingcloud_mysql", "legacy_s3_local"] = "qingcloud_oracle"
+    batch_pipeline_mode: Literal["qingcloud_local", "qingcloud_oracle", "qingcloud_mysql", "legacy_s3_local"] = "qingcloud_local"
+    # 打印商 PDF 本地只读目录（部署服务器 10.154.0.73 默认 /home/ruiapp/rzpdf，文件名 {保单号}.pdf，支持环境变量 VENDOR_PDF_DIR 配置）
+    vendor_pdf_dir: str = "/home/ruiapp/rzpdf"
     s3_upload_result_json: bool = True
     batch_schedule_enabled: bool = False
     batch_cron: str = "0 8 * * *"
@@ -114,10 +122,11 @@ class Settings(BaseSettings):
     batch_worker_max_tasks_per_child: int = 8
     batch_tmp_dir: str = ""
     batch_item_stale_minutes: int = 120
-    # 单份合同基础超时（与交互比对 480s 对齐），超过 50 页按每页弹性增加预算并受上限约束
+    # 单份合同基础超时（与交互比对 480s 对齐），超过 50 页或含大量 OCR 页时按页弹性增加预算并受硬上限约束（支持 80–300 页长文档）
     batch_item_timeout_seconds: int = 480
     batch_item_timeout_per_extra_page_seconds: float = 3.0
-    batch_item_timeout_max_seconds: int = 900
+    batch_item_timeout_per_scan_page_seconds: float = 8.0
+    batch_item_timeout_max_seconds: int = 2400
     # 批量终验默认关注字段（逗号分隔 fieldKey）；空则用内置核心清单
     batch_core_fields: str = ""
 

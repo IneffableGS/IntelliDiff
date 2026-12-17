@@ -7,7 +7,8 @@
 | `taskType` | 固定值 `audit` |
 | `title` | 固定标题「核心字段矩阵复核」 |
 | `articleContent` | 固定任务指令及核心矩阵 JSON。矩阵行仅含 `fieldKey`、`oldPdfValue`、`newPdfValue`、`status`。 |
-| `articleRefineContentLength` | 场景文本输出预算，默认字符串 `8000` |
+
+> **参数个数对齐说明**：以上 3 个参数与下方发布提示词中的 `{taskType}`、`{title}`、`{articleContent}` 占位符严格一一对应。默认**不再**发送多余的 `articleRefineContentLength` 参数（避免平台校验变量个数不一致返回 `code=400`）；仅当历史已发布场景显式包含 `{articleRefineContentLength}` 占位符时，才在 `.env` 中设置 `MODEL_INCLUDE_CONTENT_LENGTH_PARAM=true` 兼容启用。
 
 服务端校验建议的 `matrixRef`、结论枚举、字段完整性及输入状态。缺失、重复、未知字段或关联错误均记录失败并保留规则结论。图片传输当前关闭，逐页核对仅提供本地结构化预审。
 

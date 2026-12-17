@@ -50,6 +50,7 @@ import {
   AcceptanceAnalyticsSection,
   LedgerInPlaceFilterPatch,
 } from './AcceptanceAnalyticsSection';
+import { BatchLedgerReportsSection } from './BatchLedgerReportsSection';
 
 const ANALYTICS_EXPANDED_STORAGE_KEY = 'wb.ledger.analyticsExpanded.v1';
 
@@ -111,9 +112,9 @@ interface VerificationRecordsPanelProps {
   onClearInitialRecord?: () => void;
   analyticsRefreshTrigger?: number;
   defaultAnalyticsExpanded?: boolean;
-  /** 主工作区：核验明细（默认）或归档文件溯源 */
-  ledgerView?: 'records' | 'files';
-  onLedgerViewChange?: (view: 'records' | 'files') => void;
+  /** 主工作区：批量任务报告（默认按批次展示）、单笔核验明细或归档文件溯源 */
+  ledgerView?: 'batchReports' | 'records' | 'files';
+  onLedgerViewChange?: (view: 'batchReports' | 'records' | 'files') => void;
 }
 
 function briefPdfName(fileName: string | undefined, pageCount: number | undefined): string {
@@ -312,17 +313,20 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
   ledgerView: ledgerViewProp,
   onLedgerViewChange,
 }) => {
-  const [internalLedgerView, setInternalLedgerView] = useState<'records' | 'files'>(
-    ledgerViewProp ?? 'records'
+  const [internalLedgerView, setInternalLedgerView] = useState<'batchReports' | 'records' | 'files'>(
+    ledgerViewProp ?? 'batchReports'
   );
   useEffect(() => {
     if (ledgerViewProp) setInternalLedgerView(ledgerViewProp);
   }, [ledgerViewProp]);
   const ledgerView = ledgerViewProp ?? internalLedgerView;
-  const setLedgerView = (view: 'records' | 'files') => {
-    if (ledgerViewProp === undefined) setInternalLedgerView(view);
-    onLedgerViewChange?.(view);
-  };
+  const setLedgerView = useCallback(
+    (view: 'batchReports' | 'records' | 'files') => {
+      if (ledgerViewProp === undefined) setInternalLedgerView(view);
+      onLedgerViewChange?.(view);
+    },
+    [ledgerViewProp, onLedgerViewChange]
+  );
   const [dedupByContract, setDedupByContract] = useState<boolean>(true);
   const [days, setDays] = useState<number | null>(null);
   const [analyticsExpanded, setAnalyticsExpanded] = useState<boolean>(() => {
@@ -354,8 +358,19 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
   const showAllRounds = !dedupByContract;
 
   useEffect(() => {
-    if (initialRecordId) setSelectedId(initialRecordId);
-  }, [initialRecordId]);
+    if (initialRecordId) {
+      setSelectedId(initialRecordId);
+      if (ledgerView === 'batchReports') {
+        setLedgerView('records');
+      }
+    }
+  }, [initialRecordId, ledgerView, setLedgerView]);
+
+  useEffect(() => {
+    if (recordsScope === 'only' && ledgerView === 'batchReports') {
+      setLedgerView('records');
+    }
+  }, [recordsScope, ledgerView, setLedgerView]);
 
   useEffect(() => {
     if (defaultAnalyticsExpanded) {
@@ -380,6 +395,9 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
       if (recordsScope !== 'exclude') {
         onChangeRecordsScope?.('exclude');
       }
+      if (ledgerView === 'batchReports') {
+        setLedgerView('records');
+      }
       if (patch.resetOthers) {
         setSourceFilter(patch.source ?? 'ALL');
         setSeverityTierFilter(patch.severityTier ?? 'ALL');
@@ -400,7 +418,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
         }
       }
     },
-    [onChangeRecordsScope, recordsScope]
+    [onChangeRecordsScope, recordsScope, ledgerView, setLedgerView]
   );
 
   const handleRefreshAll = useCallback(() => {
@@ -1048,10 +1066,18 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
         <GlassRadioGroup
           ariaLabel="验收台账主工作区切换"
           value={ledgerView}
-          options={[
-            { value: 'records', label: '核验明细' },
-            { value: 'files', label: '归档文件' },
-          ]}
+          options={
+            recordsScope === 'only'
+              ? [
+                  { value: 'records', label: '核验明细' },
+                  { value: 'files', label: '归档文件' },
+                ]
+              : [
+                  { value: 'batchReports', label: '批量任务报告' },
+                  { value: 'records', label: '核验明细' },
+                  { value: 'files', label: '归档文件' },
+                ]
+          }
           onChange={(view) => setLedgerView(view)}
         />
 
@@ -1082,6 +1108,13 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
         )}
       </div>
 
+      {ledgerView === 'batchReports' && recordsScope === 'exclude' ? (
+        <BatchLedgerReportsSection
+          refreshTrigger={analyticsRefreshTrigger + localAnalyticsTick}
+          onGoToBatchJobs={onGoToBatchJobs}
+        />
+      ) : (
+        <>
       {/* Compact Single-Row Search & Glass Dropdown Filter Bar */}
       {(() => {
         const hasAnyFilter =
@@ -1647,6 +1680,8 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
           </div>
         );
       })()}
+        </>
+      )}
       </section>
 
       {selectedRecord &&

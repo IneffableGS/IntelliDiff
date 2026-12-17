@@ -1,4 +1,4 @@
-"""Tests for unified per-batch acceptance ledger HTML report and batch-record export hygiene."""
+"""Tests for unified per-batch comparison reports, core-matrix-only evidence, Chinese conclusions, and ledger API."""
 
 from __future__ import annotations
 
@@ -16,10 +16,61 @@ from app.services.report_export import (
     build_batch_ledger_html,
     build_export_html,
     build_export_markdown,
+    filter_core_matrix_diffs,
+    format_check_status_zh,
+    format_verdict_zh,
 )
 
 
-def test_batch_ledger_html_is_single_report_without_engine_evidence_section(tmp_path) -> None:
+def test_core_matrix_diff_filter_keeps_only_core_related_and_deduplicates() -> None:
+    checks = [
+        {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-001", "newPdfValue": "POL-001", "status": "MATCH"},
+        {"fieldKey": "Amnt", "fieldLabel": "基本保额", "oldPdfValue": "100000", "newPdfValue": "200000", "status": "BOTH_DIFF", "oldPage": 1, "newPage": 1},
+    ]
+    diffs = [
+        {"id": "D-CORE-KEY", "fieldKey": "Amnt", "diffType": "text", "risk": "high", "oldPage": 1, "newPage": 1, "oldText": "100000", "newText": "200000"},
+        {"id": "D-CORE-KEY", "fieldKey": "Amnt", "diffType": "text", "risk": "high", "oldPage": 1, "newPage": 1, "oldText": "100000", "newText": "200000"},
+        {"id": "D-CORE-TEXT", "diffType": "text", "risk": "high", "oldPage": 1, "newPage": 1, "oldText": "基本保额：100000元", "newText": "基本保额：200000元"},
+        {"id": "D-MATCHED-FIELD-PROSE", "diffType": "text", "risk": "low", "oldPage": 5, "newPage": 5, "oldText": "请妥善保管保单号及条款", "newText": "请妥善保管保单号与条款"},
+        {"id": "D-NON-CORE-KEY", "fieldKey": "FooterNote", "fieldLabel": "页脚备注", "diffType": "text", "risk": "low", "oldText": "v1", "newText": "v2"},
+        {"id": "D-NOISE", "diffType": "text", "risk": "low", "oldText": "RAW_NOISE", "newText": "RAW_NOISE_2"},
+        {"id": "D-META", "diffType": "metadata", "risk": "low", "oldText": "Producer A", "newText": "Producer B"},
+    ]
+    filtered = filter_core_matrix_diffs(diffs, checks, allow_unfiltered_when_no_matrix=False)
+    ids = [d["id"] for d in filtered]
+    assert ids == ["D-CORE-KEY", "D-CORE-TEXT"]
+    assert filtered[0]["fieldLabel"] == "基本保额"
+    assert filtered[1]["fieldLabel"] == "基本保额"
+
+    # When ALL core matrix fields match, untagged body-text diffs must be excluded completely
+    all_match_checks = [
+        {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-001", "newPdfValue": "POL-001", "status": "MATCH"},
+    ]
+    assert filter_core_matrix_diffs(
+        [{"id": "D-PROSE", "diffType": "text", "oldText": "保单号说明旧", "newText": "保单号说明新"}],
+        all_match_checks,
+        allow_unfiltered_when_no_matrix=False,
+    ) == []
+
+
+def test_chinese_conclusion_mapping_preserves_underlying_data() -> None:
+    assert format_check_status_zh("match") == "一致"
+    assert format_check_status_zh("MATCH") == "一致"
+    assert format_check_status_zh("BOTH_DIFF") == "双端差异"
+    assert format_check_status_zh("OLD_PLATFORM_DIFF") == "基准差异"
+    assert format_check_status_zh("NEW_PLATFORM_ERR") == "目标异常"
+    assert format_check_status_zh("OLD_MATCH_XML_ONLY") == "基准一致"
+    assert format_check_status_zh("NEW_MATCH_XML_ONLY") == "目标一致"
+    assert format_check_status_zh("BOTH_DIFF", exempted=True) == "已豁免"
+
+    assert format_verdict_zh("PASS") == "一致"
+    assert format_verdict_zh("FAIL") == "不一致"
+    assert format_verdict_zh("REVIEW_REQUIRED") == "需复核"
+    assert format_verdict_zh("INCOMPLETE") == "无法判定"
+    assert format_verdict_zh("PENDING_RETEST") == "待复测"
+
+
+def test_batch_ledger_html_restores_core_matrix_evidence_and_matches_design_spec(tmp_path) -> None:
     settings = Settings(database_url=f"sqlite+pysqlite:///{(tmp_path / 'r.db').as_posix()}")
     report = {
         "job": {
@@ -43,12 +94,13 @@ def test_batch_ledger_html_is_single_report_without_engine_evidence_section(tmp_
             "failPolicies": 1,
             "inconsistentPolicies": 1,
             "reviewRequiredPolicies": 0,
-            "incompletePolicies": 1,
+            "incompletePolicies": 0,
+            "abnormalPolicies": 1,
             "failedPolicies": 1,
             "skippedPolicies": 0,
             "interruptedPolicies": 0,
             "totalCoreFieldsChecked": 4,
-            "totalCoreFieldsDiff": 1,
+            "diffCoreFields": 1,
         },
         "policies": [
             {
@@ -58,10 +110,10 @@ def test_batch_ledger_html_is_single_report_without_engine_evidence_section(tmp_
                 "contractName": "传家宝终身寿险",
                 "executionStatus": "SUCCESS",
                 "finalVerdict": "PASS",
-                "finalVerdictLabel": "校验通过",
+                "finalVerdictLabel": "一致",
                 "coreFieldSummary": {"total": 2, "matched": 2, "diff": 0, "exempted": 0},
                 "coreFields": [
-                    {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-PASS-001", "newPdfValue": "POL-PASS-001", "status": "MATCH"},
+                    {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-PASS-001", "newPdfValue": "POL-PASS-001", "status": "match"},
                     {"fieldKey": "Amnt", "fieldLabel": "基本保额", "oldPdfValue": "100000", "newPdfValue": "100000", "status": "MATCH"},
                 ],
                 "diffCoreFields": [],
@@ -77,7 +129,7 @@ def test_batch_ledger_html_is_single_report_without_engine_evidence_section(tmp_
                 "contractName": "鑫享年金保险",
                 "executionStatus": "SUCCESS",
                 "finalVerdict": "FAIL",
-                "finalVerdictLabel": "存在差异",
+                "finalVerdictLabel": "不一致",
                 "coreFieldSummary": {"total": 2, "matched": 1, "diff": 1, "exempted": 0},
                 "coreFields": [
                     {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-FAIL-002", "newPdfValue": "POL-FAIL-002", "status": "MATCH"},
@@ -113,14 +165,32 @@ def test_batch_ledger_html_is_single_report_without_engine_evidence_section(tmp_
             "roundNo": 2,
             "notes": "已通知打印平台核对保额模板",
             "compareDiffsSnapshot": [
-                {"id": "DIFF-RAW-1", "diffType": "text", "oldText": "RAW_NOISE", "newText": "RAW_NOISE_2"}
+                {
+                    "id": "DIFF-CORE-AMNT",
+                    "fieldKey": "Amnt",
+                    "fieldLabel": "基本保额",
+                    "diffType": "text",
+                    "risk": "high",
+                    "oldPage": 1,
+                    "newPage": 1,
+                    "oldText": "基本保额 100000",
+                    "newText": "基本保额 200000",
+                    "evidence": {"kind": "numeric_mismatch"},
+                },
+                {
+                    "id": "DIFF-RAW-1",
+                    "diffType": "text",
+                    "risk": "low",
+                    "oldText": "RAW_NOISE",
+                    "newText": "RAW_NOISE_2",
+                },
             ],
         }
     }
 
     html_text = build_batch_ledger_html(settings, report, records_by_id=records_by_id).decode("utf-8")
 
-    # Essential batch & policy information must be present
+    # Essential batch & policy information + restored core-matrix evidence must be present
     for expected in (
         "BJ-20261215-001",
         "每日核心保单批量验收",
@@ -132,48 +202,80 @@ def test_batch_ledger_html_is_single_report_without_engine_evidence_section(tmp_
         "已通知打印平台核对保额模板",
         "目标 PDF 下载超时 (HTTP 504)",
         "50.0%",
+        "引擎差异与结构化证据（1）",
+        "numeric_mismatch",
+        "双端差异",
+        "一致",
+        "执行失败",
     ):
         assert expected in html_text
 
     # Risk ordering: FAIL policy must appear before PASS policy in overview table
     assert html_text.index("POL-FAIL-002") < html_text.index("POL-PASS-001")
 
-    # Strictly NO "引擎差异与结构化证据" or raw engine diff noise or external CDN links
-    assert "引擎差异与结构化证据" not in html_text
-    assert "结构化证据卡" not in html_text
+    # Unrelated engine diff noise must be excluded; no raw English conclusion codes in badges
     assert "RAW_NOISE" not in html_text
+    assert ">match<" not in html_text
+    assert ">MATCH<" not in html_text
+    assert ">BOTH_DIFF<" not in html_text
+
+    # DESIGN.md visual compliance: 0px sharp panels, cherry red #D2042D, no external CDN, no large radii
+    assert "#D2042D" in html_text
+    assert "border-radius:14px" not in html_text
+    assert "border-radius:10px" not in html_text
+    assert "border-radius:999px" not in html_text
     assert not re.search(r"https?://", html_text)
 
 
-def test_batch_records_export_also_omits_engine_evidence_section(tmp_path) -> None:
+def test_single_record_export_filters_core_evidence_and_localizes_conclusions(tmp_path) -> None:
     settings = Settings(database_url=f"sqlite+pysqlite:///{(tmp_path / 'b.db').as_posix()}")
-    batch_rec = {
-        "id": "VR-BATCH-1",
-        "source": "BATCH",
-        "batchItemId": "BI-100",
-        "policyNo": "POL-B-1",
+    rec = {
+        "id": "VR-SINGLE-1",
+        "source": "MANUAL",
+        "policyNo": "POL-S-1",
         "documentType": "policy_contract",
-        "documentKey": "POL-B-1",
+        "documentKey": "POL-S-1",
         "verdict": "FAIL",
-        "reviewer": "系统批量核验",
+        "reviewer": "复核员",
         "verifyEngine": "rule_fallback",
-        "stats": {"matchedCount": 1, "diffCount": 1, "blockerCount": 0, "exemptedCount": 0},
+        "stats": {"matchedCount": 1, "diffCount": 1, "blockerCount": 1, "exemptedCount": 0},
         "checksSnapshot": [
-            {"fieldKey": "Amnt", "fieldLabel": "基本保额", "oldPdfValue": "100", "newPdfValue": "200", "status": "BOTH_DIFF"}
+            {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-S-1", "newPdfValue": "POL-S-1", "status": "match"},
+            {"fieldKey": "Amnt", "fieldLabel": "基本保额", "oldPdfValue": "100", "newPdfValue": "200", "status": "BOTH_DIFF"},
         ],
         "compareDiffsSnapshot": [
-            {"id": "DIFF-BATCH-1", "diffType": "text", "oldText": "NOISE_A", "newText": "NOISE_B"}
+            {"id": "DIFF-CORE-1", "fieldKey": "Amnt", "fieldLabel": "基本保额", "diffType": "text", "risk": "high", "oldText": "100", "newText": "200"},
+            {"id": "DIFF-NOISE-1", "diffType": "text", "risk": "low", "oldText": "NOISE_A", "newText": "NOISE_B"},
         ],
     }
-    html_text = build_export_html(settings, [batch_rec]).decode("utf-8")
-    md_text = build_export_markdown([batch_rec]).decode("utf-8")
-    assert "引擎差异与结构化证据" not in html_text
-    assert "引擎差异与结构化证据" not in md_text
+    html_text = build_export_html(settings, [rec]).decode("utf-8")
+    md_text = build_export_markdown([rec]).decode("utf-8")
+
+    # Underlying record status is never mutated
+    assert rec["checksSnapshot"][0]["status"] == "match"
+    assert rec["checksSnapshot"][1]["status"] == "BOTH_DIFF"
+
+    # Core-related evidence shown, unrelated noise excluded
+    assert "引擎差异与结构化证据（1）" in html_text
+    assert "引擎差异与结构化证据（1）" in md_text
     assert "NOISE_A" not in html_text
-    assert "基本保额" in html_text
+    assert "NOISE_A" not in md_text
+
+    # Chinese conclusions in both HTML & Markdown
+    assert ">一致<" in html_text
+    assert ">双端差异<" in html_text
+    assert ">match<" not in html_text
+    assert ">BOTH_DIFF<" not in html_text
+    assert "| 一致 |" in md_text
+    assert "| 双端差异 |" in md_text
+
+    # Unified DESIGN.md styling (no 14px/999px rounded corners)
+    assert "border-radius:14px" not in html_text
+    assert "border-radius:999px" not in html_text
+    assert "#D2042D" in html_text
 
 
-def test_batch_ledger_report_api_endpoint_returns_html(tmp_path) -> None:
+def test_batch_ledger_reports_list_and_inline_preview_api(tmp_path) -> None:
     db_path = tmp_path / "api_ledger.db"
     settings = Settings(
         database_url=f"sqlite+pysqlite:///{db_path.as_posix()}",
@@ -189,62 +291,157 @@ def test_batch_ledger_report_api_endpoint_returns_html(tmp_path) -> None:
         assert login.status_code == 200
 
         SessionLocal = sessionmaker(bind=app.state.engine, autoflush=False, autocommit=False)
-        now = datetime.now(timezone.utc)
+        day1 = datetime(2026, 12, 10, 4, 0, 0, tzinfo=timezone.utc)
+        day2 = datetime(2026, 12, 15, 4, 0, 0, tzinfo=timezone.utc)
         with SessionLocal() as sess:
-            sess.add(
-                BatchJobRow(
-                    id="BJ-API-LEDGER-1",
-                    created_at=now,
-                    updated_at=now,
-                    started_at=now,
-                    finished_at=now,
-                    trigger="MANUAL",
-                    status="COMPLETED",
-                    name="接口测试批次",
-                    total_items=1,
-                    success_items=1,
-                    failed_items=0,
-                )
+            sess.add_all(
+                [
+                    BatchJobRow(
+                        id="BJ-DAY1-001",
+                        created_at=day1,
+                        updated_at=day1,
+                        started_at=day1,
+                        finished_at=day1,
+                        trigger="MANUAL",
+                        status="COMPLETED",
+                        name="12月10日批次",
+                        total_items=1,
+                        success_items=1,
+                        failed_items=0,
+                    ),
+                    BatchJobRow(
+                        id="BJ-DAY2-002",
+                        created_at=day2,
+                        updated_at=day2,
+                        started_at=day2,
+                        finished_at=day2,
+                        trigger="SCHEDULED",
+                        status="COMPLETED_WITH_ERRORS",
+                        name="12月15日批次",
+                        total_items=2,
+                        success_items=1,
+                        failed_items=1,
+                    ),
+                ]
             )
             sess.flush()
-            sess.add(
-                VerificationRecordRow(
-                    id="VR-API-1",
-                    created_at=now,
-                    updated_at=now,
-                    policy_no="POL-API-001",
-                    document_type="policy_contract",
-                    document_key="POL-API-001",
-                    mode="DUAL_PDF",
-                    verdict="PASS",
-                    reviewer="admin",
-                    source="BATCH",
-                    batch_item_id="BI-API-1",
-                    verify_engine="rule_fallback",
-                    stats={"matchedCount": 1, "diffCount": 0, "blockerCount": 0, "exemptedCount": 0},
-                    vision_models_used=[],
-                    checks_snapshot=[
-                        {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-API-001", "newPdfValue": "POL-API-001", "status": "MATCH"}
-                    ],
-                    top_diffs_summary=[],
-                )
+            sess.add_all(
+                [
+                    VerificationRecordRow(
+                        id="VR-DAY1-1",
+                        created_at=day1,
+                        updated_at=day1,
+                        policy_no="POL-D1-001",
+                        document_type="policy_contract",
+                        document_key="POL-D1-001",
+                        mode="DUAL_PDF",
+                        verdict="PASS",
+                        reviewer="admin",
+                        source="BATCH",
+                        batch_item_id="BI-D1-1",
+                        verify_engine="rule_fallback",
+                        stats={"matchedCount": 1, "diffCount": 0, "blockerCount": 0, "exemptedCount": 0},
+                        vision_models_used=[],
+                        checks_snapshot=[
+                            {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-D1-001", "newPdfValue": "POL-D1-001", "status": "MATCH"}
+                        ],
+                        top_diffs_summary=[],
+                    ),
+                    VerificationRecordRow(
+                        id="VR-DAY2-1",
+                        created_at=day2,
+                        updated_at=day2,
+                        policy_no="POL-D2-001",
+                        document_type="policy_contract",
+                        document_key="POL-D2-001",
+                        mode="DUAL_PDF",
+                        verdict="FAIL",
+                        reviewer="admin",
+                        source="BATCH",
+                        batch_item_id="BI-D2-1",
+                        verify_engine="rule_fallback",
+                        stats={"matchedCount": 0, "diffCount": 1, "blockerCount": 1, "exemptedCount": 0},
+                        vision_models_used=[],
+                        checks_snapshot=[
+                            {"fieldKey": "Amnt", "fieldLabel": "基本保额", "oldPdfValue": "100", "newPdfValue": "200", "status": "BOTH_DIFF"}
+                        ],
+                        compare_diffs_snapshot=[
+                            {"id": "DIFF-D2-CORE", "fieldKey": "Amnt", "fieldLabel": "基本保额", "diffType": "text", "risk": "high", "oldText": "100", "newText": "200"},
+                            {"id": "DIFF-D2-NOISE", "diffType": "text", "risk": "low", "oldText": "UNRELATED", "newText": "NOISE"},
+                        ],
+                        top_diffs_summary=[],
+                    ),
+                ]
             )
-            sess.add(
-                BatchJobItemRow(
-                    id="BI-API-1",
-                    job_id="BJ-API-LEDGER-1",
-                    policy_no="POL-API-001",
-                    status="SUCCESS",
-                    verification_record_id="VR-API-1",
-                    created_at=now,
-                    updated_at=now,
-                )
+            sess.add_all(
+                [
+                    BatchJobItemRow(
+                        id="BI-D1-1",
+                        job_id="BJ-DAY1-001",
+                        policy_no="POL-D1-001",
+                        status="SUCCESS",
+                        verification_record_id="VR-DAY1-1",
+                        created_at=day1,
+                        updated_at=day1,
+                    ),
+                    BatchJobItemRow(
+                        id="BI-D2-1",
+                        job_id="BJ-DAY2-002",
+                        policy_no="POL-D2-001",
+                        status="SUCCESS",
+                        verification_record_id="VR-DAY2-1",
+                        created_at=day2,
+                        updated_at=day2,
+                    ),
+                    BatchJobItemRow(
+                        id="BI-D2-2",
+                        job_id="BJ-DAY2-002",
+                        policy_no="POL-D2-002",
+                        status="FAILED",
+                        error_message="下载超时",
+                        created_at=day2,
+                        updated_at=day2,
+                    ),
+                ]
             )
             sess.commit()
 
-        resp = client.get("/api/v1/batch/jobs/BJ-API-LEDGER-1/ledger-report")
-        assert resp.status_code == 200
-        assert "text/html" in resp.headers.get("content-type", "")
-        assert "batch_ledger_report_BJ-API-LEDGER-1.html" in resp.headers.get("content-disposition", "")
-        assert "POL-API-001" in resp.text
-        assert "引擎差异与结构化证据" not in resp.text
+        # 1. List all batch reports
+        all_resp = client.get("/api/v1/batch/ledger-reports")
+        assert all_resp.status_code == 200
+        all_data = all_resp.json()["data"]
+        assert all_data["total"] == 2
+        assert [r["jobId"] for r in all_data["reports"]] == ["BJ-DAY2-002", "BJ-DAY1-001"]
+        day2_entry = all_data["reports"][0]
+        assert day2_entry["summary"]["totalPolicies"] == 2
+        assert day2_entry["summary"]["comparedPolicies"] == 1
+        assert day2_entry["summary"]["consistentPolicies"] == 0
+        assert day2_entry["summary"]["diffPolicies"] == 1
+        assert day2_entry["summary"]["abnormalPolicies"] == 1
+        assert day2_entry["summary"]["diffCoreFields"] == 1
+
+        # 2. Single-date filter
+        d1_resp = client.get("/api/v1/batch/ledger-reports?date=2026-12-10")
+        assert d1_resp.status_code == 200
+        assert [r["jobId"] for r in d1_resp.json()["data"]["reports"]] == ["BJ-DAY1-001"]
+
+        # 3. Date-range filter
+        range_resp = client.get("/api/v1/batch/ledger-reports?dateFrom=2026-12-14&dateTo=2026-12-16")
+        assert range_resp.status_code == 200
+        assert [r["jobId"] for r in range_resp.json()["data"]["reports"]] == ["BJ-DAY2-002"]
+
+        # 4. Invalid inverted date range returns 400
+        bad_resp = client.get("/api/v1/batch/ledger-reports?dateFrom=2026-12-20&dateTo=2026-12-10")
+        assert bad_resp.status_code == 400
+
+        # 5. Inline preview vs attachment download
+        inline_resp = client.get("/api/v1/batch/jobs/BJ-DAY2-002/ledger-report?inline=true")
+        assert inline_resp.status_code == 200
+        assert "inline;" in inline_resp.headers.get("content-disposition", "")
+        assert "引擎差异与结构化证据（1）" in inline_resp.text
+        assert "UNRELATED" not in inline_resp.text
+
+        dl_resp = client.get("/api/v1/batch/jobs/BJ-DAY2-002/ledger-report")
+        assert dl_resp.status_code == 200
+        assert "attachment;" in dl_resp.headers.get("content-disposition", "")
+        assert "batch_ledger_report_BJ-DAY2-002.html" in dl_resp.headers.get("content-disposition", "")

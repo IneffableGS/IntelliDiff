@@ -402,11 +402,19 @@ export function BatchJobsPanel({
           `/api/v1/batch/jobs/${jobId}/events?${eventParams.toString()}`
         ),
       ]);
-      setDetail(jobRes.data?.data?.job ?? null);
-      setItems(itemRes.data?.data?.items ?? []);
-      setItemsTotal(itemRes.data?.data?.total ?? 0);
-      setFindings(findingRes.data?.data?.findings ?? []);
-      setEvents(eventRes.data?.data?.events ?? []);
+      if (jobRes.response.ok && jobRes.data?.data?.job) {
+        setDetail(jobRes.data.data.job);
+      }
+      if (itemRes.response.ok && itemRes.data?.data) {
+        setItems(itemRes.data.data.items ?? []);
+        setItemsTotal(itemRes.data.data.total ?? 0);
+      }
+      if (findingRes.response.ok && findingRes.data?.data) {
+        setFindings(findingRes.data.data.findings ?? []);
+      }
+      if (eventRes.response.ok && eventRes.data?.data) {
+        setEvents(eventRes.data.data.events ?? []);
+      }
     },
     [
       eventLevelFilter,
@@ -648,6 +656,7 @@ export function BatchJobsPanel({
         headers: { ...jsonHeaders(), 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
           async: true,
+          force: true,
           businessDate: manualTimeValidation.businessDate,
           startTime: manualTimeValidation.startTime,
           endTime: manualTimeValidation.endTime,
@@ -656,11 +665,19 @@ export function BatchJobsPanel({
       if (!response.ok || !data?.data?.job) {
         throw new Error(data?.error?.message || '触发批量任务失败');
       }
-      setSelectedId(data.data.job.id);
+      const createdJob = data.data.job;
+      const selectionChanged = selectedId !== createdJob.id;
+      setJobs((prev) => [createdJob, ...prev.filter((j) => j.id !== createdJob.id)]);
+      setDetail(createdJob);
+      setSelectedId(createdJob.id);
       setSelectedItemId(null);
       setItemDetail(null);
       await load();
-      await loadDetail(data.data.job.id);
+      // When selectedId changed, the selectedId effect triggers loadDetail(createdJob.id) once;
+      // avoid firing a duplicate burst of 4 concurrent detail queries at the exact same instant.
+      if (!selectionChanged) {
+        await loadDetail(createdJob.id);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '触发批量任务失败');
     } finally {
@@ -918,12 +935,14 @@ export function BatchJobsPanel({
             disabled={running || !batchReady || !manualTimeValidation.valid}
             title={
               !batchReady
-                ? health?.pipelineMode === 'QINGCLOUD_ORACLE'
-                  ? '青云对象存储或 Oracle 数据库未配置完整，点击不会产生任务'
-                  : '青云对象存储未配置，点击不会产生任务'
+                ? health?.pipelineMode === 'QINGCLOUD_LOCAL'
+                  ? '青云对象存储未配置或本地打印商 PDF 目录不可访问，点击不会产生任务'
+                  : health?.pipelineMode === 'QINGCLOUD_ORACLE'
+                    ? '青云对象存储或 Oracle 数据库未配置完整，点击不会产生任务'
+                    : '青云对象存储未配置，点击不会产生任务'
                 : !manualTimeValidation.valid
                   ? manualTimeValidation.error
-                  : `立即触发手动跑批：${manualTimeValidation.summary}`
+                  : `立即触发手动全量跑批（重新对比时间范围内全部保单，不跳过历史已核对记录）：${manualTimeValidation.summary}`
             }
           >
             {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
@@ -937,7 +956,7 @@ export function BatchJobsPanel({
         <div className="space-y-1">
           <h3 className="wb-card-title">手动跑批扫描时间范围</h3>
           <p className="wb-meta text-ink-600">
-            按业务日期与左闭右开时间窗口精准扫描青云对象存储文件，不影响现有定时跑批任务。
+            按业务日期与左闭右开时间窗口精准扫描青云对象存储文件，手动执行将强制重新对比范围内全部保单（不跳过历史已核对记录），并独立归档新记录；定时跑批的增量去重与跨批补齐机制保持不变。
           </p>
         </div>
 
@@ -1195,7 +1214,22 @@ export function BatchJobsPanel({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-border-subtle/75 pt-2.5 wb-meta text-[13px]">
-            {health.pipelineMode === 'QINGCLOUD_ORACLE' ? (
+            {health.pipelineMode === 'QINGCLOUD_LOCAL' ? (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  基准文档（青云）：
+                  <span className={`wb-badge ${health.s3Configured ? 'wb-badge-success' : 'wb-badge-warning'}`}>
+                    {health.s3Configured ? '已配置' : '未配置'}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  目标文档（本地目录）：
+                  <span className={`wb-badge ${health.vendorPdfDirReady ? 'wb-badge-success' : 'wb-badge-warning'}`}>
+                    {health.vendorPdfDirReady ? '已就绪' : '目录不可用'}
+                  </span>
+                </span>
+              </>
+            ) : health.pipelineMode === 'QINGCLOUD_ORACLE' ? (
               <>
                 <span className="inline-flex items-center gap-1.5">
                   基准文档（青云）：
@@ -1236,7 +1270,9 @@ export function BatchJobsPanel({
         <p className="wb-meta">
           {!health?.s3Configured
             ? '青云对象存储未配置时，立即执行跑批保持禁用，点击不会创建空任务。'
-            : health?.pipelineMode === 'QINGCLOUD_ORACLE' && !health?.oracleDriverAvailable
+            : health?.pipelineMode === 'QINGCLOUD_LOCAL' && health?.vendorPdfDirReady === false
+              ? health.vendorPdfDirError || '打印商本地 PDF 目录不可用，立即执行跑批保持禁用。'
+              : health?.pipelineMode === 'QINGCLOUD_ORACLE' && !health?.oracleDriverAvailable
               ? 'Oracle 驱动（oracledb）未安装，立即执行跑批保持禁用。'
               : health?.pipelineMode === 'QINGCLOUD_ORACLE' && !health?.oracleConfigured
                 ? `Oracle 数据库未配置完整（缺失：${(health.oracleMissingFields || []).join('、') || 'ORACLE_USER / ORACLE_PASSWORD'}），立即执行跑批保持禁用。`
