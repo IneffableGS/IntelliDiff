@@ -567,10 +567,32 @@ def list_records(
             )
         )
     total = int(session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
-    rows = session.scalars(
-        stmt.order_by(VerificationRecordRow.created_at.desc()).limit(limit).offset(offset)
-    ).all()
-    return [to_api(row) for row in rows], total
+    # Two-phase ID-first pagination: sorts only compact PK + created_at (never multi-MB JSON
+    # columns), eliminating MySQL 8.0 errno 1038 (Out of sort memory) on large ledger rows.
+    filtered_ids_subq = stmt.with_only_columns(
+        VerificationRecordRow.id,
+        VerificationRecordRow.created_at,
+    )
+    page_ids = list(
+        session.scalars(
+            filtered_ids_subq.order_by(
+                VerificationRecordRow.created_at.desc(),
+                VerificationRecordRow.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    if not page_ids:
+        return [], total
+    rows_by_id = {
+        row.id: row
+        for row in session.scalars(
+            select(VerificationRecordRow).where(VerificationRecordRow.id.in_(page_ids))
+        ).all()
+    }
+    ordered_rows = [rows_by_id[rid] for rid in page_ids if rid in rows_by_id]
+    return [to_api(row) for row in ordered_rows], total
 
 
 def _extract_defect_signatures(

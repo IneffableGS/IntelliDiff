@@ -190,7 +190,7 @@ def test_batch_ledger_html_restores_core_matrix_evidence_and_matches_design_spec
 
     html_text = build_batch_ledger_html(settings, report, records_by_id=records_by_id).decode("utf-8")
 
-    # Essential batch & policy information + restored core-matrix evidence must be present
+    # Essential batch & policy information + core matrix values must be present
     for expected in (
         "BJ-20261215-001",
         "每日核心保单批量验收",
@@ -198,12 +198,10 @@ def test_batch_ledger_html_restores_core_matrix_evidence_and_matches_design_spec
         "POL-PASS-001",
         "POL-ERR-003",
         "基本保额",
+        "100000",
         "200000",
-        "已通知打印平台核对保额模板",
         "目标 PDF 下载超时 (HTTP 504)",
         "50.0%",
-        "引擎差异与结构化证据（1）",
-        "numeric_mismatch",
         "双端差异",
         "一致",
         "执行失败",
@@ -213,8 +211,11 @@ def test_batch_ledger_html_restores_core_matrix_evidence_and_matches_design_spec
     # Risk ordering: FAIL policy must appear before PASS policy in overview table
     assert html_text.index("POL-FAIL-002") < html_text.index("POL-PASS-001")
 
-    # Unrelated engine diff noise must be excluded; no raw English conclusion codes in badges
+    # Strict core-matrix-only scope: full-document diffs, non-core notes, and channel noise excluded
     assert "RAW_NOISE" not in html_text
+    assert "引擎差异与结构化证据" not in html_text
+    assert "numeric_mismatch" not in html_text
+    assert "已通知打印平台核对保额模板" not in html_text
     assert ">match<" not in html_text
     assert ">MATCH<" not in html_text
     assert ">BOTH_DIFF<" not in html_text
@@ -255,9 +256,11 @@ def test_single_record_export_filters_core_evidence_and_localizes_conclusions(tm
     assert rec["checksSnapshot"][0]["status"] == "match"
     assert rec["checksSnapshot"][1]["status"] == "BOTH_DIFF"
 
-    # Core-related evidence shown, unrelated noise excluded
-    assert "引擎差异与结构化证据（1）" in html_text
-    assert "引擎差异与结构化证据（1）" in md_text
+    # Strict core-matrix-only scope: core values shown, engine diffs & unrelated noise excluded
+    assert "POL-S-1" in html_text
+    assert "200" in html_text
+    assert "引擎差异与结构化证据" not in html_text
+    assert "引擎差异与结构化证据" not in md_text
     assert "NOISE_A" not in html_text
     assert "NOISE_A" not in md_text
 
@@ -434,14 +437,152 @@ def test_batch_ledger_reports_list_and_inline_preview_api(tmp_path) -> None:
         bad_resp = client.get("/api/v1/batch/ledger-reports?dateFrom=2026-12-20&dateTo=2026-12-10")
         assert bad_resp.status_code == 400
 
-        # 5. Inline preview vs attachment download
+        # 5. Inline preview vs attachment download (strictly core matrix with real field values)
         inline_resp = client.get("/api/v1/batch/jobs/BJ-DAY2-002/ledger-report?inline=true")
         assert inline_resp.status_code == 200
         assert "inline;" in inline_resp.headers.get("content-disposition", "")
-        assert "引擎差异与结构化证据（1）" in inline_resp.text
+        assert "基本保额" in inline_resp.text
+        assert "<td>100</td>" in inline_resp.text
+        assert "<td>200</td>" in inline_resp.text
+        assert "引擎差异与结构化证据" not in inline_resp.text
         assert "UNRELATED" not in inline_resp.text
 
         dl_resp = client.get("/api/v1/batch/jobs/BJ-DAY2-002/ledger-report")
         assert dl_resp.status_code == 200
         assert "attachment;" in dl_resp.headers.get("content-disposition", "")
         assert "batch_ledger_report_BJ-DAY2-002.html" in dl_resp.headers.get("content-disposition", "")
+
+
+def test_build_batch_report_core_matrix_only_renders_real_values_and_excludes_channel_noise(tmp_path) -> None:
+    """Regression test for screenshot defects:
+    1) Core fields emitted by evaluate_core_field_verdict (oldValue/newValue) must render real values, not '—'.
+    2) Full-document channel states (partially_verified/degraded) & 200 prose diffs must NOT leak into ledger report.
+    """
+    from app.models.pdf_compare import PdfCompareTaskRow
+    from app.services.batch_report import build_batch_report
+
+    db_path = tmp_path / "core_matrix_regression.db"
+    settings = Settings(
+        database_url=f"sqlite+pysqlite:///{db_path.as_posix()}",
+        bootstrap_admin_username="admin",
+        bootstrap_admin_password="TestPassword#2026",
+    )
+    app = create_app(settings)
+    with TestClient(app):
+        SessionLocal = sessionmaker(bind=app.state.engine, autoflush=False, autocommit=False)
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        with SessionLocal() as sess:
+            sess.add(
+                PdfCompareTaskRow(
+                    id="PC-NOISE-01",
+                    created_at=now,
+                    updated_at=now,
+                    status="done",
+                    verdict="存在异常",
+                    error_message="",
+                    reviews_json={},
+                    result_json={
+                        "verdict": "存在异常",
+                        "diffs": [
+                            {"id": f"D-{i}", "diffType": "text", "risk": "high", "oldText": f"旧{i}", "newText": f"新{i}"}
+                            for i in range(10)
+                        ],
+                        "summary": {
+                            "coverage": {
+                                "text": "partially_verified",
+                                "tables": "partially_verified",
+                                "vectors": "partially_verified",
+                                "images": "partially_verified",
+                                "visual": "degraded",
+                            },
+                            "coverageCompleteness": {
+                                "passEligible": False,
+                                "uninspectedRegions": [
+                                    {"module": "tables", "side": "old", "page": 3, "reason": "table_unverified", "blocking": False}
+                                ],
+                            },
+                        },
+                    },
+                )
+            )
+            sess.add(
+                BatchJobRow(
+                    id="BJ-20261217-CORE",
+                    created_at=now,
+                    updated_at=now,
+                    started_at=now,
+                    finished_at=now,
+                    trigger="MANUAL",
+                    status="COMPLETED",
+                    name="核心矩阵回归测试批次",
+                    total_items=1,
+                    success_items=1,
+                    failed_items=0,
+                )
+            )
+            sess.flush()
+            sess.add(
+                VerificationRecordRow(
+                    id="VR-20261217-CORE01",
+                    created_at=now,
+                    updated_at=now,
+                    policy_no="2026550001012588",
+                    document_type="policy_contract",
+                    document_key="2026550001012588",
+                    mode="THREE_WAY_REAL",
+                    verdict="FAIL",
+                    reviewer="batch-worker",
+                    notes="批量双版本全链路比对（存在异常）：发现明确的文字/数值、表格数据差异",
+                    source="BATCH_S3",
+                    batch_item_id="BI-CORE-1",
+                    verify_engine="rule_fallback",
+                    compare_task_id="PC-NOISE-01",
+                    stats={"totalChecks": 3, "matchedCount": 3, "diffCount": 10, "blockerCount": 10, "exemptedCount": 0},
+                    vision_models_used=[],
+                    checks_snapshot=[
+                        {"fieldKey": "ContNo", "fieldLabel": "保单合同号", "oldPdfValue": "2026550001012588", "newPdfValue": "2026550001012588", "status": "MATCH"},
+                        {"fieldKey": "PrtNo", "fieldLabel": "投保单印刷号", "oldPdfValue": "PRT88990011", "newPdfValue": "PRT88990011", "status": "MATCH"},
+                        {"fieldKey": "AppntName", "fieldLabel": "投保人姓名", "oldPdfValue": "张三", "newPdfValue": "张三", "status": "MATCH"},
+                    ],
+                    compare_diffs_snapshot=[
+                        {"id": "D-BODY-1", "diffType": "text", "risk": "high", "oldText": "条款正文旧", "newText": "条款正文新"},
+                    ],
+                    top_diffs_summary=[],
+                )
+            )
+            sess.add(
+                BatchJobItemRow(
+                    id="BI-CORE-1",
+                    job_id="BJ-20261217-CORE",
+                    policy_no="2026550001012588",
+                    status="SUCCESS",
+                    verification_record_id="VR-20261217-CORE01",
+                    compare_task_id="PC-NOISE-01",
+                    old_page_count=52,
+                    new_page_count=52,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            sess.commit()
+
+            job = sess.get(BatchJobRow, "BJ-20261217-CORE")
+            report = build_batch_report(sess, job, settings=settings, core_matrix_only=True)
+            assert report["reportScope"] == "core_matrix_only"
+            assert report["summary"]["consistentPolicies"] == 1
+            assert report["summary"]["inconsistentPolicies"] == 0
+            assert report["summary"]["abnormalPolicies"] == 0
+            pol = report["policies"][0]
+            assert pol["finalVerdict"] == "PASS"
+            assert pol["coreFields"][0]["oldPdfValue"] == "2026550001012588"
+            assert pol["coreFields"][0]["newPdfValue"] == "2026550001012588"
+
+            html_text = build_batch_ledger_html(settings, report).decode("utf-8")
+            assert "<td>2026550001012588</td>" in html_text
+            assert "<td>PRT88990011</td>" in html_text
+            assert "<td>张三</td>" in html_text
+            assert "partially_verified" not in html_text
+            assert "visual=degraded" not in html_text
+            assert "非阻断未检查区域" not in html_text
+            assert "条款正文旧" not in html_text
+            assert "引擎差异与结构化证据" not in html_text

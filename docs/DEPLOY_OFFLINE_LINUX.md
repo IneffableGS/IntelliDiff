@@ -80,8 +80,10 @@ idiff-linux-x86_64-offline-full/
 │   └── python-3.11.18-linux-x86_64.tar.gz  # 内置独立 Python 3.11.18 运行时（含 pip/setuptools）
 ├── docs/
 │   ├── mysql-schema.sql           # 全新部署完整 MySQL 8.0+ 建表脚本
-│   ├── mysql-migration-v2.sql     # 存量库幂等增量升级脚本
-│   ├── mysql-migration-v2-rollback.sql  # 增量回滚脚本
+│   ├── mysql-migration-v2.sql     # 存量库幂等增量升级脚本（基线 v2）
+│   ├── mysql-migration-v2-rollback.sql  # v2 增量回滚脚本
+│   ├── mysql-migration-v3.sql     # 存量库幂等增量升级脚本（v3 / Alembic 0004→0009，含台账排序索引）
+│   ├── mysql-migration-v3-rollback.sql  # v3 安全回滚脚本
 │   ├── core-fields-reference.md   # 电子保单（16 项）与产品说明书（10 项）核心字段对照矩阵规范
 │   └── DEPLOY_OFFLINE_LINUX.md    # 本部署手册
 ├── scripts/
@@ -381,7 +383,7 @@ compose_thick exec -T api python /app/doctor.py diagnose --root /app --check ora
 ```bash
 cd /idiff
 mysql -h 127.0.0.1 -P 3306 -u root -p < docs/mysql-schema.sql
-# 随后补齐 Alembic 治理与多格式迁移链（20261116_0001 → 20261214_0008，含 ai_invocation_logs、service_accounts、compare_tasks 等表）
+# 随后补齐 Alembic 治理与多格式迁移链（20261116_0001 → 20261217_0009，含 ai_invocation_logs、service_accounts、compare_tasks 及验收台账排序索引）
 cd /idiff/backend
 .venv/bin/python -m alembic upgrade head
 ```
@@ -416,7 +418,11 @@ mysql -h 127.0.0.1 -P 3306 -u root -p ppf < docs/mysql-migration-v2.sql
 3. **启动前复核架构**。使用发布包的 `doctor.py diagnose --check mysql` 检查登录和架构版本。默认 `DATABASE_AUTO_MIGRATE=false` 时启动会校验已部署的 MySQL 架构，迁移由 DBA 按该版本的 SQL 完成。
 
 4. **如需回滚**：仅支持用升级前 `mysqldump` 全量恢复。`docs/mysql-migration-v2-rollback.sql` **故意不执行 DROP COLUMN**；执行该文件只会输出备份恢复指引。
-### 场景 B-2：Alembic 统一迁移链（`20261116_0001` → `20261214_0008`，Gate B 审批后执行）
+### 场景 B-2：Alembic 统一迁移链（`20261116_0001` → `20261217_0009`，或等效执行 `docs/mysql-migration-v3.sql`）
+
+> **DBA 升级指引**：
+> - 若内网存量 MySQL `ppf` 库此前仅执行过 `mysql-schema.sql` 或 `mysql-migration-v2.sql`，强烈推荐备份后直接执行幂等增量脚本 `docs/mysql-migration-v3.sql`（一次性补齐 `0004`–`0009` 全部列、表、索引及 `alembic_version=20261217_0009`，零 DROP / 零数据丢失），或通过 `alembic upgrade head` 执行（`0004`–`0009` 均已全幂等）。
+> - `20261217_0009` 为 `verification_records` 新增 `ix_verification_records_created_at` 与 `ix_verification_records_deleted_created` 复合索引，配合应用层两阶段 ID-first 分页彻底根治 MySQL 8.0 验收台账 `errno 1038 (Out of sort memory)`。
 
 > **强制红线**：
 > - IntelliDiff Alembic 迁移**仅作用于应用自身主库（MySQL）**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。

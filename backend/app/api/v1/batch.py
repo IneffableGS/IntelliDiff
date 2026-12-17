@@ -823,7 +823,7 @@ def batch_ledger_reports(
     agg_abnormal = 0
 
     for job in jobs:
-        report = build_batch_report(session, job, settings=settings)
+        report = build_batch_report(session, job, settings=settings, core_matrix_only=True)
         summary = report.get("summary") or {}
         total_pol = int(summary.get("totalPolicies") or 0)
         compared_pol = int(summary.get("comparedPolicies") or 0)
@@ -902,20 +902,43 @@ def batch_job_ledger_report(
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ):
-    from app.services.records import get_record
+    from sqlalchemy.orm import defer
+
+    from app.models.records import VerificationRecordRow
+    from app.services.records import _resolved_verify_engine
     from app.services.report_export import build_batch_ledger_html
 
     job = session.get(BatchJobRow, job_id)
     if job is None:
         raise ApiError(404, "not_found", "未找到批量任务")
-    report = build_batch_report(session, job, settings=settings)
+    report = build_batch_report(session, job, settings=settings, core_matrix_only=True)
+    record_ids = sorted(
+        {
+            str(pol.get("verificationRecordId") or "").strip()
+            for pol in (report.get("policies") or [])
+            if str(pol.get("verificationRecordId") or "").strip()
+        }
+    )
     records_by_id: dict[str, dict] = {}
-    for pol in report.get("policies") or []:
-        rid = str(pol.get("verificationRecordId") or "").strip()
-        if rid and rid not in records_by_id:
-            rec = get_record(session, rid, include_deleted=True)
-            if rec is not None:
-                records_by_id[rid] = rec
+    if record_ids:
+        rec_rows = list(
+            session.scalars(
+                select(VerificationRecordRow)
+                .where(VerificationRecordRow.id.in_(record_ids))
+                .options(
+                    defer(VerificationRecordRow.compare_diffs_snapshot),
+                    defer(VerificationRecordRow.v31_contract_json),
+                )
+            ).all()
+        )
+        for row in rec_rows:
+            records_by_id[row.id] = {
+                "id": row.id,
+                "reviewer": row.reviewer,
+                "verifyEngine": _resolved_verify_engine(row),
+                "roundNo": int(getattr(row, "round_no", None) or 1),
+                "checksSnapshot": list(row.checks_snapshot or []),
+            }
     content = build_batch_ledger_html(settings, report, records_by_id=records_by_id)
     safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
     record_audit_log(

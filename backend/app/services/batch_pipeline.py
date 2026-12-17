@@ -87,7 +87,15 @@ def _commit_with_retry(session: Session, *, max_attempts: int = 6) -> None:
             return
         except OperationalError as exc:
             msg = str(exc).lower()
-            if ("locked" in msg or "busy" in msg) and attempt + 1 < max_attempts:
+            is_retryable_lock = (
+                "locked" in msg
+                or "busy" in msg
+                or "deadlock" in msg
+                or "lock wait timeout" in msg
+                or "(1205," in msg
+                or "(1213," in msg
+            )
+            if is_retryable_lock and attempt + 1 < max_attempts:
                 time.sleep(delay)
                 delay = min(0.8, delay * 2)
                 continue
@@ -972,7 +980,19 @@ def process_policy_bundle(
             item.old_page_count = int(payload.get("oldPdfPageCount") or 0)
             item.new_page_count = int(payload.get("newPdfPageCount") or 0)
 
-            record = create_record(session, normalize_create(payload))
+            normalized_record = normalize_create(payload)
+            if isinstance(compare_result, dict):
+                try:
+                    from app.services.evidence_store import extract_v31_contract_payload
+
+                    normalized_record["v31_contract_json"] = extract_v31_contract_payload(
+                        compare_result,
+                        owner_id=str(compare_row_id or item_id),
+                        storage_base_dir=Path(settings.pdf_compare_dir),
+                    )
+                except Exception:
+                    logger.warning("extract_v31_contract_payload skipped item=%s", item_id, exc_info=True)
+            record = create_record(session, normalized_record)
             record_id = record["id"]
             checks_for_crop = record.get("checksSnapshot")
             diffs_for_crop = record.get("compareDiffsSnapshot")

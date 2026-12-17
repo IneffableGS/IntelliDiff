@@ -208,18 +208,32 @@ def evaluate_core_field_verdict(
             has_fail = True
             fail_count += 1
 
+        old_val = str(
+            check.get("oldPdfValue")
+            if check.get("oldPdfValue") not in (None, "")
+            else (check.get("oldValue") or "")
+        )
+        new_val = str(
+            check.get("newPdfValue")
+            if check.get("newPdfValue") not in (None, "")
+            else (check.get("newValue") or "")
+        )
+        exempt_reason = str(check.get("exemptReason") or "")
         entry: dict[str, Any] = {
             "fieldKey": field_key,
             "fieldLabel": field_label,
-            "oldValue": str(check.get("oldPdfValue") or ""),
-            "newValue": str(check.get("newPdfValue") or ""),
+            "oldValue": old_val,
+            "newValue": new_val,
+            "oldPdfValue": old_val,
+            "newPdfValue": new_val,
             "consistent": is_consistent,
             "status": "EXEMPTED" if exempted else ("MATCH" if is_match else (status or "DIFF")),
             "rawStatus": status,
             "exempted": exempted,
+            "exemptReason": exempt_reason,
             "oldPage": check.get("oldPage") or check.get("page"),
             "newPage": check.get("newPage") or check.get("page"),
-            "note": str(check.get("exemptReason") or check.get("note") or ""),
+            "note": str(exempt_reason or check.get("note") or ""),
         }
         core_fields.append(entry)
         if not is_consistent:

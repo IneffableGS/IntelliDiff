@@ -205,6 +205,89 @@ def _normalize_match_text(text: object) -> str:
     return "".join(str(text or "").split()).lower()
 
 
+def _check_old_val(chk: dict[str, Any]) -> str:
+    val = chk.get("oldPdfValue")
+    if val is None or str(val) == "":
+        val = chk.get("oldValue")
+    return "" if val is None else str(val)
+
+
+def _check_new_val(chk: dict[str, Any]) -> str:
+    val = chk.get("newPdfValue")
+    if val is None or str(val) == "":
+        val = chk.get("newValue")
+    return "" if val is None else str(val)
+
+
+def _check_exempt_reason(chk: dict[str, Any]) -> str:
+    reason = str(chk.get("exemptReason") or "").strip()
+    if reason:
+        return reason
+    if bool(chk.get("exempted")):
+        return str(chk.get("note") or "").strip()
+    return ""
+
+
+def _evaluate_core_matrix_rows(core_fields: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute core-matrix-only verdict, counts, diff fields, and reasons."""
+    matched = 0
+    exempted = 0
+    diff_rows: list[dict[str, Any]] = []
+    has_fail = False
+    has_review = False
+    for chk in core_fields:
+        exempt = bool(chk.get("exempted"))
+        raw_st = str(chk.get("rawStatus") or chk.get("status") or "").strip().upper()
+        if exempt:
+            exempted += 1
+        elif raw_st in _CONSISTENT_CHECK_STATUSES:
+            matched += 1
+        elif raw_st == "OLD_PLATFORM_DIFF":
+            has_review = True
+            diff_rows.append(chk)
+        else:
+            has_fail = True
+            diff_rows.append(chk)
+
+    if has_fail:
+        verdict = "FAIL"
+    elif not core_fields:
+        verdict = "INCOMPLETE"
+    elif has_review:
+        verdict = "REVIEW_REQUIRED"
+    else:
+        verdict = "PASS"
+
+    reasons: list[str] = []
+    if has_fail:
+        labels = "、".join(
+            str(d.get("fieldLabel") or d.get("fieldKey") or "")
+            for d in diff_rows[:6]
+            if (d.get("fieldLabel") or d.get("fieldKey"))
+        )
+        suffix = f" 等 {len(diff_rows)} 项" if len(diff_rows) > 6 else ""
+        reasons.append(f"核心核验矩阵存在 {len(diff_rows)} 项未豁免不一致：{labels}{suffix}")
+    elif has_review:
+        labels = "、".join(
+            str(d.get("fieldLabel") or d.get("fieldKey") or "")
+            for d in diff_rows[:6]
+            if (d.get("fieldLabel") or d.get("fieldKey"))
+        )
+        reasons.append(f"核心核验矩阵存在基准文档字段差异待复核：{labels}")
+    elif not core_fields:
+        reasons.append("缺失核心核验矩阵字段结果，无法判定一致性")
+
+    return {
+        "verdict": verdict,
+        "total": len(core_fields),
+        "matched": matched,
+        "exempted": exempted,
+        "diff": len(diff_rows),
+        "diffRows": diff_rows,
+        "reasons": reasons,
+    }
+
+
 def filter_core_matrix_diffs(
     diffs: list[dict[str, Any]] | None,
     checks: list[dict[str, Any]] | None,
@@ -307,8 +390,8 @@ def filter_core_matrix_diffs(
                 continue
             flabel = str(chk.get("fieldLabel") or "").strip()
             flabel_norm = _normalize_match_text(flabel)
-            old_val_norm = _normalize_match_text(chk.get("oldPdfValue"))
-            new_val_norm = _normalize_match_text(chk.get("newPdfValue"))
+            old_val_norm = _normalize_match_text(_check_old_val(chk))
+            new_val_norm = _normalize_match_text(_check_new_val(chk))
             label_hit = len(flabel_norm) >= 2 and flabel_norm in combined_norm
             old_hit = len(old_val_norm) >= 2 and old_val_norm in old_text_norm
             new_hit = len(new_val_norm) >= 2 and new_val_norm in new_text_norm
@@ -571,19 +654,22 @@ def _render_html_report(
     sections: list[str] = []
     for rec in records:
         rid = str(rec.get("id") or "")
-        verdict = str(rec.get("verdict") or "")
+        checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
+        matrix_eval = _evaluate_core_matrix_rows(checks_list) if checks_list else None
+        verdict = matrix_eval["verdict"] if matrix_eval is not None else str(rec.get("verdict") or "")
         verdict_cls = _verdict_badge_class(verdict)
         verdict_zh = format_verdict_zh(verdict)
-        stats = rec.get("stats") or {}
 
-        checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
         check_rows: list[str] = []
         for chk in checks_list:
             exempt = bool(chk.get("exempted"))
-            raw_st = str(chk.get("status") or "").strip().upper()
+            raw_st = str(chk.get("rawStatus") or chk.get("status") or "").strip().upper()
             is_diff_row = (not exempt) and bool(raw_st) and raw_st not in _CONSISTENT_CHECK_STATUSES
-            status_zh = format_check_status_zh(chk.get("status"), exempted=exempt)
+            status_zh = format_check_status_zh(chk.get("rawStatus") or chk.get("status"), exempted=exempt)
             st_cls = "exempt" if exempt else ("fail" if is_diff_row else "pass")
+            old_val = _check_old_val(chk)
+            new_val = _check_new_val(chk)
+            exempt_reason = _check_exempt_reason(chk)
             imgs = ""
             if chk.get("evidenceOldPath") or chk.get("evidenceNewPath"):
                 imgs = (
@@ -608,32 +694,29 @@ def _render_html_report(
                 f"<tr class='{'row-diff' if is_diff_row else ''}'>"
                 f"<td><strong>{_escape(chk.get('fieldLabel') or chk.get('fieldKey'))}</strong>"
                 f"<div class='sub mono'>{_escape(chk.get('fieldKey') or '')}</div></td>"
-                f"<td>{_escape(chk.get('oldPdfValue') or '—')}</td>"
-                f"<td>{_escape(chk.get('newPdfValue') or '—')}</td>"
+                f"<td>{_escape(old_val or '—')}</td>"
+                f"<td>{_escape(new_val or '—')}</td>"
                 f"<td><span class='badge {st_cls}'>{_escape(status_zh)}</span>"
-                f"{('<div class=sub>' + _escape(chk.get('exemptReason')) + '</div>') if exempt and chk.get('exemptReason') else ''}</td>"
+                f"{('<div class=sub>' + _escape(exempt_reason) + '</div>') if exempt and exempt_reason else ''}</td>"
                 f"<td>{imgs or '<span class=muted>—</span>'}</td>"
                 "</tr>"
             )
-
-        core_related_diffs = filter_core_matrix_diffs(
-            rec.get("compareDiffsSnapshot"),
-            checks_list,
-            allow_unfiltered_when_no_matrix=True,
-        )
-        diff_cards = [
-            _render_diff_card(settings, d, embed_base64=embed_base64, zip_files=zip_files)
-            for d in core_related_diffs
-        ]
 
         doc_type = format_doc_type_zh(rec.get("documentType") or "policy_contract")
         doc_key = str(rec.get("documentKey") or rec.get("policyNo") or "")
         engine_label = _ENGINE_TEXT.get(str(rec.get("verifyEngine") or ""), str(rec.get("verifyEngine") or "确定性规则终验"))
 
-        matched_cnt = int(stats.get("matchedCount") or 0)
-        diff_cnt = int(stats.get("diffCount") or 0)
-        blocker_cnt = int(stats.get("blockerCount") or 0)
-        exempt_cnt = int(stats.get("exemptedCount") or 0)
+        if matrix_eval is not None:
+            total_cnt = matrix_eval["total"]
+            matched_cnt = matrix_eval["matched"]
+            diff_cnt = matrix_eval["diff"]
+            exempt_cnt = matrix_eval["exempted"]
+        else:
+            stats = rec.get("stats") or {}
+            total_cnt = int(stats.get("totalChecks") or 0)
+            matched_cnt = int(stats.get("matchedCount") or 0)
+            diff_cnt = int(stats.get("diffCount") or 0)
+            exempt_cnt = int(stats.get("exemptedCount") or 0)
 
         matrix_html = (
             "<div class='table-wrap'>"
@@ -649,16 +732,24 @@ def _render_html_report(
             else "<div class='empty-state'>本记录无核心对比矩阵字段条目。</div>"
         )
 
-        diff_section_html = (
-            "<div class='sub-section-head'>"
-            f"<h4>引擎差异与结构化证据（{len(diff_cards)}）</h4>"
-            "<span class='sub'>"
-            + ("仅展示与核心对比矩阵字段直接相关的差异与结构化证据" if checks_list else "文档级结构化差异证据")
-            + "</span></div>"
-            f"<div class='diff-grid'>{''.join(diff_cards)}</div>"
-            if diff_cards
-            else ""
-        )
+        diff_section_html = ""
+        if not checks_list:
+            doc_diffs = filter_core_matrix_diffs(
+                rec.get("compareDiffsSnapshot"),
+                [],
+                allow_unfiltered_when_no_matrix=True,
+            )
+            diff_cards = [
+                _render_diff_card(settings, d, embed_base64=embed_base64, zip_files=zip_files)
+                for d in doc_diffs
+            ]
+            if diff_cards:
+                diff_section_html = (
+                    "<div class='sub-section-head'>"
+                    f"<h4>引擎差异与结构化证据（{len(diff_cards)}）</h4>"
+                    "<span class='sub'>文档级结构化差异证据</span></div>"
+                    f"<div class='diff-grid'>{''.join(diff_cards)}</div>"
+                )
 
         sections.append(
             f"<section class='card'>"
@@ -668,9 +759,9 @@ def _render_html_report(
             f"<span class='badge {verdict_cls}'>{_escape(verdict_zh)}</span>"
             f"</div>"
             "<div class='kpi-grid cols-4'>"
+            f"<div class='kpi-cell'><div class='kpi-label'>核心字段总数</div><div class='kpi-val'>{total_cnt}</div></div>"
             f"<div class='kpi-cell'><div class='kpi-label'>一致项</div><div class='kpi-val kpi-ok'>{matched_cnt}</div></div>"
-            f"<div class='kpi-cell'><div class='kpi-label'>有效差异</div><div class='kpi-val {'kpi-err' if diff_cnt > 0 else ''}'>{diff_cnt}</div></div>"
-            f"<div class='kpi-cell'><div class='kpi-label'>高风险/致命</div><div class='kpi-val {'kpi-err' if blocker_cnt > 0 else ''}'>{blocker_cnt}</div></div>"
+            f"<div class='kpi-cell'><div class='kpi-label'>差异项</div><div class='kpi-val {'kpi-err' if diff_cnt > 0 else ''}'>{diff_cnt}</div></div>"
             f"<div class='kpi-cell'><div class='kpi-label'>白名单豁免</div><div class='kpi-val'>{exempt_cnt}</div></div>"
             "</div>"
             f"{matrix_html}"
@@ -696,57 +787,58 @@ def _render_html_report(
 def build_export_markdown(records: list[dict[str, Any]]) -> bytes:
     blocks: list[str] = []
     for rec in records:
-        verdict = str(rec.get("verdict") or "")
+        checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
+        matrix_eval = _evaluate_core_matrix_rows(checks_list) if checks_list else None
+        verdict = matrix_eval["verdict"] if matrix_eval is not None else str(rec.get("verdict") or "")
         engine = _ENGINE_TEXT.get(str(rec.get("verifyEngine")), str(rec.get("verifyEngine") or ""))
         doc_type = format_doc_type_zh(rec.get("documentType") or "policy_contract")
         doc_key = str(rec.get("documentKey") or rec.get("policyNo") or "")
         lines = [
-            f"# 对比验证归档记录 ({_safe_md_cell(rec.get('id'))})",
+            f"# 核心核验矩阵台账记录 ({_safe_md_cell(rec.get('id'))})",
             "",
             f"- **文档类型**: {_safe_md_cell(doc_type)} | **文档标识**: {_safe_md_cell(doc_key)} | **复测轮次**: 第 {int(rec.get('roundNo') or 1)} 轮",
             f"- **验证时间**: {_safe_md_cell(rec.get('createdAt'))} | **终验引擎**: {_safe_md_cell(engine)}",
-            f"- **最终结论**: {_safe_md_cell(format_verdict_zh(verdict))} | **审核人**: {_safe_md_cell(rec.get('reviewer'))}",
-            f"- **审核备注**: {_safe_md_cell(rec.get('notes') or '无')}",
+            f"- **核心矩阵结论**: {_safe_md_cell(format_verdict_zh(verdict))} | **审核人**: {_safe_md_cell(rec.get('reviewer'))}",
             "",
-            "| 字段名 | 基准文档值 | 目标文档值 | 结论 | 截图索引 |",
+            "| 核心字段 | 基准文档值 | 目标文档值 | 结论 | 截图索引 |",
             "| --- | --- | --- | --- | --- |",
         ]
-        checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
         for chk in checks_list:
-            status_zh = format_check_status_zh(chk.get("status"), exempted=bool(chk.get("exempted")))
+            status_zh = format_check_status_zh(chk.get("rawStatus") or chk.get("status"), exempted=bool(chk.get("exempted")))
             crops = ", ".join(x for x in (chk.get("evidenceOldPath"), chk.get("evidenceNewPath")) if x) or "-"
             lines.append(
-                f"| {_safe_md_cell(chk.get('fieldLabel'))} | {_safe_md_cell(chk.get('oldPdfValue') or '-')} | {_safe_md_cell(chk.get('newPdfValue') or '-')} | {_safe_md_cell(status_zh)} | {_safe_md_cell(crops)} |"
+                f"| {_safe_md_cell(chk.get('fieldLabel') or chk.get('fieldKey'))} | {_safe_md_cell(_check_old_val(chk) or '-')} | {_safe_md_cell(_check_new_val(chk) or '-')} | {_safe_md_cell(status_zh)} | {_safe_md_cell(crops)} |"
             )
-        compare_diffs = filter_core_matrix_diffs(
-            rec.get("compareDiffsSnapshot"),
-            checks_list,
-            allow_unfiltered_when_no_matrix=True,
-        )
-        if compare_diffs:
-            lines.extend(
-                [
-                    "",
-                    f"## 引擎差异与结构化证据（{len(compare_diffs)}）",
-                    "",
-                    "| ID | 字段/类型 | 风险 | 范围/页码 | 基准值 | 目标值 | 证据摘要 |",
-                    "| --- | --- | --- | --- | --- | --- | --- |",
-                ]
+        if not checks_list:
+            doc_diffs = filter_core_matrix_diffs(
+                rec.get("compareDiffsSnapshot"),
+                [],
+                allow_unfiltered_when_no_matrix=True,
             )
-            for d in compare_diffs:
-                ev = d.get("evidence") if isinstance(d.get("evidence"), dict) else {}
-                old_p = d.get("oldPage")
-                new_p = d.get("newPage")
-                scope = "文档级" if (old_p is None and new_p is None) else f"基准P.{old_p or '-'} / 目标P.{new_p or '-'}"
-                tag = format_risk_zh(d.get("risk"), exempted=bool(d.get("exempted")))
-                crops = ", ".join(x for x in (d.get("evidenceOldPath"), d.get("evidenceNewPath")) if x)
-                ev_summary = f"kind={ev.get('kind') or '-'}" + (f"; {crops}" if crops else "; 结构化证据")
-                o_val = _safe_md_cell(d.get("oldText") or "-", max_len=120)
-                n_val = _safe_md_cell(d.get("newText") or "-", max_len=120)
-                field_or_type = str(d.get("fieldLabel") or format_diff_type_zh(d.get("diffType")))
-                lines.append(
-                    f"| {_safe_md_cell(d.get('id') or '-')} | {_safe_md_cell(field_or_type)} | {_safe_md_cell(tag)} | {_safe_md_cell(scope)} | {o_val} | {n_val} | {_safe_md_cell(ev_summary)} |"
+            if doc_diffs:
+                lines.extend(
+                    [
+                        "",
+                        f"## 引擎差异与结构化证据（{len(doc_diffs)}）",
+                        "",
+                        "| ID | 字段/类型 | 风险 | 范围/页码 | 基准值 | 目标值 | 证据摘要 |",
+                        "| --- | --- | --- | --- | --- | --- | --- |",
+                    ]
                 )
+                for d in doc_diffs:
+                    ev = d.get("evidence") if isinstance(d.get("evidence"), dict) else {}
+                    old_p = d.get("oldPage")
+                    new_p = d.get("newPage")
+                    scope = "文档级" if (old_p is None and new_p is None) else f"基准P.{old_p or '-'} / 目标P.{new_p or '-'}"
+                    tag = format_risk_zh(d.get("risk"), exempted=bool(d.get("exempted")))
+                    crops = ", ".join(x for x in (d.get("evidenceOldPath"), d.get("evidenceNewPath")) if x)
+                    ev_summary = f"kind={ev.get('kind') or '-'}" + (f"; {crops}" if crops else "; 结构化证据")
+                    o_val = _safe_md_cell(d.get("oldText") or "-", max_len=120)
+                    n_val = _safe_md_cell(d.get("newText") or "-", max_len=120)
+                    field_or_type = str(d.get("fieldLabel") or format_diff_type_zh(d.get("diffType")))
+                    lines.append(
+                        f"| {_safe_md_cell(d.get('id') or '-')} | {_safe_md_cell(field_or_type)} | {_safe_md_cell(tag)} | {_safe_md_cell(scope)} | {o_val} | {n_val} | {_safe_md_cell(ev_summary)} |"
+                    )
         blocks.append("\n".join(lines))
     return "\n\n---\n\n".join(blocks).encode("utf-8")
 
@@ -784,38 +876,38 @@ def build_export_zip(settings: Settings, records: list[dict[str, Any]]) -> bytes
         ]
     )
     for rec in records:
-        stats = rec.get("stats") or {}
         checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
-        filtered_diffs = filter_core_matrix_diffs(
-            rec.get("compareDiffsSnapshot"),
-            checks_list,
-            allow_unfiltered_when_no_matrix=True,
-        )
+        matrix_eval = _evaluate_core_matrix_rows(checks_list) if checks_list else None
+        stats = rec.get("stats") or {}
         crop_paths = set()
-        for entry in [*checks_list, *filtered_diffs]:
-            if isinstance(entry, dict):
-                for key in ("evidenceOldPath", "evidenceNewPath"):
-                    val = entry.get(key)
-                    if isinstance(val, str) and val:
-                        crop_paths.add(val)
+        for entry in checks_list:
+            for key in ("evidenceOldPath", "evidenceNewPath"):
+                val = entry.get(key)
+                if isinstance(val, str) and val:
+                    crop_paths.add(val)
+        verdict_val = matrix_eval["verdict"] if matrix_eval is not None else rec.get("verdict")
+        total_checks = matrix_eval["total"] if matrix_eval is not None else int(stats.get("totalChecks", 0) or 0)
+        matched_checks = matrix_eval["matched"] if matrix_eval is not None else int(stats.get("matchedCount", 0) or 0)
+        diff_checks = matrix_eval["diff"] if matrix_eval is not None else int(stats.get("diffCount", 0) or 0)
+        exempt_checks = matrix_eval["exempted"] if matrix_eval is not None else int(stats.get("exemptedCount", 0) or 0)
         writer.writerow(
             [
                 _safe_csv_cell(rec.get("id") or ""),
                 _safe_csv_cell(rec.get("policyNo") or ""),
                 int(rec.get("roundNo") or 1),
                 _safe_csv_cell(rec.get("previousRecordId") or ""),
-                _safe_csv_cell(format_verdict_zh(rec.get("verdict"))),
+                _safe_csv_cell(format_verdict_zh(verdict_val)),
                 _safe_csv_cell(_ENGINE_TEXT.get(str(rec.get("verifyEngine")), str(rec.get("verifyEngine") or ""))),
                 _safe_csv_cell(rec.get("source") or "MANUAL"),
                 _safe_csv_cell(rec.get("reviewer") or ""),
                 _safe_csv_cell(rec.get("createdAt") or ""),
-                int(stats.get("totalChecks", 0) or 0),
-                int(stats.get("matchedCount", 0) or 0),
-                int(stats.get("diffCount", 0) or 0),
-                int(stats.get("blockerCount", 0) or 0),
-                int(stats.get("exemptedCount", 0) or 0),
+                total_checks,
+                matched_checks,
+                diff_checks,
+                diff_checks,
+                exempt_checks,
                 len(crop_paths),
-                _safe_csv_cell(rec.get("notes") or ""),
+                _safe_csv_cell("" if matrix_eval is not None else (rec.get("notes") or "")),
                 _safe_csv_cell(format_doc_type_zh(rec.get("documentType") or "policy_contract")),
                 _safe_csv_cell(rec.get("documentKey") or rec.get("policyNo") or ""),
             ]
@@ -844,15 +936,17 @@ def build_export_zip(settings: Settings, records: list[dict[str, Any]]) -> bytes
         ]
     )
     for rec in records:
+        checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
+        if checks_list:
+            continue
         rec_doc_type = format_doc_type_zh(rec.get("documentType") or "policy_contract")
         rec_doc_key = rec.get("documentKey") or rec.get("policyNo") or ""
-        checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
-        filtered_diffs = filter_core_matrix_diffs(
+        doc_diffs = filter_core_matrix_diffs(
             rec.get("compareDiffsSnapshot"),
-            checks_list,
+            [],
             allow_unfiltered_when_no_matrix=True,
         )
-        for d in filtered_diffs:
+        for d in doc_diffs:
             ev = d.get("evidence") if isinstance(d.get("evidence"), dict) else {}
             crops = ";".join(x for x in (d.get("evidenceOldPath"), d.get("evidenceNewPath")) if x)
             diff_writer.writerow(
@@ -876,10 +970,57 @@ def build_export_zip(settings: Settings, records: list[dict[str, Any]]) -> bytes
             )
     diff_csv_bytes = ("\ufeff" + diff_csv_buf.getvalue()).encode("utf-8")
 
+    matrix_csv_buf = io.StringIO()
+    matrix_writer = csv.writer(matrix_csv_buf)
+    matrix_writer.writerow(
+        [
+            "记录编号",
+            "文档类型",
+            "文档身份标识",
+            "保单合同号",
+            "核心字段键",
+            "核心字段名称",
+            "基准文档值",
+            "目标文档值",
+            "对比结论",
+            "是否已豁免",
+            "基准页码",
+            "目标页码",
+            "截图路径",
+        ]
+    )
+    for rec in records:
+        rec_doc_type = format_doc_type_zh(rec.get("documentType") or "policy_contract")
+        rec_doc_key = rec.get("documentKey") or rec.get("policyNo") or ""
+        checks_list = [c for c in (rec.get("checksSnapshot") or []) if isinstance(c, dict)]
+        for chk in checks_list:
+            exempt = bool(chk.get("exempted"))
+            status_zh = format_check_status_zh(chk.get("rawStatus") or chk.get("status"), exempted=exempt)
+            crops = ";".join(x for x in (chk.get("evidenceOldPath"), chk.get("evidenceNewPath")) if x)
+            matrix_writer.writerow(
+                [
+                    _safe_csv_cell(rec.get("id") or ""),
+                    _safe_csv_cell(rec_doc_type),
+                    _safe_csv_cell(rec_doc_key),
+                    _safe_csv_cell(rec.get("policyNo") or ""),
+                    _safe_csv_cell(chk.get("fieldKey") or ""),
+                    _safe_csv_cell(chk.get("fieldLabel") or chk.get("fieldKey") or ""),
+                    _safe_csv_cell(_check_old_val(chk)),
+                    _safe_csv_cell(_check_new_val(chk)),
+                    _safe_csv_cell(status_zh),
+                    "是" if exempt else "否",
+                    _safe_csv_cell(chk.get("oldPage") if chk.get("oldPage") is not None else ""),
+                    _safe_csv_cell(chk.get("newPage") if chk.get("newPage") is not None else ""),
+                    _safe_csv_cell(crops),
+                ]
+            )
+    matrix_csv_bytes = ("\ufeff" + matrix_csv_buf.getvalue()).encode("utf-8")
+
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("index.html", html_text.encode("utf-8"))
         zf.writestr("verification_records.csv", csv_bytes)
+        zf.writestr("core_matrix_checks.csv", matrix_csv_bytes)
         zf.writestr("compare_diffs.csv", diff_csv_bytes)
         for arcname, content in sorted(zip_files.items()):
             zf.writestr(arcname, content)
@@ -939,18 +1080,16 @@ def build_batch_ledger_html(
 ) -> bytes:
     """Render one complete, DESIGN.md-compliant acceptance comparison HTML report per batch job.
 
-    Includes:
-    - Overall batch KPIs (保单总数、一致数、差异数、异常数、通过率、核心字段差异与核心相关证据数)
+    Strictly scoped to the core comparison matrix fields and their verdicts:
+    - Overall batch KPIs derived strictly from core comparison matrix verdicts & execution status
     - Risk-ordered policy overview table
-    - Per-policy comparison details: core comparison matrix (with unified Chinese conclusions)
-      and the restored 「引擎差异与结构化证据」 section filtered strictly to core-matrix-related
-      differences and structured evidence.
+    - Per-policy core comparison matrix table (with extracted baseline/target values and unified
+      Chinese conclusions), excluding non-core fields, full-document diffs, and other channels.
     """
+    del settings
     now_str = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
     job = report.get("job") if isinstance(report.get("job"), dict) else {}
-    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
     raw_policies = [p for p in (report.get("policies") or []) if isinstance(p, dict)]
-    policies = sorted(raw_policies, key=_policy_sort_key)
     rec_map = records_by_id or {}
 
     job_id = str(job.get("id") or "batch")
@@ -966,65 +1105,94 @@ def build_batch_ledger_html(
     )
     trigger_label = _TRIGGER_LABELS.get(str(job.get("trigger") or "").upper(), str(job.get("trigger") or "—"))
 
-    total_policies = int(summary.get("totalPolicies") or len(policies))
-    compared_policies = int(summary.get("comparedPolicies") or 0)
-    pass_policies = int(summary.get("passPolicies") or summary.get("consistentPolicies") or 0)
-    fail_policies = int(summary.get("failPolicies") or summary.get("inconsistentPolicies") or 0)
-    review_policies = int(summary.get("reviewRequiredPolicies") or 0)
-    incomplete_policies = int(summary.get("incompletePolicies") or 0)
-    failed_exec = int(summary.get("failedPolicies") or 0)
-    skipped_exec = int(summary.get("skippedPolicies") or 0)
-    interrupted_exec = int(summary.get("interruptedPolicies") or 0)
-    pending_exec = int(summary.get("pendingPolicies") or 0)
+    # Pre-evaluate every policy strictly against its core comparison matrix so sorting, KPIs,
+    # overview rows, and detail cards share one single authoritative core-matrix scope.
+    prepared: list[tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]], dict[str, Any] | None, str]] = []
+    for pol in raw_policies:
+        rec_id = str(pol.get("verificationRecordId") or "")
+        rec = rec_map.get(rec_id) if rec_id else None
+        exec_status = str(pol.get("executionStatus") or "SUCCESS").upper()
+        core_fields = [c for c in (pol.get("coreFields") or []) if isinstance(c, dict)]
+        if not core_fields and rec and isinstance(rec.get("checksSnapshot"), list):
+            core_fields = [c for c in rec["checksSnapshot"] if isinstance(c, dict)]
+        if exec_status == "SUCCESS":
+            matrix_eval = _evaluate_core_matrix_rows(core_fields)
+            core_verdict = matrix_eval["verdict"]
+        else:
+            matrix_eval = None
+            core_verdict = "INCOMPLETE" if exec_status in {"FAILED", "INTERRUPTED"} else ""
+        prepared.append((pol, rec, core_fields, matrix_eval, core_verdict))
 
-    # Authoritative non-overlapping abnormal count: review_required + incomplete + failed + interrupted
-    if "abnormalPolicies" in summary and summary.get("abnormalPolicies") is not None:
-        abnormal_policies = int(summary.get("abnormalPolicies") or 0)
-    else:
-        # Guard against synthetic summaries where incompletePolicies overlaps with failedPolicies
-        exec_abnormal = failed_exec + interrupted_exec
-        compared_abnormal = max(0, compared_policies - pass_policies - fail_policies)
-        abnormal_policies = compared_abnormal + exec_abnormal
+    def _prepared_sort_key(
+        entry: tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]], dict[str, Any] | None, str],
+    ) -> tuple[int, str]:
+        pol, _rec, _cf, _me, cv = entry
+        return _policy_sort_key({"executionStatus": pol.get("executionStatus"), "finalVerdict": cv, "policyNo": pol.get("policyNo")})
 
-    core_diff_total = int(
-        summary.get("diffCoreFields")
-        if summary.get("diffCoreFields") is not None
-        else (summary.get("totalCoreFieldsDiff") or 0)
-    )
-    core_checked_total = int(summary.get("totalCoreFieldsChecked") or 0)
-    pass_rate = f"{(pass_policies / compared_policies * 100):.1f}%" if compared_policies > 0 else "—"
+    prepared.sort(key=_prepared_sort_key)
+
+    total_policies = len(prepared)
+    compared_policies = 0
+    pass_policies = 0
+    fail_policies = 0
+    review_policies = 0
+    incomplete_policies = 0
+    failed_exec = 0
+    skipped_exec = 0
+    interrupted_exec = 0
+    pending_exec = 0
+    core_checked_total = 0
+    core_matched_total = 0
+    core_diff_total = 0
 
     overview_rows: list[str] = []
     detail_cards: list[str] = []
-    total_core_evidence_count = 0
 
-    for idx, pol in enumerate(policies, start=1):
+    for idx, (pol, rec, core_fields, matrix_eval, core_verdict) in enumerate(prepared, start=1):
         anchor = f"policy-{idx}"
         policy_no = str(pol.get("policyNo") or "—")
-        exec_status = str(pol.get("executionStatus") or "").upper()
-        fv = str(pol.get("finalVerdict") or "").upper()
-        # Non-success execution status (e.g. FAILED/SKIPPED/INTERRUPTED) uses clear Chinese execution status
-        if exec_status and exec_status != "SUCCESS":
-            fv_label = format_exec_status_zh(exec_status)
+        exec_status = str(pol.get("executionStatus") or "SUCCESS").upper()
+
+        if exec_status == "SUCCESS" and matrix_eval is not None:
+            compared_policies += 1
+            if core_verdict == "PASS":
+                pass_policies += 1
+            elif core_verdict == "FAIL":
+                fail_policies += 1
+            elif core_verdict == "REVIEW_REQUIRED":
+                review_policies += 1
+            else:
+                incomplete_policies += 1
+            cf_total = matrix_eval["total"]
+            cf_matched = matrix_eval["matched"]
+            cf_exempt = matrix_eval["exempted"]
+            cf_diff = matrix_eval["diff"]
+            diff_fields = matrix_eval["diffRows"]
+            reasons = matrix_eval["reasons"]
+            fv_label = format_verdict_zh(core_verdict)
+            badge_cls = _verdict_badge_class(core_verdict, exec_status)
         else:
-            fv_label = format_verdict_zh(
-                fv,
-                exec_status=exec_status,
-                fallback_label=pol.get("finalVerdictLabel") or pol.get("verdictLabel"),
-            )
-        badge_cls = _verdict_badge_class(fv, exec_status)
+            if exec_status == "FAILED":
+                failed_exec += 1
+            elif exec_status == "INTERRUPTED":
+                interrupted_exec += 1
+            elif exec_status == "SKIPPED":
+                skipped_exec += 1
+            else:
+                pending_exec += 1
+            cf_total = 0
+            cf_matched = 0
+            cf_exempt = 0
+            cf_diff = 0
+            diff_fields = []
+            reasons = []
+            fv_label = format_exec_status_zh(exec_status)
+            badge_cls = _verdict_badge_class(core_verdict, exec_status)
 
-        rec_id = str(pol.get("verificationRecordId") or "")
-        rec = rec_map.get(rec_id) if rec_id else None
+        core_checked_total += cf_total
+        core_matched_total += cf_matched
+        core_diff_total += cf_diff
 
-        cf_summary = pol.get("coreFieldSummary") if isinstance(pol.get("coreFieldSummary"), dict) else {}
-        cf_matched = int(cf_summary.get("matched") or 0)
-        cf_diff = int(cf_summary.get("diff") or 0)
-        cf_exempt = int(cf_summary.get("exempted") or 0)
-        cf_total = int(cf_summary.get("total") or 0)
-
-        diff_fields = [d for d in (pol.get("diffCoreFields") or []) if isinstance(d, dict)]
-        reasons = [str(r) for r in (pol.get("verdictReasons") or []) if str(r).strip()]
         error_msg = str(pol.get("errorMessage") or "").strip()
         skip_reason = str(pol.get("skipReason") or "").strip()
 
@@ -1035,14 +1203,14 @@ def build_batch_ledger_html(
                 if (d.get("fieldLabel") or d.get("fieldKey"))
             )
             key_note = f"核心字段差异：{brief_labels}" + (f" 等 {len(diff_fields)} 项" if len(diff_fields) > 4 else "")
-        elif error_msg:
+        elif exec_status != "SUCCESS" and error_msg:
             key_note = error_msg[:120]
-        elif skip_reason:
+        elif exec_status != "SUCCESS" and skip_reason:
             key_note = f"跳过原因：{skip_reason}"
-        elif reasons and fv != "PASS":
+        elif reasons and core_verdict != "PASS":
             key_note = "；".join(reasons[:2])[:140]
-        elif fv == "PASS":
-            key_note = "核心字段与双版校验全部一致"
+        elif core_verdict == "PASS":
+            key_note = "核心核验矩阵全部字段一致"
         else:
             key_note = "—"
 
@@ -1057,23 +1225,6 @@ def build_batch_ledger_html(
             else "<span class='muted'>—</span>"
         )
 
-        # Build detail card for this policy including core-matrix-only 「引擎差异与结构化证据」
-        core_fields = [c for c in (pol.get("coreFields") or []) if isinstance(c, dict)]
-        if not core_fields and rec and isinstance(rec.get("checksSnapshot"), list):
-            core_fields = [c for c in rec["checksSnapshot"] if isinstance(c, dict)]
-
-        raw_engine_diffs = (
-            rec.get("compareDiffsSnapshot")
-            if isinstance(rec, dict) and isinstance(rec.get("compareDiffsSnapshot"), list)
-            else (pol.get("compareDiffs") if isinstance(pol.get("compareDiffs"), list) else [])
-        )
-        core_related_diffs = filter_core_matrix_diffs(
-            raw_engine_diffs,
-            core_fields,
-            allow_unfiltered_when_no_matrix=False,
-        )
-        total_core_evidence_count += len(core_related_diffs)
-
         overview_rows.append(
             f"<tr class='{'row-alert' if badge_cls == 'fail' else ''}'>"
             f"<td class='num'>{idx}</td>"
@@ -1082,18 +1233,17 @@ def build_batch_ledger_html(
             + "</td>"
             f"<td><span class='badge {badge_cls}'>{_escape(fv_label)}</span></td>"
             f"<td class='num'>{cf_cell}</td>"
-            f"<td class='num'>{len(core_related_diffs)}</td>"
             f"<td class='num'>{_escape(page_text)}</td>"
             f"<td class='num'>{_escape(_format_duration_ms(pol.get('durationMs')))}</td>"
             f"<td class='note-cell'>{_escape(key_note)}</td>"
             "</tr>"
         )
 
+        rec_id = str(pol.get("verificationRecordId") or "")
         reviewer = str((rec or {}).get("reviewer") or job.get("actor") or "系统批量核验")
         verify_engine_raw = str((rec or {}).get("verifyEngine") or "")
         verify_engine_label = _ENGINE_TEXT.get(verify_engine_raw, verify_engine_raw or "确定性规则终验")
         round_no = int((rec or {}).get("roundNo") or 1)
-        notes = str((rec or {}).get("notes") or "").strip()
 
         meta_bits = [f"序号 #{idx}"]
         if rec_id:
@@ -1107,34 +1257,30 @@ def build_batch_ledger_html(
             meta_bits.append(f"耗时：{_format_duration_ms(pol.get('durationMs'))}")
 
         reason_html = ""
-        if reasons and fv != "PASS":
+        if exec_status == "SUCCESS" and reasons and core_verdict != "PASS":
             reason_items = "".join(f"<li>{_escape(r)}</li>" for r in reasons[:5])
-            reason_html = f"<div class='callout callout-alert'><strong>裁决依据</strong><ul>{reason_items}</ul></div>"
-        elif error_msg or skip_reason:
+            reason_html = f"<div class='callout callout-alert'><strong>核心矩阵差异说明</strong><ul>{reason_items}</ul></div>"
+        elif exec_status != "SUCCESS" and (error_msg or skip_reason):
             msg = error_msg or f"跳过原因：{skip_reason}"
             reason_html = f"<div class='callout callout-alert'><strong>执行说明</strong><div>{_escape(msg)}</div></div>"
-
-        notes_html = (
-            f"<div class='callout callout-note'><strong>审核备注</strong>：{_escape(notes)}</div>"
-            if notes
-            else ""
-        )
 
         if core_fields:
             field_rows: list[str] = []
             for chk in core_fields:
                 exempt = bool(chk.get("exempted"))
-                raw_st = str(chk.get("status") or "").strip().upper()
+                raw_st = str(chk.get("rawStatus") or chk.get("status") or "").strip().upper()
                 is_diff_row = (not exempt) and bool(raw_st) and raw_st not in _CONSISTENT_CHECK_STATUSES
-                st_label = format_check_status_zh(chk.get("status"), exempted=exempt)
+                st_label = format_check_status_zh(chk.get("rawStatus") or chk.get("status"), exempted=exempt)
                 st_cls = "exempt" if exempt else ("fail" if is_diff_row else "pass")
-                exempt_reason = str(chk.get("exemptReason") or "").strip()
+                old_val = _check_old_val(chk)
+                new_val = _check_new_val(chk)
+                exempt_reason = _check_exempt_reason(chk)
                 field_rows.append(
                     f"<tr class='{'row-diff' if is_diff_row else ''}'>"
                     f"<td><strong>{_escape(chk.get('fieldLabel') or chk.get('fieldKey'))}</strong>"
                     f"<div class='sub mono'>{_escape(chk.get('fieldKey') or '')}</div></td>"
-                    f"<td>{_escape(chk.get('oldPdfValue') or '—')}</td>"
-                    f"<td>{_escape(chk.get('newPdfValue') or '—')}</td>"
+                    f"<td>{_escape(old_val or '—')}</td>"
+                    f"<td>{_escape(new_val or '—')}</td>"
                     f"<td><span class='badge {st_cls}'>{_escape(st_label)}</span>"
                     + (f"<div class='sub'>{_escape(exempt_reason)}</div>" if exempt and exempt_reason else "")
                     + "</td></tr>"
@@ -1156,20 +1302,6 @@ def build_batch_ledger_html(
                 "</div>"
             )
 
-        diff_cards_html = ""
-        if core_related_diffs:
-            rendered_cards = "".join(
-                _render_diff_card(settings, d, embed_base64=True)
-                for d in core_related_diffs
-            )
-            diff_cards_html = (
-                "<div class='sub-section-head'>"
-                f"<h4>引擎差异与结构化证据（{len(core_related_diffs)}）</h4>"
-                "<span class='sub'>仅展示与核心对比矩阵字段直接相关的差异与结构化证据</span>"
-                "</div>"
-                f"<div class='diff-grid'>{rendered_cards}</div>"
-            )
-
         detail_cards.append(
             f"<article id='{anchor}' class='card policy-card'>"
             f"<div class='card-head'>"
@@ -1184,9 +1316,12 @@ def build_batch_ledger_html(
             f"<a class='top-link' href='#top'>返回总览</a>"
             f"</div>"
             f"</div>"
-            f"{reason_html}{notes_html}{body_html}{diff_cards_html}"
+            f"{reason_html}{body_html}"
             "</article>"
         )
+
+    abnormal_policies = review_policies + incomplete_policies + failed_exec + interrupted_exec
+    pass_rate = f"{(pass_policies / compared_policies * 100):.1f}%" if compared_policies > 0 else "—"
 
     s3_prefix = str(job.get("s3Prefix") or "").strip() or "—"
     error_summary = str(job.get("errorSummary") or "").strip()
@@ -1198,13 +1333,13 @@ def build_batch_ledger_html(
 
     html_doc = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
-        f"<title>批量任务对比验收报告 · {_escape(job_id)}</title>"
+        f"<title>批量任务核心核验矩阵台账报告 · {_escape(job_id)}</title>"
         f"<style>{_SHARED_REPORT_CSS}</style></head><body id='top'><div class='wrap'>"
         "<header class='card'>"
         "<div class='brand-line'>瑞智核芯 • 智核比对（IntelliDiff）</div>"
         "<div class='head-row'>"
-        f"<div><h1>批量任务对比验收报告 · {_escape(job_name)}</h1>"
-        "<div class='sub'>按批次生成与归档的完整对比报告，包含批次总体统计、逐单核心字段对比矩阵及核心相关引擎差异证据</div></div>"
+        f"<div><h1>批量任务核心核验矩阵台账报告 · {_escape(job_name)}</h1>"
+        "<div class='sub'>严格限定为核心核验矩阵字段及其对比结果，包含批次统计、逐单核心字段对比矩阵与结论</div></div>"
         f"<span class='badge {job_status_cls}'>{_escape(job_status_label)}</span>"
         "</div>"
         "<div class='meta-grid'>"
@@ -1218,36 +1353,35 @@ def build_batch_ledger_html(
         "</div>"
         "</header>"
         f"{error_banner}"
-        "<section class='kpi-grid' aria-label='批次总体统计'>"
+        "<section class='kpi-grid' aria-label='批次核心矩阵统计'>"
         f"<div class='kpi-cell'><div class='kpi-label'>保单总数</div><div class='kpi-val'>{total_policies}</div><div class='kpi-sub'>已比对 {compared_policies} 份</div></div>"
-        f"<div class='kpi-cell'><div class='kpi-label'>一致数</div><div class='kpi-val kpi-ok'>{pass_policies}</div><div class='kpi-sub'>核验结果一致</div></div>"
+        f"<div class='kpi-cell'><div class='kpi-label'>一致数</div><div class='kpi-val kpi-ok'>{pass_policies}</div><div class='kpi-sub'>核心矩阵全部一致</div></div>"
         f"<div class='kpi-cell'><div class='kpi-label'>差异数</div><div class='kpi-val {'kpi-err' if fail_policies > 0 else ''}'>{fail_policies}</div><div class='kpi-sub'>核心字段差异 {core_diff_total} 项</div></div>"
         f"<div class='kpi-cell'><div class='kpi-label'>异常数</div><div class='kpi-val {'kpi-err' if abnormal_policies > 0 else ''}'>{abnormal_policies}</div><div class='kpi-sub'>复核 {review_policies} · 失败/中断 {failed_exec + interrupted_exec}</div></div>"
         f"<div class='kpi-cell'><div class='kpi-label'>通过率</div><div class='kpi-val kpi-brand'>{pass_rate}</div><div class='kpi-sub'>跳过 {skipped_exec} · 进行中 {pending_exec}</div></div>"
-        f"<div class='kpi-cell'><div class='kpi-label'>核心相关证据</div><div class='kpi-val {'kpi-err' if total_core_evidence_count > 0 else 'kpi-brand'}'>{total_core_evidence_count}</div><div class='kpi-sub'>共核对 {core_checked_total} 项字段</div></div>"
+        f"<div class='kpi-cell'><div class='kpi-label'>核心字段核对</div><div class='kpi-val {'kpi-err' if core_diff_total > 0 else 'kpi-brand'}'>{core_checked_total}</div><div class='kpi-sub'>一致 {core_matched_total} · 差异 {core_diff_total}</div></div>"
         "</section>"
         "<section class='card'>"
-        f"<h2>批次保单对比总览（共 {len(policies)} 份，按风险优先级排序）</h2>"
+        f"<h2>批次保单核心矩阵总览（共 {len(prepared)} 份，按风险优先级排序）</h2>"
         + (
             "<div class='table-wrap'><table><thead><tr>"
             "<th style='width:5%'>#</th>"
-            "<th style='width:19%'>保单号 / 合同</th>"
-            "<th style='width:12%'>结论</th>"
-            "<th style='width:14%'>核心字段（一致/差异）</th>"
-            "<th style='width:9%'>核心证据</th>"
-            "<th style='width:9%'>页数（基准/目标）</th>"
-            "<th style='width:8%'>耗时</th>"
-            "<th>重点说明</th>"
+            "<th style='width:20%'>保单号 / 合同</th>"
+            "<th style='width:12%'>核心结论</th>"
+            "<th style='width:15%'>核心字段（一致/差异）</th>"
+            "<th style='width:10%'>页数（基准/目标）</th>"
+            "<th style='width:9%'>耗时</th>"
+            "<th>核心核验说明</th>"
             "</tr></thead>"
             f"<tbody>{''.join(overview_rows)}</tbody></table></div>"
             if overview_rows
             else "<div class='empty-state'>本批次暂无保单记录。</div>"
         )
         + "</section>"
-        f"<div class='section-title'><h2>逐单对比结果、差异明细与结构化证据（{len(detail_cards)} 份）</h2>"
-        "<span class='sub'>仅展示核心对比矩阵及与核心字段直接相关的引擎差异证据</span></div>"
+        f"<div class='section-title'><h2>逐单核心核验矩阵明细（{len(detail_cards)} 份）</h2>"
+        "<span class='sub'>仅展示核心核验矩阵中定义的字段及其对比结果</span></div>"
         + ("".join(detail_cards) if detail_cards else "<div class='card'><div class='empty-state'>暂无逐单明细。</div></div>")
-        + f"<footer>瑞智核芯 • 智核比对（IntelliDiff）· 批次 {_escape(job_id)} 对比验收报告 · 导出于 {_escape(now_str)}</footer>"
+        + f"<footer>瑞智核芯 • 智核比对（IntelliDiff）· 批次 {_escape(job_id)} 核心核验矩阵台账报告 · 导出于 {_escape(now_str)}</footer>"
         "</div></body></html>"
     )
     return html_doc.encode("utf-8")

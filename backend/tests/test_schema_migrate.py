@@ -90,24 +90,30 @@ def test_mysql_schema_and_migration_cover_all_orm_columns():
     root = Path(__file__).resolve().parents[2]
     schema_sql = (root / "docs" / "mysql-schema.sql").read_text(encoding="utf-8")
     migration_sql = (root / "docs" / "mysql-migration-v2.sql").read_text(encoding="utf-8")
+    migration_v3_sql = (root / "docs" / "mysql-migration-v3.sql").read_text(encoding="utf-8")
+    combined_migration_sql = migration_sql + "\n" + migration_v3_sql
     alembic_expand_sql = "\n".join(
         p.read_text(encoding="utf-8")
-        for p in sorted((root / "backend" / "alembic" / "versions").glob("20261213_*.py"))
+        for p in sorted((root / "backend" / "alembic" / "versions").glob("202612*.py"))
     )
 
     for table_name, table in Base.metadata.tables.items():
         in_baseline = (
             f"CREATE TABLE IF NOT EXISTS {table_name}" in schema_sql
-            and f"CREATE TABLE IF NOT EXISTS {table_name}" in migration_sql
+            and f"CREATE TABLE IF NOT EXISTS {table_name}" in combined_migration_sql
         )
         in_alembic = f'"{table_name}"' in alembic_expand_sql or f"'{table_name}'" in alembic_expand_sql
-        assert in_baseline or in_alembic, f"table {table_name} missing from frozen baseline SQL and Alembic Expand"
+        assert in_baseline or in_alembic, f"table {table_name} missing from baseline SQL and Alembic Expand"
         for col in table.columns:
-            col_in_baseline = col.name in schema_sql and col.name in migration_sql
+            col_in_baseline = col.name in schema_sql and col.name in combined_migration_sql
             col_in_alembic = f'"{col.name}"' in alembic_expand_sql or f"'{col.name}'" in alembic_expand_sql
             assert col_in_baseline or col_in_alembic, (
-                f"{table_name}.{col.name} missing from frozen baseline SQL and Alembic Expand migrations"
+                f"{table_name}.{col.name} missing from baseline SQL and Alembic Expand migrations"
             )
+    assert "ix_verification_records_created_at" in schema_sql
+    assert "ix_verification_records_deleted_created" in schema_sql
+    assert "ix_verification_records_created_at" in migration_v3_sql
+    assert "ix_verification_records_deleted_created" in migration_v3_sql
 
 
 

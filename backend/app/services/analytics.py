@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.models.batch import BatchJobItemRow, BatchJobRow
 from app.models.records import VerificationRecordRow
@@ -240,7 +240,9 @@ def build_analytics_overview(
 
     all_active_rows = list(
         session.scalars(
-            select(VerificationRecordRow).where(VerificationRecordRow.deleted_at.is_(None))
+            select(VerificationRecordRow)
+            .where(VerificationRecordRow.deleted_at.is_(None))
+            .options(defer(VerificationRecordRow.v31_contract_json))
         ).all()
     )
 
