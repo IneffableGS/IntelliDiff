@@ -4,7 +4,7 @@
 
 默认主库为 **MySQL 8.0+（`DATABASE_URL=mysql+pymysql://...`）**，默认启动校验已部署的 MySQL 架构，显式开启 `DATABASE_AUTO_MIGRATE` 时才自动迁移；无 MySQL 的本地离线调试环境可显式指定 SQLite（`DATABASE_URL=sqlite+pysqlite:///../.data/print_platform.db`），API 与构建后的前端静态页由同一进程托管。公司内网统一采用 **Linux 原生离线压缩包部署**（不使用 Docker / Docker Compose）。
 
-> **核心权威文档导航**：[PRODUCT.md](PRODUCT.md)（产品边界）· [ARCHITECTURE.md](ARCHITECTURE.md)（技术架构）· [DESIGN.md](DESIGN.md)（前端视觉与交互规范）· [AGENTS.md](AGENTS.md)（工程不变量）· [ROADMAP.md](ROADMAP.md)（演进路线）· [DEPLOY_OFFLINE_LINUX.md](docs/DEPLOY_OFFLINE_LINUX.md)（无网离线部署）· [ADR 决策目录](docs/adr/) · [开发日志](docs/development-log.md)
+> **核心权威文档导航**：[PRODUCT.md](PRODUCT.md)（产品边界）· [ARCHITECTURE.md](ARCHITECTURE.md)（技术架构）· [DESIGN.md](DESIGN.md)（前端视觉与交互规范）· [AGENTS.md](AGENTS.md)（工程不变量）· [ENGINEERING_KNOWLEDGE.md](ENGINEERING_KNOWLEDGE.md)（工程知识库与排障手册）· [ROADMAP.md](ROADMAP.md)（演进路线）· [DEPLOY_OFFLINE_LINUX.md](docs/DEPLOY_OFFLINE_LINUX.md)（无网离线部署）· [ADR 决策目录](docs/adr/) · [开发日志](docs/development-log.md)
 
 ## Linux 服务器
 
