@@ -1,0 +1,1485 @@
+# IntelliDiff 开发日志（DEVLOG）
+
+瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
+
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 18 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md 与 docs/development-log.md 无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
+> **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
+
+---
+
+## 2026-12-18（周五）
+
+### Google AI Studio 新版前端整合、企业级 7 域导航治理、报告中心与统一开发日志收敛（已完成 · main 7823845 / i-studio-import d053ac7）
+
+#### 一、核心工作与修复内容
+
+1. **前端编译与启动故障根因修复**：
+   - 补齐 `src/App.tsx` 在 `/reports` 路由缺失的 `src/components/ArchivedEvidenceReportPreview.tsx`（报告中心），有机整合原有 `BatchLedgerReportsSection.tsx`（按批次验收台账报告）与后端 `POST /api/v1/verification-records/exports` 单案归档 HTML 报告在线沙箱预览及 HTML/Markdown/ZIP 导出；在 `src/utils/api.ts` 新增 `fetchRecordsExportHtml()`。
+   - 修复登录页动态东方山水与 Clear Liquid Glass 折射引擎（`src/components/login/LandscapeLiquidGlassRenderer.ts`）因缺失 `/assets/RUI_wallpaper_brand_mask.png` 导致的 404 静默降级，补充 1×1 画布兜底逻辑并落盘占位资源 `public/assets/RUI_wallpaper_brand_mask.png`。
+   - 修复 `package.json` 中 `dev`/`start`/`preview` 脚本与 `vite.config.ts` 的 Vite 8 `import.meta.dirname` 兼容问题。
+2. **核心文档同步与双分支推送核验**：
+   - 同步更新 `DESIGN.md`、`PRODUCT.md` 及前后端应用内更新日志（`src/data/roadmapSeed.ts`、`backend/app/services/roadmap.py`，条目 `RM-20261218-01`）。
+   - 完成 `main` 分支提交推送（`7823845`）与 `ai-studio-import` 分支同步推送（`d053ac7`，严格排除 `public/fonts/`），核验本地与远端 Commit SHA 完全一致。
+3. **单一权威逐日工程流水收敛（`DEVLOG.md`）**：
+   - 将原本地忽略的 `development-log.md`（2026-11-13 至 2026-12-17 全量逐日流水）与原 `docs/development-log.md`（含 2026-12-17 专项二 `e483904`）无损合并为根目录单一受版本控制的 `DEVLOG.md`，消除双头维护冲突。
+4. **全系统命名规范治理、独立事实审计与缺陷收敛**：
+   - 建立前后端统一命名权威模块（`backend/app/services/batch_naming.py`、`src/utils/displayNaming.ts`）、跨端契约校验向量（`docs/naming-contract-vectors.json`）与规范文档（`docs/NAMING_AND_TERMINOLOGY.md`）。
+   - 重构批量任务自动命名（`{业务场景} · {日期}[ {起止时间}][ #{序号}]`），支持历史记录展示层无损兼容、跨年日期保留 `YYYY-MM-DD` 与删除后单调递增序号（`next_batch_sequence_no()`），不改动底层数据库字段与枚举。
+   - 独立审计并修复 `INCOMPLETE`（`覆盖不全`）vs `INDETERMINATE`（`无法判定`）、`rule_fallback`（`规则降级终验`）、`AcceptanceAnalyticsSection` 残留旧轨名、`BatchJobsPanel` 的 `EDOR_URL` / 原始英文日志级别及运行事件分层展示（主行简洁业务摘要 + 可展开原始技术详情）。
+
+#### 二、验证结果
+
+- `npm run typecheck`（0 错误）、`npm test`（85/85 通过，含跨端命名契约一致性测试）、`npm run build`（通过）、后端 `pytest` 25/25 通过及真实本地 FastAPI（`127.0.0.1:8012`）9 路 SPA/静态资源 + 6 路业务 API + 文本比对实机联调全通过。
+
+---
+
+## 2026-12-17（周四）
+
+### 手动跑批全链路重构、归档 MySQL 1038 根治、历史日期与打印商本地目录递归配对修复及离线包全量复核（`已完成`）
+
+#### 一、需求背景与全链路审计发现
+
+1. **生产归档报错 `MySQL errno 1038 (Out of sort memory)` 双重根因**：
+   - `backend/app/services/records.py:create_record()` 与 `get_record_round_comparison()` 在查询历史轮次时执行 `SELECT verification_records.* ... ORDER BY round_no DESC, created_at DESC, id DESC LIMIT 1 FOR UPDATE`，将 5 个多 MB JSON/TEXT 列（`compare_diffs_snapshot`、`checks_snapshot`、`v31_contract_json`、`top_diffs_summary`、`stats`）载入 MySQL `sort_buffer_size`（默认 256KB），导致已有历史记录的保单在重复跑批归档时必然崩溃。
+   - `backend/app/services/batch_verify.py` 将批量工作目录临时文件名 `old-platform.pdf` 透传给引擎后，`documentKey` 回退为 `old-platform`，导致不同保单跨单串联轮次并放大排序溢出。
+2. **手动跑批强制重跑语义与终态失真**：
+   - `batch_runner.py` 在 `force=True` 时仍读取 `qingcloud_pdf_downloads` 复用本地旧缓存文件（`qingcloud_reused=1`，0 次 S3 下载），且 `POST /api/v1/batch/jobs` 未传时间窗口时未默认强制重跑。
+   - `batch_audit.py:summarize_job()` 将全败标为 `COMPLETED_WITH_ERRORS` 而非 `FAILED`，将青云有保单但零匹配或空窗口笼统标为 `COMPLETED`（「已完成」），缺少实时阶段与细粒度执行统计。
+3. **历史日期扫描返回「无符合条件保单」**：
+   - `s3_client.py:collect_qingcloud_date_pdfs()` 在 `date_layout == "day"` 全天窗口 `[00:00, 24:00)` 下仍强制要求对象 `LastModified` 落在当日，导致跨午夜或次日同步入库的历史日期目录（如 `12/16/` 中 `LastModified` 为 `12/17` 的文件）被静默过滤。
+   - `BatchJobsPanel.tsx` 切换为历史业务日期时未自动将结束时间切为 `24:00`，沿用今日当前时刻导致历史目录保单被截断。
+4. **打印商本地目录 `/home/ruiapp/rzpdf` 误报未找到保单、留待配对**：
+   - `vendor_pdf_loader.py` 原仅检索平铺根目录 `{VENDOR_PDF_DIR}/{policyNo}.pdf`，未递归扫描日期/业务子目录，也未兼容大小写 `.PDF` 及标准化保单号配对；`s3_client.py` 时间窗口模式用原始文件名覆盖了已提取的标准化保单号，且缺少不可读子目录异常与文件缺失的区分。
+5. **离线部署包复核发现遗漏**：
+   - `build_civs_offline_packages.py` 漏打 `docs/mysql-migration-v3.sql`、`docs/mysql-migration-v3-rollback.sql`、`scripts/verify_manual_batch_rerun.py`，`UPGRADE_MANIFEST.json` 漏列 `20261217_0009`。
+
+#### 二、架构设计、技术改造与代码实现
+
+1. **MySQL 1038 根治与批量归档隔离**
+   - `backend/app/services/records.py`：`create_record()` 改为仅投影 `(id, round_no)` 轻列排序加锁；`get_record_round_comparison()` 改用轻列排序 + 按主键回查 `stats`，彻底消除多 MB JSON 列进入 MySQL `sort_buffer_size`。
+   - `backend/app/services/batch_verify.py`：批量 `policy_contract` 强制以权威 `policy_no` 作为 `documentKey`，拦截 `old-platform`/`new-platform` 临时文件名污染。
+2. **手动跑批独立强制全量重跑与真实阶段指标**
+   - `backend/app/services/batch_runner.py`、`backend/app/api/v1/batch.py`：手动跑批默认 `force=True`（`executionMode="MANUAL_FULL"`），禁用历史指纹跳过与青云本地缓存复用，每次强制实时查青云、重新拉取 PDF 并调用真实对比引擎；定时跑批（`trigger="SCHEDULE"`）完整保留原有增量去重与缓存复用机制；`qingcloud_local` 补齐 `s3QingcloudScanRoot` 持久化。
+   - `backend/app/services/batch_audit.py`、`src/types/batch.ts`、`src/components/BatchJobsPanel.tsx`：重构 `summarize_job()` 终态规则（全败 → `FAILED`、青云有单零匹配 → `COMPLETED_WITH_ERRORS` 绝不误报正常「已完成」），新增 `build_execution_summary()` 输出实时阶段与 10 项权威指标。
+3. **历史日期全天扫描与前端日期联动修复**
+   - `backend/app/services/s3_client.py`：在 `date_layout == "day"` 全天窗口 `[00:00, 24:00)` 下，以日期目录路径作为权威业务日分桶，兼容跨午夜/次日同步上传与年末跨年缓冲，同时继续拦截往年残留文件；部分时段窗口保持严格左闭右开 `[start, end)` 过滤并补充 `qingcloud_scan_all_filtered_by_window` 诊断日志。
+   - `src/components/BatchJobsPanel.tsx`：切换为任意历史/非当日业务日期时自动将扫描窗口设为全天 `[00:00, 24:00)`（支持手动点击修改自定义时段），切回今日恢复 `[00:00, 当前时刻)`。
+4. **打印商本地目录递归索引、标准化配对与精准错误分类**
+   - `backend/app/services/vendor_pdf_loader.py`：新增单次只读递归索引 `scan_vendor_pdf_index()`，支持根目录平铺及任意日期/业务子目录递归扫描（拦截符号链接越界、跳过系统归档子目录），建立精确主干与标准化保单号双索引（杜绝短号子串跨单碰撞）；多文件按业务日期精准消歧，无法消歧时返回 `MATCH_CONFLICT`；精准区分 `NOT_FOUND`（附生效目录/扫描目录数/总 PDF 数）、`DIR_NOT_FOUND`、`DIR_PERMISSION_DENIED`、`SCAN_ERROR`（不可读子目录绝不误判为文件缺失）、`PERMISSION_DENIED`、`CORRUPTED_PDF`、`INVALID_PATH`。
+   - `backend/app/services/s3_client.py`、`backend/app/services/batch_runner.py`、`backend/app/services/batch_pipeline.py`：青云时间窗口扫描统一采用 `extract_policy_no_from_filename()` 标准化保单号；批量扫描阶段整批构建一次 `VendorPdfIndex` 并向执行阶段透传 `target_date` 与 `direct_path`，落盘 `vendorPdfDir`、`vendorScannedDirs`、`vendorTotalPdfFiles`、`vendorScanErrorCount`。
+5. **离线部署包复核修复与内网验收交付**
+   - `scripts/build_civs_offline_packages.py`、`deploy/offline-install.sh`、`scripts/verify_manual_batch_rerun.py`、`docs/DEPLOY_OFFLINE_LINUX.md`：补齐 `docs/mysql-migration-v3.sql`、`docs/mysql-migration-v3-rollback.sql`、`scripts/verify_manual_batch_rerun.py` 及 `UPGRADE_MANIFEST.json` 的 `20261217_0009` 迁移清单；统一内网验收脚本默认端口为 `8011`；更新部署文档中 `VENDOR_PDF_DIR` 递归检索与 3 连跑验收说明。
+
+#### 三、测试验证与验收结果
+
+- **后端自动化与 E2E 测试**：
+  - `backend/tests/test_manual_batch_full_rerun_e2e.py`：验证同时间窗口连续 3 次手动跑批生成 3 个独立任务、3 次查青云、9 次新鲜 S3 下载、9 次真实对比引擎调用（`round_no=[1,2,3]`）、定时跑批增量无回归及 MySQL 1038 SQL 零大 JSON 排序审计。
+  - `backend/tests/test_batch_time_window_boundaries.py`：验证历史目录跨日上传纳入、往年文件排除、年末跨年缓冲及部分时段严格左闭右开边界。
+  - `backend/tests/test_vendor_local_pdf_pipeline.py`：验证多层嵌套子目录、大小写 `.PDF`、标准化文件名配对、跨日消歧、冲突拦截、子串免疫、不可读子目录不误判及端到端批量核验。
+  - 全量批量回归套件 `59 passed`，专项回归套件 `28 passed`。
+- **前端构建与测试**：`npm run build` 构建通过，`npm test` 全量 `72 passed, 0 failed`。
+- **离线部署包构建与校验**：全量包（`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`，1,874 文件，SHA256 `32f24b5cc70bbb4fcc125f82e582972aed00a808893f13d47b73672d50a5df70`）与增量升级包（`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`，1,764 文件，SHA256 `2256b09f297b2c1e1e913a5c122bf14737c1f50b5aabbc4ba17761ff77af5541`）均通过外层 `.sha256`、包内 `SHA256SUMS` 逐文件校验、全 `.sh` 纯 LF 与 `0755` 权限校验及零敏感/禁止文件校验。
+
+
+---
+
+### 核心字段值渲染修复、台账报告核心矩阵口径收敛与验收台账 MySQL 503 根治（已完成 · main e483904）
+
+#### 一、根因定位
+1. **核心字段在台账报告显示为空（`— | —`）**：`final_verdict.py:evaluate_core_field_verdict()` 输出字段键为 `oldValue`/`newValue`，而 `report_export.py:build_batch_ledger_html()` 仅读取 `oldPdfValue`/`newPdfValue`（且旧单测夹具手工写了 `oldPdfValue`），导致生产环境所有批次 HTML 台账报告核心字段基准值/目标值恒显示为 `—`。
+2. **台账报告混入非核心信息**：`build_batch_ledger_html()` 及 `GET /api/v1/batch/ledger-reports` 使用全量 `evaluate_final_verdict()` 裁决并渲染了全文档 10 通道覆盖状态（`text=partially_verified, visual=degraded`）、非阻断未检查区域、跨源冲突、全文 200+ 差异计数、全链路 `notes` 及引擎差异卡片，未严格限定于核心核验矩阵。
+3. **核验通道完整性分析与批量契约补齐**：`pdf_compare` 引擎在真实 52 页含大量差异的保单上对非 1:1 确信页及配准拒绝低 SSIM 页如实上报 `partially_verified`/`degraded`（符合 Fail-Closed 铁律，严禁降标掩盖）；同时排查发现 `batch_pipeline.py` 归档批量 `VerificationRecordRow` 时漏写了 `v31_contract_json`，导致批量台账缺失 v3.1 覆盖度契约。
+4. **验收台账页面报「数据库暂不可用（HTTP 503）」**：定位到四重叠加根因——(a) `verification_records` 缺少 `created_at` / `(deleted_at, created_at)` 索引，MySQL 8.0 对含多 MB JSON 列执行 `ORDER BY created_at DESC` 触发 `errno 1038 (Out of sort memory)`；(b) `GET /api/v1/batch/ledger-reports` N+1 循环加载 `pdf_compare_tasks.result_json` 与 `v31_contract_json` 触发 MySQL 读取超时；(c) `docs/mysql-migration-v2.sql` 与 `docs/mysql-schema.sql` 滞后于 Alembic `0004`–`0008`，且 `ensure_schema()` 漏调 `register_all_models(Base)`、Alembic `0006`/`0007` 非幂等；(d) `batch_pipeline.py:_commit_with_retry()` 未覆盖 MySQL `1205`/`1213` 瞬时锁重试。
+
+#### 二、修复与交付
+- **`backend/app/services/final_verdict.py`、`backend/app/services/report_export.py`**：双键兼容输出并读取 `oldPdfValue`/`oldValue`、`newPdfValue`/`newValue` 与 `exemptReason`；将批次台账 HTML 报告及含核心矩阵的单笔导出严格限定为核心核验矩阵字段、对比结论与统计口径，彻底移除非核心通道状态与全文差异噪声。
+- **`backend/app/services/batch_report.py`、`backend/app/api/v1/batch.py`**：新增 `build_batch_report(..., core_matrix_only=True)` 轻量通道供 `/batch/ledger-reports` 与 `/batch/jobs/{id}/ledger-report` 使用，跳过 `pdf_compare_tasks.result_json` 及延迟加载 `compare_diffs_snapshot`/`v31_contract_json`。
+- **`backend/app/services/records.py`、`backend/app/services/analytics.py`、`backend/app/services/batch_pipeline.py`、`backend/app/models/records.py`**：`list_records()` 改为两阶段 ID-first 分页杜绝 MySQL `1038`；`analytics` 延迟加载 `v31_contract_json`；批量归档补齐 `v31_contract_json` 与 MySQL `1205`/`1213` 提交重试；为 `verification_records` 新增 `ix_verification_records_created_at` 与 `ix_verification_records_deleted_created`。
+- **`backend/app/services/schema_migrate.py`、`backend/alembic/versions/`、`docs/mysql-schema.sql`、`docs/mysql-migration-v3.sql`、`docs/mysql-migration-v3-rollback.sql`、`deploy/offline-upgrade.sh`、`docs/DEPLOY_OFFLINE_LINUX.md`**：补全 `register_all_models(Base)`，将 Alembic `0006`/`0007` 幂等化，新增 `20261217_0009_ledger_sort_indexes.py` 与适用于内网存量 `ppf` 库的幂等增量升级脚本 `mysql-migration-v3.sql` 及回滚脚本。
+
+---
+
+### 批量任务数据库瞬时 503 修复、80+ 页 PDF OCR 动态超时预算重构、手动跑批全量重跑与离线部署包重建校验（`已完成` · `main` `2ee0f5d` · 已推送远端）
+
+#### 一、需求背景与问题清单
+
+1. **内网 Linux 触发批量任务瞬时报错「数据库暂不可用」**：前端点击「立即执行跑批」后弹出 `数据库暂不可用，请稍后重试或联系管理员`，约 3 秒后自动消失且后台任务实际正常执行。
+2. **52 页及 80+ 页长文档 OCR 单阶段超时误杀**：52 页合同（双端共 57 页需 OCR）在稳定推进至 `39/57 页`（约 `6.3s/页`、无卡死）时，于 `246.7s > 246s` 被 `stage_timeout` 强杀；生产环境后续还将出现超过 80 页的扫描/混排 PDF，亟需系统性治理。
+3. **手动「立即执行跑批」全量重跑语义**：用户手动触发指定时间窗口跑批时，应对窗口内全部保单重新执行 PDF 对比，不受历史对比记录、任务状态与指纹去重限制；同时保持定时跑批的增量去重与跨批补齐机制不变，并完整保留历次历史记录以便独立查询追溯。
+4. **离线部署包复核重建与 Git 远端一致性同步**：复核并重新构建、校验最新 Linux x86_64 全量/增量离线部署包，确保代码、配置、依赖与部署文档完全一致，并将本地全部未推送提交同步至 `origin/main` 完成 SHA 与代码内容一致性核验。
+
+#### 二、架构设计与技术改造
+
+1. **批量任务数据库锁竞争与瞬时 503 治理**
+   - **两阶段无锁僵尸任务回收**：将 `recover_stale_running_jobs()` 改为先执行无锁只读查询检测是否存在 `updated_at < cutoff` 的候选项（正常轮询 99.99% 直接返回 `0`，彻底消除 `GET /api/v1/batch/jobs` 在 InnoDB `REPEATABLE READ` 下对活跃 `RUNNING` 任务加 `FOR UPDATE` 排他/间隙锁导致的锁等待或死锁）；仅在确有超时候选时，按主键 `id IN (...)` + `FOR UPDATE SKIP LOCKED`（非 SQLite 方言）定向收口。
+   - **读接口降级与触发后审计容错**：`GET /batch/jobs` 与 `GET /batch/ledger-reports` 通过 `_safe_recover_stale_running_jobs()` 包装机会性回收，遇瞬时锁异常仅告警回滚而不返回 `503`；`POST /batch/jobs` 在 `run_batch()` 已落库并拉起后台线程后，将 `record_audit_log()` 纳入 `_sqlite_write_guard` + `_commit_with_retry` 及容错捕获，避免审计提交瞬时争用把已运行的跑批误报为 `503`。
+   - **前端消除并发请求风暴**：`BatchJobsPanel.tsx` 在 `runBatch()` 乐观合入新建任务并避免 `setSelectedId` effect 与显式 `loadDetail()` 重复发出 8+ 并发查询；`loadDetail()` 在单个子请求瞬时失败时保留已有详情状态避免界面闪烁。
+2. **80+ 页长文档 OCR 遥测打通与动态超时治理**
+   - **打通 OCR 页数遥测与跨阶段粘性保留**：新增 `parse_ocr_progress_counts()`，在 `batch_pipeline.py`、`pdf_compare_store.py` 与 `ProgressStallTracker.observe()` 中统一提取并粘性保留 `ocrPagesTotal` 与 `completedPages`（修复此前 `scan_pages` 恒为 `0`、`per_scan_page_seconds` 实际失效及 OCR 结束切入 `match` 阶段后预算回缩的缺陷）。
+   - **OCR 阶段与总预算按页弹性伸缩**：`ocr` / `ocr_qr` 阶段 `stage_limit` 改为按 `stage_base + max(0, max_pages - 30) * per_extra_page_seconds + scan_pages * per_scan_page_seconds` 动态计算（受 `dyn_task_limit` 约束），同步修复 `batch_runner.py` 中 `compute_effective_batch_item_timeout()` 与 `_effective_timeout_for()` 计入粘性 `scan_pages`；将 `per_scan_page_seconds` 默认值由 `4.0s` 提升至 `8.0s`、硬上限 `hard_cap` 由 `900s` 提升至 `2400s`（40 分钟），同时保留 `progress_stall_timeout = 120s` 确保真正卡死进程 2 分钟内快速止损。
+   - **诊断文案去重**：修复 `_format_timeout_diagnostics()` 重复拼接 `单阶段执行超时（单阶段执行超时（...））` 的问题，并在超时详情中补充 `OCR页数`。
+3. **手动「立即执行跑批」全量重跑与定时增量隔离**
+   - **前后端契约**：前端 `BatchJobsPanel.tsx` 在「立即执行跑批」提交 `POST /api/v1/batch/jobs` 时显式携带 `force: true` 并更新提示语；后端 `_batch_run_admitted` 对手动时间窗口触发在未显式传入 `force=false` 时默认 `force=True`，定时任务（`trigger="SCHEDULE"`）及旧版无时间窗口调用维持 `force=False` 增量去重语义。
+   - **四条管道严格独立执行**：在 `qingcloud_local`、`qingcloud_oracle`、`qingcloud_mysql` 与 `legacy_s3_local` 扫描路径中，`force=True` 时跳过历史指纹去重且不混入/改写跨批 `WAITING_PAIR` 历史记录；每次重跑均独立新建 `BatchJobRow`、`BatchJobItemRow`、`PdfCompareTaskRow` 与 `VerificationRecordRow`，历史记录完整保留、独立可查。
+4. **Linux 离线部署包配置与文档对齐**
+   - 同步更新 `.env.example`、`deploy/env.example`、`docs/DEPLOY_OFFLINE_LINUX.md` 与 `scripts/build_civs_offline_packages.py`（`UPGRADE_MANIFEST.json` 的 `newEnvVarsToReview` 新增 `BATCH_ITEM_TIMEOUT_PER_SCAN_PAGE_SECONDS=8`、`BATCH_ITEM_TIMEOUT_MAX_SECONDS=2400`、`COMPARE_TIMEOUT_PER_SCAN_PAGE_SECONDS=8`、`COMPARE_TIMEOUT_MAX_SECONDS=2400`），核验 `deploy/offline-upgrade.sh` 与 `deploy/offline-rollback.sh` 备份替换清单与清单文件完全一致。
+
+#### 三、关键代码变更清单
+
+- `backend/app/services/batch_audit.py`：两阶段无锁 + `FOR UPDATE SKIP LOCKED` 僵尸任务回收。
+- `backend/app/api/v1/batch.py`：读接口机会性回收降级、触发后审计日志重试与容错、手动时间窗口默认 `force=True`。
+- `backend/app/services/execution_governance.py`：`parse_ocr_progress_counts()`、`ProgressStallTracker` OCR 进度识别与 `stage_limit` / `per_scan_page_seconds=8.0` / `hard_cap=2400.0` 动态预算。
+- `backend/app/services/batch_pipeline.py`、`backend/app/services/pdf_compare_store.py`：进度快照写入并粘性保留 `ocrPagesTotal` / `completedPages`。
+- `backend/app/services/batch_runner.py`：弹性超时计入粘性 `scan_pages`、修复超时文案重复前缀、四条管道 `force=True` 严格隔离跨批历史项。
+- `backend/app/core/config.py`、`.env.example`、`deploy/env.example`、`docs/DEPLOY_OFFLINE_LINUX.md`、`scripts/build_civs_offline_packages.py`：显式暴露并对齐长文档超时环境变量与离线升级清单。
+- `src/components/BatchJobsPanel.tsx`：手动跑批显式传 `force: true`、消除重复并发拉取与详情闪烁、更新交互说明。
+- `backend/tests/test_batch_db_resilience_and_ocr_timeout.py`：新增 8 项端到端与单元回归测试。
+
+#### 四、测试验证、离线包产物与远端同步验收结果
+
+| 验证项 | 实测结果 |
+|---|---|
+| 新增与核心治理测试（`test_batch_db_resilience_and_ocr_timeout.py` 等 4 套件） | **26 passed, 0 failed**（覆盖无锁 stale 回收、瞬时 DB 锁降级、`POST /batch/jobs` 审计容错、52 页/57 OCR 页原场景、80+ 页/160 OCR 页弹性预算、120s 真卡死止损、手动全量重跑与定时增量隔离） |
+| 扩展批量与可靠性回归套件（`test_batch_api.py` / `test_batch_pipeline.py` / `test_pdf_compare_and_batch_reliability.py` / `test_batch_time_window_boundaries.py` / `test_vendor_local_pdf_pipeline.py`） | **全部通过（0 failed）** |
+| 前端类型检查与生产构建 | `npx tsc --noEmit` **0 错误**；`npm run build` **PASS**（2.18s） |
+| Linux 离线全量包（基于干净提交 `2ee0f5d`，`dirty=False`） | `dist-offline/idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`529,680,525` B，1,870 文件，Bundle `1.0.0+04bc55e1c6c7`，SHA-256 `c14c5627af961613381c4fae09f8519ca0c295959fe62a84cd7c3fc9b91084cf`，`.sha256` 校验通过） |
+| Linux 离线增量升级包（基于干净提交 `2ee0f5d`，`dirty=False`） | `dist-offline/idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`62,083,334` B，1,760 文件，Bundle `1.0.0+8f92f57a5cd9`，SHA-256 `a44f2d4492dcff7d0c2321dfe0d3631c26c58ae75231662793e14acef61316e0`，`.sha256` 校验通过） |
+| Git 提交与远端一致性核验 | `main` 推送 `380d564..2ee0f5d` 至 `origin/main`；`LOCAL_HEAD == ORIGIN_MAIN == ls-remote = 2ee0f5d4929f7d82d2e33d998402ec9ba723d3ad`，`git diff HEAD..origin/main` 为 `0` 行差异 |
+
+---
+
+## 2026-12-16（周三）
+
+### 对比报告核心证据恢复、结论中文化、DESIGN.md 视觉统一与验收台账按批次重构
+
+#### 一、背景与改造目标
+
+1. 恢复对比报告中的「引擎差异与结构化证据」模块，仅统计和展示与核心对比矩阵字段直接相关的差异及结构化证据，排除无关噪声。
+2. 统一对比报告中「结论」与状态字段的中文表述（如 `match` → `一致`、`BOTH_DIFF` → `双端差异`、`PASS` → `一致`、`FAIL` → `不一致` 等），不改动底层状态定义。
+3. 将单笔与批量 HTML 对比报告视觉样式统一收口至 `DESIGN.md`（直角 `0px` 主容器与表格/KPI/差异框、仅徽章 `2px` 微倒角、四角建筑刻度、樱桃红 `#D2042D` 语义色、`≥ 12px` 字号底线）。
+4. 重构批量任务报告与验收台账展示逻辑：以批次为最小报告生成、归档与展示单位；前端验收台账新增「批量任务报告」主视图，支持按单日及日期范围检索、筛选、在线预览与导出完整批次报告，同时不影响单笔对比与核验明细功能。
+
+#### 二、关键代码变更
+
+- `backend/app/services/report_export.py`：新增 `filter_core_matrix_diffs`（按核心对比矩阵 `fieldKey` / `fieldLabel` / 差异值关联过滤并按 ID 去重）、`format_check_status_zh` / `format_verdict_zh` / `format_risk_zh` / `format_diff_type_zh` / `format_doc_type_zh` / `format_exec_status_zh` 统一中文化映射；抽取共享 `_SHARED_REPORT_CSS` 对齐 `DESIGN.md`；在单笔与批次报告中恢复核心矩阵相关的「引擎差异与结构化证据」并修正 `diffCoreFields` 统计口径。
+- `backend/app/services/batch_report.py`：在批次报告摘要中补充互不重叠的 `abnormalPolicies`、`passRate` 与 `totalCoreFieldsDiff` 对齐字段，确保统计口径与展示层完全一致。
+- `backend/app/api/v1/batch.py`、`backend/app/services/rbac_policy.py`：新增 `GET /api/v1/batch/ledger-reports`（支持 `date`、`dateFrom`、`dateTo`、`status`、`q` 及业务时区边界校验）与 `GET /api/v1/batch/jobs/{job_id}/ledger-report?inline=true` 在线预览支持，并纳入 RBAC 显式路由策略。
+- `src/components/BatchLedgerReportsSection.tsx`、`src/components/VerificationRecordsPanel.tsx`、`src/App.tsx`：新增验收台账「批量任务报告」主视图，按批次展示保单总数、一致数、差异数、异常数、通过率与核心差异数，支持单日/日期范围检索与 `z-50` 弹窗在线预览/导出完整报告，完整保留单笔核验明细与归档文件。
+
+#### 三、回归验证结果
+
+- 后端测试：`pytest backend/tests/test_batch_ledger_report.py backend/tests/test_track_s1_rbac_and_sessions.py backend/tests/test_track_a1_reliability.py backend/tests/test_track_b_audit_fixes.py backend/tests/test_batch_report.py`（29 passed），及全量 `batch_report / batch_ledger / report_export / rbac` 回归（19 passed）。
+- 前端校验：`npx tsc --noEmit` 通过，`npm test` 72/72 通过（含 `u1DesignGovernance.test.ts`），`npm run build` 生产构建通过。
+
+#### 四、同日补充修复（核心矩阵证据收紧、隔离子进程槽位泄漏与 AI 基座 HTTP 401 自愈）
+
+1. **核心矩阵证据严格收口（`backend/app/services/report_export.py`）**：收紧 `filter_core_matrix_diffs`，当核心对比矩阵存在时，未带 `fieldKey`/`fieldLabel` 的引擎差异仅关联到存在实际差异的核心矩阵字段，彻底避免全一致或正文偶然提及核心字段名时的无关差异混入。
+2. **PDF 隔离子进程启动握手与队列槽位防泄漏（`backend/app/services/pdf_compare_store.py`）**：
+   - 在 `_warm_compare_worker_loop` 与 `_WarmCompareSlot.ensure_started` 增加显式就绪握手与 30s 启动超时，子进程启动异常时快速失败并清理进程树，不再长期占满槽位。
+   - `_WarmComparePool.acquire` 增加超时与预热让出机制（真实对比任务到达时立即中止后台预热释放槽位），并将 `_WARM_POOL.acquire` 纳入 `GLOBAL_RESOURCE_GOVERNOR` 的 `try...finally` 保护，彻底消除 `当前活跃槽位 1/1` 泄漏引发的 120s 排队超时。
+3. **AI 基座场景调用 HTTP 401 自愈与诊断（`backend/app/services/model_scene.py`）**：
+   - 为 Token 缓存增加凭证指纹校验（`.env` 凭证变更自动失效旧 Token）。
+   - 正式场景调用（`matrix_review` / `final_verify`）在 `scene_call` 返回 HTTP 401 且刷新 Token 后仍被拒时，自动降级为仅携带 `token` Header（省略 `appId` Header）重试，成功即缓存该凭证的免 `appId` Header 偏好；若双模式均 401，输出包含 `getToken` 返回 `appId` 比对与平台授权检查的诊断提示。
+   - 回归验证：`pytest backend/tests/test_batch_ledger_report.py backend/tests/test_model_scene.py -k "core_matrix or 401 or ai_invocations_persist"`（7 passed）及 Windows 实机 `spawn` 隔离子进程握手验证通过。
+
+#### 五、同日 AI 401 复核、文档治理与 Linux 离线部署包重建校验
+
+1. **AI 基座 401 令牌过期与直调请求头对齐（`backend/app/services/model_scene.py`、`.env.example`、`deploy/env.example`、`docs/DEPLOY_OFFLINE_LINUX.md`）**：
+   - 核验 `scene_call` 返回 HTTP 401 或业务 `code=401` 时，由 `_review_locally` 触发 `_ensure_token(..., failed_generation=generation)` 清理旧令牌并以 `autoFlush=True` 重新调用 `/api/getToken` 刷新令牌后重试；排除 `token_fetch` 阶段无效循环；若刷新后因携带 `appId` Header 仍 401 则自动降级仅携带 `token` Header 并记住该凭证偏好。
+   - 对齐直调场景接口规范（仅需 `token` Header，无需附带 `appId` Header），将 `.env.example`、`deploy/env.example`、`docs/DEPLOY_OFFLINE_LINUX.md` 与 `scripts/build_civs_offline_packages.py` 中的推荐配置统一更新为 `MODEL_SEND_APP_ID_HEADER=false`。
+   - 全量 `pytest backend/tests/test_model_scene.py` 通过（37 passed）。
+2. **核心文档与前端更新日志同步**：同步更新 `DESIGN.md`、`PRODUCT.md`、`AGENTS.md`、`docs/development-log.md`，以及前端/后端「更新日志」种子 `src/data/roadmapSeed.ts`、`backend/app/services/roadmap.py`（`RM-20261216-01`）。
+3. **Linux x86_64 离线部署包重建与全量校验**：执行 `python scripts/build_idiff_offline_packages.py` 重新构建全量包与增量升级包，逐项校验外层 `.sha256`、内层 `SHA256SUMS`、`.sh` LF 行尾与 `0755` 权限、无 `.env/.data/.venv/.pdf/Docker` 泄漏、99 个 Linux wheels + Python 3.11.18 + PP-OCRv4 + `libgomp.so.1`（全量包）、`UPGRADE_MANIFEST.json` 与 `offline-upgrade.sh`/`offline-rollback.sh` 路径一致性，以及最新前后端产物完整性：
+
+| 包 | bundleVersion | 文件数 | 体积 | 归档 SHA-256 |
+|---|---|---:|---:|---|
+| full | `1.0.0+281c37c9725b` | 1870 | 505.1 MB | `994984e3bab017957b6b3cd38f96646d751461b391f0dbb9bdcede33c031bcee` |
+| upgrade | `1.0.0+74381a462f6b` | 1760 | 59.2 MB | `031fd058c5c05ffe0c591898a8d697659d39100e82b38bb564ab2d01eb6a826e` |
+
+#### 六、同日修复 AI 基座 `code=400` 场景参数个数不匹配
+
+1. **根因定位**：已发布场景提示词模板（`backend/app/prompts/scenes/audit.txt` 及 `docs/ai-base-scene-prompts.md`）仅定义了 **3** 个占位符（`{taskType}`、`{title}`、`{articleContent}`），但 `backend/app/services/model_scene.py` 的 `_matrix_params()` 默认发送了 **4** 个参数（多传了历史遗留的 `articleRefineContentLength`），导致 AI 基座平台参数个数校验不通过并返回 `code=400`（`【scene_rejected/scene_call】AI 基座场景业务失败（code=400）`）。
+2. **代码与文档修复**：
+   - `backend/app/services/model_scene.py`：默认 `promptParams` 严格收敛为与 `scenes/audit.txt` 一致的 3 个参数（`taskType`、`title`、`articleContent`），并保留可选环境变量 `MODEL_INCLUDE_CONTENT_LENGTH_PARAM=true` 兼容历史 4 参数场景；同时在 `code=400` 时输出明确的参数变量排查提示。
+   - `docs/ai-base-scene-prompts.md`：同步将参数表收敛为 3 项并注明对齐规则。
+   - `backend/tests/test_model_scene.py`：新增 `test_prompt_params_strictly_match_scene_audit_template_placeholders` 自动校验代码发送参数集合与 `scenes/audit.txt` 占位符集合完全一致，全量 `test_model_scene.py` 通过（38 passed）。
+
+#### 七、同日调整打印商 PDF 获取路径为部署服务器本地目录（`VENDOR_PDF_DIR`）
+
+1. **需求与改造范围**：
+   - **打印商 PDF**：不再通过 Oracle 查询获取，默认切换为 `BATCH_PIPELINE_MODE=qingcloud_local`，直接从可配置的部署服务器本地只读目录 `VENDOR_PDF_DIR`（`10.154.0.73` 默认 `/home/ruiapp/rzpdf/`）读取 `{保单号}.pdf`。
+   - **打印平台 PDF**：保持现有青云对象存储扫描、下载与缓存逻辑完全不变。
+   - **原有逻辑保留**：将原 Oracle 查询及获取逻辑注释停用，不删除代码以便后续随时恢复。
+2. **代码实现与异常处理**：
+   - 新增 `backend/app/services/vendor_pdf_loader.py`：实现 `check_vendor_pdf_dir`、`resolve_vendor_pdf_path`、`lookup_vendor_local_pdf`，覆盖目录不存在（`DIR_NOT_FOUND`）、目录/文件读取权限不足（`DIR_PERMISSION_DENIED` / `PERMISSION_DENIED`）、文件不存在（`NOT_FOUND` -> 标记 `SKIPPED` + `WAITING_PAIR` 支持补齐后跨批重配）、非法保单号与路径越界/符号链接逃逸（`INVALID_PATH`）、空文件/非 `%PDF-` 魔数/超限/损坏文件（`CORRUPTED_PDF`）的结构化异常处理与日志记录，严格只读不改动源文件。
+   - 更新 `backend/app/core/config.py`、`backend/app/services/batch_runner.py`、`backend/app/services/batch_pipeline.py`、`backend/app/api/v1/batch.py`、`src/types/batch.ts`、`src/components/BatchJobsPanel.tsx` 与 `.env.example` / `deploy/env.example` / `docs/DEPLOY_OFFLINE_LINUX.md`。
+3. **测试与交付**：新增 `backend/tests/test_vendor_local_pdf_pipeline.py`，全量回归 `test_vendor_local_pdf_pipeline.py` + `test_config_batch_settings.py` + `test_qingcloud_oracle_pipeline.py` + `test_oracle_batch_daily.py` + `test_batch_ledger_report.py`（35 passed）及前端 `tsc --noEmit` + `npm test`（72/72 passed），并重新构建校验 Linux 离线全量/增量部署包。
+
+---
+
+## 2026-12-15（周二）
+
+### 离线部署包重建校验：对齐 HEAD `51b670f`、增量清单与升级/回滚脚本
+
+#### 一、背景与目标
+
+上一轮 `dist-offline` 产物 `RELEASE.gitCommitSha` 仍为 `c94431d`（且 `dirty=true`），未覆盖后续工作台 UI 收口提交；增量包 `UPGRADE_MANIFEST.replacedPaths` 亦未列出升级脚本实际替换的 `docs` / `.env.example`。本轮按 `docs/DEPLOY_OFFLINE_LINUX.md` 全量重建并校验全量安装、增量升级与回滚路径。
+
+#### 二、已完成动作
+
+1. **打包脚本**：`scripts/build_civs_offline_packages.py`（经 `build_idiff_offline_packages.py` 入口）将 `UPGRADE_MANIFEST.replacedPaths` 与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 对齐，补入 `docs`、`.env.example`。
+2. **重建**：`python scripts/build_idiff_offline_packages.py`（含 `npm run build`），产物写入 `dist-offline/`。
+3. **文档**：`docs/DEPLOY_OFFLINE_LINUX.md` 明确增量包含 `.env.example`，并要求 `replacedPaths` 与升级/回滚脚本一致。
+4. **校验**：外层 `.sha256`、内层 `SHA256SUMS` 全量通过；`gitCommitSha=51b670f…`；99 wheels；无 `.env`/`.data`；升级包不含 wheels/OCR/Python 归档；前端含「高亮显示」与品牌栈、无「跨页重排流」。
+
+#### 三、产物指纹（最终包）
+
+| 包 | bundleVersion | 归档 SHA-256 |
+|---|---|---|
+| full | `1.0.0+970b40d3811b` | `56bf4d4742da86572ec515acd7c4826094c26af481399ccc248e9d62787d31ed` |
+| upgrade | `1.0.0+f845a54752d1` | `dc2c87b0983f00b973b661f4ca60ce135a3fa06a673e10e3821bdd539383a0a3` |
+
+> 说明：本轮工作区含未提交的打包/文档修正，故 `RELEASE.dirty=true`；`gitCommitSha` 已对齐 `51b670f5da379491990c161bd4529aa9e8ddcd6e`。内网正式冻结前可先提交修正再于干净检出重打一版。
+
+### 三栏 PDF 对比工作台顶栏收口：移除跨页重排流、高亮开关归位、缩放上限与按钮去图标
+
+#### 一、需求背景与改造目标
+
+针对双版 PDF 三栏语义对比工作台（`RealPdfDualViewer`）顶栏控件做一轮交互收口，降低视图切换噪音、把画布联动开关统一靠右，并补回可关闭的画布高亮控制：
+
+1. 删除视图态「跨页重排流」，视图模式收敛为「双栏页对照 | 视觉热力图」。
+2. 在「同步滚动」旁增加「高亮显示」开关（默认开启，仅双栏对照画布生效）。
+3. 画布放大比例上限由 `145%` 提升至 `200%`（下限仍为 `70%`）。
+4. 「同步缩放 / 同步滚动 / 高亮显示」三枚开关统一置于顶栏容器最右侧。
+5. 「本页核对 / 全部页核对 / 归档至验收台账」去掉装饰性前置图标（加载中仍保留旋转指示）。
+
+#### 二、技术改造与代码实现
+
+1. **视图态收敛（`src/components/RealPdfDualViewer.tsx`、`src/utils/viewerRegistry.ts`）**：
+   - `viewMode` 类型由 `'side' | 'reflow' | 'heatmap'` 收敛为 `'side' | 'heatmap'`；移除 `renderReflowPane`、`reflowAvailable` / `hasReflowOrMultiPageMatches` 前端引用及相关 lucide 装饰图标导入。
+   - `viewerRegistry` 中 PDF 双屏查看器 `supportedModes` 同步去掉 `'reflow'`。
+   - 热力图空态文案去掉「切回跨页重排流」引导，仅提示切回「双栏页对照」。
+2. **顶栏联动开关与缩放（`RealPdfDualViewer.tsx`、`src/index.css`）**：
+   - 新增本地状态 `highlightsOn`（默认 `true`），画布 `highlightsVisible = viewMode === 'side' && highlightsOn`。
+   - `setPaneZoom` 钳制范围改为 `Math.max(70, Math.min(200, …))`。
+   - 顶栏右侧 `.wb-bench-toolbar-sync`（`margin-left: auto`）并列「同步缩放 / 同步滚动 / 高亮显示」三枚 `GlassSwitch`；`.wb-bench-toolbar` 去掉仅靠 `space-between` 的隐式分栏，改为明确靠右钉住联动开关组。
+3. **核对 / 归档按钮去图标**：三枚主操作按钮改为纯文字；「本页核对 / 全部页核对」仅在 loading 时保留 `Loader2` 旋转指示。
+4. **规范同步（`DESIGN.md`、`AGENTS.md`）**：
+   - `DESIGN.md` 模块 4 与画布缩放契约、Change Log 同步记录：无「跨页重排流」、顶栏右侧三开关、缩放 `70%–200%`、核对/归档无装饰图标；侧栏继续不放「高亮差异」开关。
+   - `AGENTS.md` 通用文档 / 侧栏 UX 不变量同步：高亮由工作台顶栏「高亮显示」控制；双屏视图仅 `双栏页对照 | 视觉热力图`。
+
+#### 三、变更文件与验证说明
+
+| 路径 | 变更要点 |
+|---|---|
+| `src/components/RealPdfDualViewer.tsx` | 删 reflow 视图；加高亮开关；缩放上限 200%；三开关靠右；核对/归档去图标 |
+| `src/utils/viewerRegistry.ts` | PDF viewer `supportedModes` 去掉 `reflow` |
+| `src/index.css` | `.wb-bench-toolbar` / `.wb-bench-toolbar-sync` 靠右布局 |
+| `DESIGN.md` | 模块 4、缩放契约与当日 Change Log |
+| `AGENTS.md` | 侧栏高亮与视图态不变量 |
+
+本轮为前端工作台顶栏 UI/UX 收口，未改动 `backend/app/services/pdf_compare/*` 冻结引擎、协议或任务表；后端 Ground Truth / 多格式引擎回归未纳入本轮范围。前端以既有类型与设计规范对齐为准，待工作台实机点验：视图切换仅两态、高亮可关可开、缩放可达 200%、三开关靠右、三按钮无装饰图标。
+
+### 内网 AI 基座全链路修复与可观测性持久化、工作台 Agent 过程式进度、核心字段矩阵收敛及离线部署包复核重构
+
+#### 一、需求背景与改造目标
+
+1. **内网 AI 基座调用失败与监控空白排查修复**：公司内网 Linux 服务器（`/civs`，`deploy/offline-nohup.sh` 启动）部署后，调用公司瑞博士 AI 基座（`http://10.0.131.90`）在场景接口阶段返回 `HTTP 401`，且前端「AI 调用情况」无任何记录、「系统诊断」误判未配置，无法有效定位故障。需端到端审查配置加载、URL 归一化、鉴权请求头大小写、超时上限、异常捕获、数据库持久化及前端诊断展示，确保所有成功、失败及降级调用均可追溯，严禁使用模拟数据或测试桩。
+2. **双版文档对比工作台精简与 Agent 过程式实时进度**：
+   - 删除画布上方运行中进度文案；工作台元信息条仅保留「文档类型」与「文档标识」；删除顶部状态栏重复展示的「文档标识」。
+   - 在右侧「差异清单」区域，比对进行中以类似 AI Agent 的中文过程式时间线动态呈现任务读取、解析、分析、比对与结果生成各阶段的真实执行状态与操作摘要，严禁虚构进度。
+   - 切换公司 AI 基座应用标识为 `rizecore-aip`（真实密钥仅保存在本地/服务器 `.env`，绝不入库 Git）。
+3. **核心字段对照矩阵收敛与规范落盘**：从核心字段对照矩阵中移除「附加险保障表（`RiderSchedule`）」；完整梳理电子保单（16 项）与产品说明书（10 项）核心字段清单并形成 `docs/core-fields-reference.md`。
+4. **Linux 离线部署手册与离线包全面复核重构**：全面核对 `docs/DEPLOY_OFFLINE_LINUX.md`、打包脚本与运维脚本（全量安装、增量升级、版本回滚、`nohup` 与 `/civs → /idiff` 迁移），修正过时项并重新构建、校验全量与增量离线压缩包。
+
+#### 二、架构设计与技术改造
+
+1. **AI 基座协议对齐与精确请求头通道（`backend/app/services/model_scene.py`）**：
+   - 补齐 `.env` 兜底加载（测试环境自动禁用防污染）、`AI_*` 兼容环境变量别名，以及裸地址 `MODEL_BASE_URL` 自动补全 `/api/domain/call/` 与推导 `MODEL_TOKEN_URL`（`/api/getToken`）。
+   - 针对 Python `urllib.request` 会将自定义 HTTP 头自动 Title-Case（导致 `token` → `Token`、`appId` → `Appid` 触发内网网关 `401`）的问题，实现 `_ExactHeaderHTTPConnection` / `_ExactHeaderHTTPSConnection` 保留原始大小写线缆请求头，同时不破坏既有 `_HTTP.open` 测试钩子；新增 `MODEL_SEND_APP_ID_HEADER` 开关与 `MODEL_USER_INFO` 独立 `appId` 支持。
+   - 将 AI 场景调用默认超时由 `8s` 提升至 `30s`（环境变量上限 `120s`），并在 `workbench_settings.py` 自动升级历史默认值 `8.0 → 30.0`。
+   - 新增 `config_diagnostics()` 与 `diagnose_ai_base()`（含 DNS/TCP/getToken/场景调用分段探针，遇 `HTTP 401` 时自动执行携带与不携带 `appId` 头 A/B 诊断并输出脱敏排障建议）。
+2. **AI 调用全链路持久化与实时诊断（`ai_observability_store.py`、`main.py`、`governance.py`、`doctor_diagnose.py`）**：
+   - 在 `backend/app/main.py` 显式导入 `app.models.reliability` 确保 `ai_invocation_logs` 等表随 ORM 元数据注册。
+   - 在 `ai_observability_store.py` 新增幂等落库 `persist_ai_traces()`（按 `traceId` 去重、带 savepoint 防缺表崩溃）与 `list_persistent_ai_invocations()`，并接入同步/异步 PDF 比对（`pdf_compare_store.py`）、批量流水线（`batch_pipeline.py`）与终验接口（`api/v1/pdf.py`）；`llm_triage.py` 与 `final_verify.py` 在未配置、禁用、跳过、策略冲突等路径均补齐真实事件记录。
+   - `GET /api/v1/pdf-compare/ai-invocations` 融合数据库持久化台账与内存环形缓冲，同时返回 `invocations` 与 `items` 字段；新增 `POST /api/v1/governance/ai-probe`（管理员权限，已纳入 `rbac_policy.py`）供「系统设置 → 系统诊断」一键实测连通性与 401 排查；升级 `scripts/doctor_diagnose.py` 的 `--check ai` 分段输出。
+3. **工作台精简与真实 Agent 过程式进度（`pdf_compare_store.py`、`RealPdfDualViewer.tsx`、`App.tsx`、`AiObservabilityPanel.tsx`、`SystemDiagnosticsSection.tsx`）**：
+   - `pdf_compare_store.py` 的 `_write_progress` 与 `_public` 真实记录按时间顺序推进的 `progress.steps[]`（阶段名称、状态、百分比、耗时 `elapsedMs` 及真实操作明细 `updates[]`）。
+   - `RealPdfDualViewer.tsx` 删除画布上方进度文本、将元信息条收敛为仅保留「文档类型 / 文档标识」，并在右侧「差异清单」侧栏实现基于 `progress.steps[]` 的中文 Agent 过程式执行时间线；`App.tsx` 删除顶部状态栏重复的「文档标识」并修复登录态下自动拉取 `invocations ?? items`。
+   - `AiObservabilityPanel.tsx` 与 `SystemDiagnosticsSection.tsx` 修复状态计数与配置判断，展示 HTTP 状态码、重试次数、上游错误码、平台 traceId、接口路径、失败阶段与诊断提示，并集成「实测 AI 基座连通性」按钮与持久化调用日志检索表。
+4. **核心字段对照矩阵收敛与规范文档（`policy_contract.py`、`ai_matrix.py`、`final_verify.py`、`docs/core-fields-reference.md`）**：
+   - 移除电子保单核心字段矩阵中的 `RiderSchedule`（附加险保障表），保单核心字段收敛为 16 项、产品说明书保持 10 项；多附险明细差异继续由正文/表格比对层完整承载。
+   - 新建 `docs/core-fields-reference.md`，完整记录电子保单 16 项与产品说明书 10 项核心字段的 `fieldKey`、中文名称、默认关注状态、AI 出站脱敏标记、抽取归一化规则及 Fail-Closed 终验护栏。
+5. **Linux 离线部署手册、运维脚本与离线包复核重构（`docs/DEPLOY_OFFLINE_LINUX.md`、`scripts/build_civs_offline_packages.py`、`deploy/offline-upgrade.sh`、`deploy/offline-nohup.sh`）**：
+   - 修正部署手册中残留的 `civs` 服务名、`MODEL_APP_ID="aikb"`、`build_offline_bundle.py` 旧脚本名、缺失的 `20261214_0008` 迁移链及不存在的 `m0_intranet_readonly_checks.sql` 引用；补充 `MODEL_APP_ID="rizecore-aip"` / `MODEL_USER_INFO` / `MODEL_SEND_APP_ID_HEADER` / `MODEL_TIMEOUT_SECONDS` 配置示例、目录树中 `offline-nohup.sh` / `offline-upgrade.sh` / `offline-rollback.sh` / `core-fields-reference.md` 说明及 AI 401/超时/无日志排障条目。
+   - 打包脚本 `DEPLOY_DOCS` 纳入 `core-fields-reference.md`，`UPGRADE_MANIFEST.json` 纳入新增 AI 环境变量提示；`deploy/offline-nohup.sh` 兼容识别历史 `civs.pid`；`deploy/offline-upgrade.sh` 同步迁移范围提示至 `20261214_0008`。
+
+#### 三、测试验证与验收结果
+
+| 验证项 | 命令 / 范围 | 实测结果 |
+|---|---|---|
+| 后端 AI 基座、可观测性、RBAC、终验与核心矩阵回归 | `pytest`（`test_model_scene.py`、`test_ai_matrix_boundary.py`、`test_llm_triage_failed_trace.py`、`test_vision.py`、`test_track_s1_rbac_and_sessions.py`、`test_track_l1_logging_outbox_and_lifecycle.py`、`test_track_b_audit_fixes.py`、`test_track_b2_product_manual_and_llm.py`、`test_batch_verify.py`、`test_five_gaps_remediation.py`） | **PASS**（首批 66/66 + `RiderSchedule` 移除后 60/60 全部通过） |
+| 前端类型检查、单测、设计治理与生产构建 | `npm run check`（`tsc --noEmit` + `tsx --test` + `vite build`） | **PASS**（0 TS 错误，**72/72** 单测通过，`dist/` 构建成功） |
+| Linux x86_64 离线全量包 & 增量升级包构建与校验 | `scripts/build_idiff_offline_packages.py --skip-build` + 压缩包完整校验脚本 | **PASS**：全量包 `idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`1869` 文件 / 99 wheels / Python 3.11.18 / `bundleVersion=1.0.0+dc73e8c3ad01`）与增量包 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`1759` 文件 / `bundleVersion=1.0.0+af019e9a2052`）的 `.sha256`、`SHA256SUMS`、零违禁文件、`.sh` LF+`0755` 及最新源码校验全部通过 |
+| 公司内网 Linux 实机 AI 基座（`http://10.0.131.90`，`rizecore-aip`）联调与离线包实机安装验收 | 目标内网服务器 `/civs` 或 `/idiff` | **NOT VERIFIED**（待将新版离线增量包或全量包部署至公司内网 Linux 服务器后执行 `doctor.py diagnose --check ai --env-file .env` 及 Web「实测 AI 基座连通性」现场实测） |
+
+### IntelliDiff 信息架构、全局导航、工作台 UI/UX 系统化升级与运行环境问题修复
+
+#### 一、需求背景与改造目标
+
+- 基于 IntelliDiff 现有 6 大格式对比引擎（PDF、图片、纯文本、结构化数据 JSON/XML/YAML/CSV、Markdown、代码）与保险电子保单专项核验能力，全面重构信息架构、左侧全局导航与工作台交互，解决分组职责模糊、专业工作台格式选择冗余、标题装饰性图标干扰、大型网站式页脚占屏及跨任务恢复不便等问题。
+- 在严格保留既有品牌体系、六字体排版、Cut-Glass 视觉规范、冻结 PDF 引擎与单源任务/协议底座的前提下，提升桌面端复杂比对场景的操作效率、信息密度与长期可扩展性。
+
+#### 二、架构与信息架构设计
+
+1. **五组一体化导航与职责分层**：
+   - 独立主入口：**＋ 新建对比**（`/compare/new`），统一承接多格式上传、自动格式识别、兼容性校验与直接粘贴比对。
+   - **内容对比**：`PDF 对比`（`/`、`/compare/pdf`）、`图片对比`（`/compare/image`）、`文本对比`（`/compare/text`）、`结构化数据`（`/compare/structured`，统一覆盖 JSON/XML/YAML/CSV）、`Markdown 对比`（`/compare/markdown`）、`代码对比`（`/compare/code`）。
+   - **业务核验**：`保单核验`（`/verify/policy`，复用现有 PDF 引擎并自动锁定 `policy_contract` 策略）与 `批量核验`（`/batch-jobs`）。
+   - **任务中心**：`任务管理`（`/tasks`）、`历史记录`（`/tasks/history`）与保留独立双轨核算、回收站、审计与图文报告导出职责的 `验收台账`（`/verification-records`，兼容 `/analytics` 与 `/contracts`）。
+   - **系统管理**：`系统设置`（`/settings`，采用内部标签页收口配置与实时「系统诊断」）。
+   - **帮助与文档**：`使用指南`（`/help/guide`）、`实施指南`（`/guides`）、`更新日志`（`/roadmap`）、`关于系统`（`/help/about`）。
+2. **RBAC 权限联动与单一事实来源**：
+   - 通过 `src/utils/navPolicy.ts` 按 `viewer / reviewer / admin` 角色动态过滤新建入口与菜单分组（非 `admin` 隐藏系统管理，`viewer` 隐藏写入创建入口）。
+   - 「任务中心」直接读取统一任务接口 `/api/v1/compare/tasks`，「系统诊断」直接探测 `/api/v1/health`、`/api/v1/compare/capabilities` 与 `/api/v1/pdf/vision-health`，不新增重复任务表、引擎或接口。
+
+#### 三、技术改造与代码实现
+
+1. **左侧非覆盖式伸缩导航与五区壳层（`src/workbenchRoutes.ts`、`src/utils/navPolicy.ts`、`src/components/SidebarNav.tsx`、`src/components/AppShell.tsx`、`src/index.css`）**：
+   - 桌面端（`≥1024px`）采用非覆盖式 Flex 布局，展开 `240px` / 折叠 `64px`，`220ms cubic-bezier(0.22, 1, 0.36, 1)` 平滑过渡，并在过渡结束后自动派发 `resize` 事件通知画布、图表及查看器重算；折叠态仅展示图标与完整悬停提示；支持分组折叠状态持久化（`localStorage`）、`[` 键快捷切换侧栏与专注模式；窄屏（`<1024px`）保留 `248px` 抽屉导航并优化抽屉头品牌标题字号避免截断。
+   - 移除侧边栏底部的引擎状态文案，迁至「系统设置 → 系统诊断」集中展示真实探测状态。
+   - 新增全局快速跳转面板 `src/components/CommandPaletteModal.tsx`（`Ctrl+K` / `⌘+K` 触发，支持关键字检索、方向键与回车跳转）。
+2. **统一对比工作台与 P0/P1 实用功能（`src/components/MultiFormatWorkbench.tsx`、`src/utils/compareWorkbenchPrefs.ts`）**：
+   - 专业格式路由默认锁定对应引擎，移除冗余「格式路由」下拉（仅 `/compare/new` 保留路由选择；结构化数据工作台保留 JSON/XML/YAML/CSV 子格式选择）。
+   - 落地 **直接粘贴对比**（覆盖纯文本、JSON/XML/YAML/CSV、Markdown、代码，前端构造标准 `File` 复用同一 `/api/v1/compare/tasks` 引擎、安全守卫与证据协议）、**一键互换基准/目标**、**各格式参数自动记忆**（`intellidiff_compare_params_v1`）、**常用对比模板预设**、**最近对比恢复**与**一键重新比对**。
+3. **统一任务中心、系统诊断与帮助中心（`src/components/TaskCenterPanel.tsx`、`src/components/SystemDiagnosticsSection.tsx`、`src/components/HelpCenterPanel.tsx`、`src/components/WorkbenchSettingsPanel.tsx`）**：
+   - `TaskCenterPanel.tsx` 承接「任务管理」「历史记录」「待复核与差异」三态切换、格式/状态/关键字筛选，支持一键恢复结果至专业工作台与重新发起对比。
+   - `WorkbenchSettingsPanel.tsx` 升级为 7 个内部标签页（全部配置 / 核验字段 / 批量调度 / 忽略白名单 / 告警与推送 / AI 辅助 / 系统诊断），接入 `SystemDiagnosticsSection.tsx` 实时呈现后端 API、6 大格式引擎注册表与 AI 基座只读状态。
+   - `HelpCenterPanel.tsx` 提供实用型「使用指南」（三步上手、支持格式表、快捷键）与真实能力清单驱动的「关于系统」。
+4. **视觉精简与设计治理固化（`src/App.tsx`、各工作台与面板、`src/utils/u1DesignGovernance.test.ts`）**：
+   - 移除工作台页面大型网站式 `DirectoryFooter`，仅保留 `AppShell` 底部紧凑状态栏；移除 `MethodologyGuide` 遗留 `.dir-tray` 嵌套。
+   - 全站清除页面主标题、工作台标题及内容区章节标题前的装饰性图标 / `GlassIconBadge`（覆盖 `MultiFormatWorkbench`、`ComparisonJsonPanel`、`AiObservabilityPanel`、`EngineV31AuditPanel`、`AuditLogsModal`、`PageElementsInspector`、`MethodologyGuide` 及 `App.tsx`），并在 `u1DesignGovernance.test.ts` 固化防回归断言。
+
+#### 四、问题定位与修复
+
+1. **隔离子进程 PDF 比对报错 `AttributeError: 'DocumentSession' object has no attribute 'telemetry_snapshot'`**：
+   - **根因**：项目目录从 `Print-Platform` 重命名为 `IntelliDiff` 后，本地虚拟环境可编辑安装映射文件 `backend/.venv/Lib/site-packages/__editable___print_platform_api_1_0_0_finder.py` 与 `print_platform_api-1.0.0.dist-info/direct_url.json` 仍指向旧路径；当 `multiprocessing.get_context("spawn")` 启动隔离子进程时加载了旧路径的历史 `DocumentSession` 类，触发 Fail-Closed 报错拦截。
+   - **修复**：修正 `.venv` 可编辑映射与包元数据路径指向当前仓库 `backend/app`（不改动任何受保护 PDF 引擎源码），热池 `spawn` 子进程实测恢复正常。
+2. **浏览器提示 `Setting up fake worker failed: Failed to fetch dynamically imported module: .../pdfjs/pdf.worker.min.mjs`**：
+   - **根因**：自动化验证后临时服务停止导致已打开页面拉取 Worker 失败；同时核验确认 `dist/pdfjs/pdf.worker.min.mjs` 产物完整且后端 `main.py` 正确以 `application/javascript` 托管 `/pdfjs/`。
+   - **修复**：重启本地服务并完成双 PDF 上传、PDF.js Worker 客户端渲染与后端隔离子进程比对全链路实测。
+
+#### 五、测试验证与验收结果
+
+| 验证项 | 实测结果 |
+|---|---|
+| TypeScript 类型检查 / 前端单测 / 生产构建 | `tsc --noEmit` 0 错误；`npm test` **72/72 PASS**（含 RBAC 过滤、直接粘贴构造、模板预设、无装饰标题 Icon 与无大型 Footer 守卫）；`vite build` **PASS**（1.80s） |
+| 实机浏览器 4 视口布局与功能验收（`1920×1080` / `1440×900` / `1280×800` / `768×900`） | 全部 **PASS**：侧栏 `240px ↔ 64px` 非覆盖同步伸缩、0 横向溢出、0 控制台错误、0 失败请求；文本直接粘贴比对（`90 → 180` 检出 `FAIL`）、基准/目标互换、任务中心恢复、保单核验、系统诊断（6 大引擎在线）、帮助页及 `248px` 窄屏抽屉全部通过 |
+| 双 PDF 上传与隔离子进程端到端验收（`http://127.0.0.1:18011/`） | **PASS**：`/pdfjs/pdf.worker.min.mjs` 返回 `HTTP 200`、双屏 `<canvas>` 完整渲染无 Worker 报错；异步任务 `PC-71701ED0`（`spawn` 隔离子进程）1.4s 完成，准确输出裁定 `不一致 (FAIL)` 与差异标记 `DIFF-0001`（`90 days` vs `180 days`），无 `telemetry_snapshot` 异常 |
+| 核心文档与站内更新日志同步 | 同步更新 `DESIGN.md`、`PRODUCT.md`、`ARCHITECTURE.md`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/development-log.md` 及 `src/data/roadmapSeed.ts` / `backend/app/services/roadmap.py`，受保护冻结文件零改动 |
+
+### IntelliDiff 全系统品牌更名、离线双包重打、GitHub 仓库重命名与更新日志收口（`已完成` · `main` `05febae` · 远程仓库 `IneffableGS/IntelliDiff`）
+
+- **统一品牌命名规范**：全系统旧称（「瑞智核芯 • 通用文档比对」「瑞智核芯 • 电子保单核验」「CIVS」「Print-Platform」）统一规范为：中文全称 **瑞智核芯 • 智核比对**（品牌前缀 `瑞智核芯`，中文简称 `智核比对`）、英文全称 **IntelliDiff**（英文简称 `IDiff`，英文品牌全称 `RZCore · IntelliDiff`）、远程仓库 `IneffableGS/IntelliDiff`、目标本地目录 `D:\IntelliDiff`。
+- **全系统品牌改造与兼容保护**：
+  - **前端与治理单测**：更新 `index.html`、`metadata.json`、`package.json`、`LoginPage.tsx`、`SidebarNav.tsx`、`DirectoryPrimitives.tsx`、`MultiFormatWorkbench.tsx`、`UnifiedDiffInspector.tsx`（报告标题及 `intellidiff-` 导出文件前缀）、`unifiedCompare.ts`、`AppShell.tsx`；在 `u1DesignGovernance.test.ts` 新增品牌命名治理单测防止旧品牌文案回流；同步清理前端「更新日志」中无工作内容的空日期占位（移除 `ROADMAP_ARCHIVE_GAP_DATES` 渲染逻辑与「资料待补」空日提示，仅展示有实际工作记录的日期）。
+  - **后端展示、通知与导出**：更新 `main.py` OpenAPI 标题、`alert_notify.py` 邮件主题前缀 `[IntelliDiff]` 与系统署名、`report_export.py` HTML 证据报告标题、`pdf_engine.py` 引擎展示名、`backend/pyproject.toml`、`prompts/scenes/{audit,recognize}.txt`、`docs/ai-base-scene-prompts.md` 及 `test_alert_email.py`；修复原工作区错名文件 `backend/app/models/compare (1).py` → `compare.py`。
+  - **工程脚本与 Linux 离线部署（统一至 `/idiff` 与 `idiff`）**：更新 `start.{bat,ps1,sh}`、`scripts/doctor.py`、`deploy/offline-*.sh`、`deploy/service-port.py`、`deploy/install-oracle-thick.py`、`.env.example`、`deploy/env.example`，新增 `deploy/idiff.service`（`/idiff` + `idiff.service` + `idiff.pid`）与主打包入口 `scripts/build_idiff_offline_packages.py`（保留 `build_intellidiff_offline_packages.py` 与 `build_civs_offline_packages.py` 兼容委托），离线包统一命名为 `idiff-1.0.0-linux-x86_64-offline-{full,upgrade}.tar.gz`，并在 `docs/DEPLOY_OFFLINE_LINUX.md` 补齐 `/civs` → `/idiff` 完整迁移方案；完整保留 `civs_session`/`civs_csrf` Cookie、`civs_svc_` 令牌、`civs-aead-v1` 加密上下文、`civs_sidebar_collapsed` 键及既有环境变量/数据库结构。
+  - **核心文档同步**：更新 `README.md`、`PRODUCT.md`、`DESIGN.md`、`ARCHITECTURE.md`、`AGENTS.md`、`ROADMAP.md`、`docs/DEPLOY_OFFLINE_LINUX.md`、`docs/development-log.md`、`src/data/roadmapSeed.ts` 与 `backend/app/services/roadmap.py`；不创建 `CLAUDE.md`，保留 `.claude/launch.json`，不追溯篡改历史归档与 ADR。
+- **验证与验收结果**：
+  - **受保护冻结资产零改动**：改造前后对 `backend/app/services/pdf_compare/`、`backend/app/services/execution_governance.py`、`backend/tests/ground_truth/baseline/` 共 **96 个文件**逐一比对 SHA-256，确认 **0 字节改动**。
+  - **前端与构建**：`npm run typecheck` **0 错误**、`npm test` **70/70 PASS**、`npm run build` **PASS**（1.73s）。
+  - **后端测试**：品牌相关套件（`test_prompts` / `test_alert_email` / `test_linux_service_port` / `test_startup_doctor` / `test_roadmap`）**21 passed, 3 skipped, 0 failed**；全量 `pytest backend/tests` **514 passed, 4 skipped**（其余 9 项为改造前未提交 Phase 1–4 演进引入的宿主机 `.venv` 既有差异，与本次更名无关）。
+  - **实时浏览器界面核验（`http://127.0.0.1:8019`）**：`/login` 标题与技术支持弹窗、登录后侧边栏与页脚、`/roadmap` 2026-12-15 条目、`/docs` OpenAPI 标题全部 **5/5 实机核验通过**。
+  - **新版离线部署双包（基于提交 `05febae`，已清理废弃 `civs-1.0.0-*` 旧包）**：
+    - 全量包：`dist-offline/intellidiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`529,629,369` B，1,866 文件，Bundle `1.0.0+628331d5cb03`，SHA-256 `686afbcc547dcec3a598bf057b62eb8fa7ee1c47e71f9bc81b7b1ef4e642f39d`）。
+    - 增量包：`dist-offline/intellidiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`62,033,911` B，1,756 文件，Bundle `1.0.0+aedd48c720ea`，SHA-256 `d32d2d142ba505571ade475581f8a6eb1fe1a0acc5253f973877746ec8a3ba44`）。
+- **Git 同步与本地目录**：远程仓库已重命名为 `IneffableGS/IntelliDiff`，`origin` 已切换至 `https://github.com/IneffableGS/IntelliDiff.git` 并推送 `main`（`05febae`）；本地 `.env` 路径已预先更新至 `D:/IntelliDiff/...`（待关闭当前 IDE 工作区后执行目录重命名与 `git worktree repair`）。
+
+---
+
+## 2026-12-14（周一）
+
+### Phase 4 全系统独立事实审计、准确性评估、性能优化、安全治理与 RC 发布候选建设
+
+#### 一、实际完成范围与核心度量
+
+1. **多格式 Ground Truth 基准体系与准确性提升**：
+   - 新增版本化多格式 Ground Truth 清单 `backend/tests/ground_truth/multi_format/manifest.json` 与自动化评测套件 `backend/tests/test_multi_format_accuracy_and_security.py`（覆盖全部 8 种非 PDF 格式共 **48 组确定性用例**，涵盖正常语义、边界容错、Fail-Closed 与安全攻击 PoC）。
+   - **修复前 vs 修复后实测对比**：通过用例 `29/48 → 48/48`（0 崩溃），Precision `0.8696 → 1.0000`，Recall `0.7692 → 1.0000`，F1 `0.8163 → 1.0000`，FPR `0.2727 → 0.0000`，FNR `0.2308 → 0.0000`，Verdict Agreement `0.7500 → 1.0000`，Coverage Accuracy `0.8958 → 1.0000`，Location Accuracy `0.7692 → 1.0000`，Evidence Completeness `0.7692 → 1.0000`，Fail-Closed Effectiveness `0.5455 → 1.0000`。
+2. **全引擎算法缺陷、安全漏洞与架构治理收敛（16 个后端与服务端文件）**：
+   - **纯文本（`text_common.py`、`text_engine.py`）**：二进制伪装 Fail-Closed `INCOMPLETE`、严格模式末尾换行与 `"NONE"` 行尾符差异、段落模式空白规范化、行移动检测规范化、$O(N)$ 首尾剪枝与 `413` 体积预算守卫。
+   - **结构化数据（`structured_engine.py`、`json_engine.py`、`xml_engine.py`、`yaml_engine.py`、`csv_engine.py`）**：JSON 64 位整数 `Decimal` 精确对比、`MAX_JSON_DEPTH = 128` 与 `by_key` 重复键告警；XML 全量 `DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION` 拦截、完整子树 SHA-256 与混合内容 `.tail` 差异、`MAX_XML_DEPTH = 128`；YAML 引号感知流式解析、PyYAML `_StrictSafeLoader` 与回退解析器统一 `MAX_YAML_DEPTH=64`/`MAX_YAML_NODES=20000` 炸弹守卫、补齐 `ignoreKeyOrder`/`numericTolerance`/`unordered` 选项；CSV 重复表头消歧、参差行溢出列检测、重复主键跳过行记入 `uninspected` 与公式前缀注入检测（`stats.formulaCellCount` + `security/formula_risk`）。
+   - **图像视觉（`image_engine.py`）**：PNG IDAT 有界流式解压拦截压缩炸弹（Fail-Closed `INCOMPLETE`）、`bytearray` 切片 RGB/Gray 转 RGBA、同行字节快路、大图步进 SSIM、全透明像素视觉等价与 `strict_pixel` 容器字节差异说明。
+   - **Markdown（`markdown_engine.py`）**：剔除控制字符的白名单 URL 校验、GFM 表格单元格内联安全扫描、预转义拦截 `<script|iframe|svg|math|object|embed|style|form>` 与 `on*`/`srcdoc`/`formaction` 属性、标题层级与代码块语言键、真实链接/图片行号与 $O(N)$ 剪枝。
+   - **多语言代码（`code_engine.py`、`base_native.py`）**：Python 三引号多行字符串注释剔除、AST 默认参数/装饰器/模块常量捕获与确定性 SHA-256 `bodyDigest`、语法降级强制 `REVIEW_REQUIRED`、`O(T)` Token 首尾剪枝。
+   - **平台解耦与资源背压（`resource_guard.py`、`formats.py`、`task_model.py`、`service.py`、`cli_runner.py`、`server.ts`）**：新增 `resource_guard.py` 按 `ResourceProfile` 执行体积/超时/并发槽位控制；解除 `formats.py` 对 `code_engine.py` 的反向依赖；`server.ts` 补齐 3 项安全响应头、13 处 RBAC 角色守卫、4 类接口字段白名单（防批量赋值）、并发上限 `4`（`429`）与 `504` 超时处理。
+3. **性能优化实测（`backend/scripts/benchmark_multi_format.py`，5 轮独立计时 + 峰值内存分离测量）**：
+   - 图像 Large P50：`912.67ms → 62.75ms`（**14.54×**），Medium P50：`267.71ms → 31.58ms`（**8.48×**）；
+   - 代码 Large P50：`874.48ms → 125.75ms`（**6.95×**），Medium P50：`96.76ms → 30.37ms`（**3.19×**）；
+   - Markdown Large P50：`474.13ms → 179.14ms`（**2.65×**）；
+   - 文本/JSON/YAML/CSV 同步提速 **1.02×–1.94×**，所有 24 组规模组合 P95 均低于 `185ms`、峰值内存低于 `6.9 MiB`。
+4. **前端 UI/UX 优化与 6 个零引用死文件清理**：
+   - `MultiFormatWorkbench.tsx` 补齐 `REVIEW_REQUIRED` 样式与双槽拖拽上传反馈；`TextDiffViewer.tsx` / `StructuredDataViewer.tsx` / `MarkdownDiffViewer.tsx` / `UnifiedDiffInspector.tsx` 落地差异点击居中滚动、大文件渐进窗口渲染与 CSV 公式风险中性警示条。
+   - 删除 6 个经全库检索零引用的历史死文件（`BatchSimulator.tsx`、`ContractViewer.tsx`、`DiagnosticWorkbench.tsx`、`DiffTable.tsx`、`XmlInspectorModal.tsx`、`workspacePanelState.ts`）并同步更新 `DESIGN.md`。
+5. **文档同步、更新日志对齐与 20 章节 RC 验收报告**：
+   - 同步更新 8 份核心文档（`PRODUCT.md`、`DESIGN.md`、`ARCHITECTURE.md`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/DEPLOY_OFFLINE_LINUX.md`、`docs/development-log.md`），产出 20 章节独立审计与 RC 报告 `docs/proposals/multi-format-platform/PHASE_4_AUDIT_AND_RC_ACCEPTANCE_REPORT.md`，并同步更新前端「更新日志」`src/data/roadmapSeed.ts` 与后端 `backend/app/services/roadmap.py`（补齐 `RM-20261214-01` 至 `RM-20261214-05`，确保前端页面与开发日志一致）。
+
+#### 二、本轮实际验证结果
+
+| 验证项 | 命令 / 方式 | 实测结果 |
+|---|---|---|
+| 后端语法编译与全部单元测试（协议 + 引擎 + 48 用例 Ground Truth & 安全 PoC） | `python3 -m py_compile ...` + `python3 -m unittest ... -v` | **PASS**（43/43 测试、48/48 GT 用例，2.581s，0 崩溃） |
+| 依赖安全审计 | `bun audit` | **PASS**（239 包，0 漏洞） |
+| 隔离 SQLite DDL / CRUD / 回滚验证 | 内存 SQLite 复现 `compare_tasks`（`20261214_0008`） | **PASS**（`SQLITE_DDL_CRUD_ROLLBACK=OK`） |
+| 前端单测与 Cut-Glass 设计治理测试 | `npm test` | **PASS**（69/69，0 失败） |
+| 前端 TypeScript 检查与 Vite 生产构建 | `tsc --noEmit` (`lint_applet`) + Vite build (`compile_applet`) | **PASS**（0 错误） |
+| 实机运行中 HTTP E2E（含安全头 / 401 / CSRF 403 / 5 格式对比 / 复核 / 防批量赋值） | 实测 `http://localhost:3000/api/v1/*` | **PASS**（全项断言通过并恢复预览存储） |
+| 受保护 42 文件（PDF 引擎 + 治理 + Baseline GT）零字节校验 | 42 文件联合哈希与原始时间戳核验 | **PASS**（42 文件 0 字节改动，无 `CLAUDE.md`，保留 `.claude/launch.json`） |
+
+#### 三、诚实披露的 Phase 5 宿主机/内网阻塞项
+
+- 因当前容器为无 `.git`、无 `backend/.venv`（无 FastAPI/SQLAlchemy/Pillow/OpenCV/PyYAML/PyMuPDF 轮子）、无 Chromium 与无 `public/fonts`/`backend/vendor/paddleocr` 的受限预览沙箱，**Offline Deployment Readiness**（宿主机离线 `.tar.gz` 组装与目标机安装）与 **Production Release Readiness**（真实 Git 仓库 `D:\Print-Platform` 血缘、宿主 `.venv` 全量 `pytest`、MySQL Alembic 实库升降级与 4C/8G/30s 真实保单内网实测）严格标记为 **`BLOCKED`**，已附完整 Phase 5 可执行命令清单。
+
+### Phase 2–3 全量多格式对比引擎与专业前端工作台建设
+
+#### 一、实际完成范围
+
+1. **Phase 2A：纯文本与结构化数据对比引擎（`text_v1` + `structured_v1`）**
+   - 新增 `backend/app/services/compare_engines/base_native.py`、`text_common.py`、`text_engine.py`、`json_engine.py`、`xml_engine.py`、`yaml_engine.py`、`csv_engine.py`、`structured_engine.py`。
+   - **TXT（`text_v1`）**：支持 UTF-8/BOM/GB18030/Latin-1 编码检测、行尾符识别、行级对齐与行内字符级 diff、空白/空行/大小写/行尾符过滤、文件截断与二进制 Fail-Closed 保护。
+   - **JSON / XML / YAML / CSV（`structured_v1`）**：覆盖 JSON 路径级递归语义树与数值精度/数组对齐、XML 安全解析（显式拒绝 `<!DOCTYPE`/`<!ENTITY` 防 XXE）、YAML 安全解析（优先 `PyYAML SafeLoader`，无 PyYAML 时走纯 Python 安全子集并内置流式/块级别名展开节点上限 `MAX_YAML_NODES=60000` 防 Billion Laughs 炸弹）、CSV/TSV 表格按表头与主键列对齐。
+2. **Phase 2B：图片对比引擎（`image_v1`）**
+   - 新增 `backend/app/services/compare_engines/image_engine.py`：支持 PNG/JPEG/BMP/TIFF/WebP 魔数校验与尺寸/模式解析；零依赖纯 Python 原生解码 PNG/BMP，已装 Pillow/OpenCV 时自动启用全格式像素分析；输出像素差异占比、容差掩码、差异包围框与可视化差异高亮图（base64 data URI，严格无外链）；对无法完整像素解码的退化场景严格执行 Fail-Closed（绝不静默返回 `PASS`）。
+3. **Phase 3A：Markdown 文档对比引擎（`markdown_v1`）**
+   - 新增 `backend/app/services/compare_engines/markdown_engine.py`：同步输出源码行级差异、Markdown 结构区块树（标题/段落/列表/表格/围栏代码块/引用/分隔线）与严格白名单 XSS 清洗后的安全 HTML（过滤 `<script>`、`<iframe>`、`on*` 事件与 `javascript:` / `data:` 危险协议）。
+4. **Phase 3B：多语言代码对比引擎（`code_v1`）**
+   - 新增 `backend/app/services/compare_engines/code_engine.py`：纯静态只读分析（绝不执行待对比代码），支持 Python 原生 `ast` 符号提取（类/函数/签名/装饰器/导入）以及 Java / TypeScript / JavaScript / SQL / Go / Shell / HTML / CSS / C / C++ 的轻量结构化符号与注释/空白感知对比。
+5. **平台统一执行桥接与安全边界**
+   - 更新 `backend/app/services/compare_platform/{formats,registry,service}.py` 与 `backend/app/api/v1/compare.py`，新增 `backend/app/services/compare_platform/cli_runner.py` 供 `server.ts`（嵌入节点 API 模式，配合 `multer` 与隔离临时目录 `.data/tmp`）通过 `execFile('python3', ...)` 真实调用 5 个 Python 原生引擎，实现开发与预览环境下 100% 真实引擎端到端运行（非前端 Mock）。
+6. **前端 5 套 Cut-Glass 专业查看器与统一工作台**
+   - 新增 `src/utils/compareApi.ts`、`src/components/MultiFormatWorkbench.tsx` 以及 `src/components/viewers/{UnifiedDiffInspector,TextDiffViewer,StructuredDataViewer,ImageDiffViewer,MarkdownDiffViewer,CodeDiffViewer}.tsx`。
+   - 更新 `src/types/unifiedCompare.ts`、`src/utils/viewerRegistry.ts`、`src/workbenchRoutes.ts`、`src/components/SidebarNav.tsx`、`src/App.tsx`：启用全部 6 个格式路由与查看器（`pdf` / `image` / `text` / `markdown` / `structured_data` / `code`），保留 `RealPdfDualViewer` 与既有 PDF 保险/产品说明书工作台 100% 无损；为所有非 PDF 格式内置纯离线示例生成（含客户端零依赖合法 PNG 生成器）、动态格式参数面板、实时任务历史与统一差异侧栏联动。
+7. **测试中发现并即时修复的真实缺陷**
+   - 修复 `structured_engine.py` 中 `primaryKey` 为字符串数组（如 `["id"]`）时被 `str()` 拼接为 `"['id']"` 导致主键匹配失效的缺陷。
+   - 修复 `yaml_engine.py` 纯 Python 回退解析器未展开流式容器（`[*prev, *prev]`）别名且未计入节点上限的 Billion Laughs 防护漏检，现确定性拦截并返回 `INCOMPLETE`。
+   - 修复 `StructuredDataViewer`、`CodeDiffViewer`、`MarkdownDiffViewer` 中 `useMemo` 位于提前 `return` 之后违反 React Hooks 规则的问题。
+8. **核心文档同步与交付报告**
+   - 同步更新 `PRODUCT.md`、`DESIGN.md`、`ARCHITECTURE.md`、`AGENTS.md`、`ROADMAP.md`、`README.md`、`docs/DEPLOY_OFFLINE_LINUX.md` 与 `docs/development-log.md`，并产出 11 章节交付报告 `docs/proposals/multi-format-platform/PHASE_2_3_IMPLEMENTATION_REPORT.md`。
+
+#### 二、本轮容器内实际验证结果
+
+| 验证项 | 命令 / 方式 | 实测结果 |
+|---|---|---|
+| 后端全部引擎/平台/API 语法编译 | `python3 -m py_compile backend/app/services/compare_engines/*.py backend/app/services/compare_platform/*.py backend/app/api/v1/compare.py` | **PASS**（退出码 0） |
+| 后端协议与 Phase 2–3 全引擎单测（含 XXE/YAML 炸弹/XSS/PNG 像素/Python AST/CLI 端到端） | `python3 -m unittest backend/tests/test_compare_platform_protocol.py backend/tests/test_compare_engines_phase2_3.py -v` | **PASS**（40/40，0.434s） |
+| 前端单测与 Cut-Glass 设计治理测试 | `npm test` | **PASS**（69/69，0 失败） |
+| 前端类型检查与生产构建 | `tsc --noEmit` (`lint_applet`) + Vite build (`compile_applet`) | **PASS**（0 错误） |
+| 实机开发服务器 HTTP 联调探针 | `GET /`、`GET /api/v1/health`、`GET /api/v1/auth/bootstrap-status`、未登录 `GET /api/v1/compare/capabilities` | **PASS**（200 / 200 / 200 / 401 默认拒绝 RBAC 生效） |
+| 受保护 PDF 引擎、治理模块与 Frozen Ground Truth 0 字节校验 | 42 个受保护文件联合 SHA-256 核对 | **PASS**（`PROTECTED_COUNT=42 MANIFEST_SHA256=35076a272d4befa2cfd288a7bff97aa9aa84f02f8fda9a37d9bab626bc7b9ed2`，0 字节改动） |
+
+#### 三、保留的未验证边界（留待 Phase 4–5 集中验收）
+
+- Phase 0–1 既有的生产发布门禁（Gate 0–3：真实 Git 仓库 `D:\Print-Platform` 提交与 `1bce595` 血缘核验、宿主机完整 `backend/.venv` 全量 `pytest` 与 Pillow/OpenCV/PyYAML 实测、Alembic 实库升降级、离线压缩包重构与内网实机/4C8G30s 保单性能验收）**全部如实保留为 `BLOCKED`**，不在本阶段越权放行。
+
+### Phase 0–1 独立事实审计、P0/P1 缺陷收敛与跨语言契约核验
+
+#### 一、独立审计与缺陷修复摘要
+
+针对 `docs/proposals/multi-format-platform/PHASE_0_1_IMPLEMENTATION_AND_ACCEPTANCE_REPORT.md` 开展不预设信任的源码级独立事实审计，完整保留原报告不覆盖，并产出 20 章节独立审计与验收报告 `docs/proposals/multi-format-platform/PHASE_0_1_INDEPENDENT_AUDIT_AND_ACCEPTANCE_REPORT.md`。本轮共定位并修复 **3 项 P0、4 项 P1、3 项 P2 缺陷**：
+
+1. **P0 缺陷收敛（后端协议、复核闭环与 RBAC 路由矩阵）**：
+   - **P0-01**：修复 `backend/tests/test_track_s1_rbac_and_sessions.py` 中硬编码路由总数 `93` 与实际 `101`（`79 + 2 E0 + 5 S1 + 7 L1 + 8 P1A`）的必挂回归，同步更新 `rbac_policy.py` 与 `docs/audit/API_ROUTE_PERMISSION_MATRIX.md`。
+   - **P0-02**：修复 `PATCH /api/v1/compare/tasks/{id}/diffs/{diffId}` 将统一复核状态直传 `pdf_compare_store.set_review()` 导致的 HTTP 400 崩溃与 `"rejected"` 读回静默变 `"pending"` 缺陷；在 `protocol.py` / `pdf_engine.py` / `service.py` 补齐双向状态映射、严格入参校验及不改写不可变证据的复核投影。
+   - **P0-03**：修复 `protocol.py` 与 `src/types/unifiedCompare.ts` 未按真实 Engine v3.1 输出（`{x0,y0,x1,y1}` 坐标字典、`diffType`/`risk`/`method`/`fieldLabel`/`evidence.reason`、`coverage-contract-v3.1` 结构化 `coverageCompleteness` 字典）解析导致坐标丢失与 `completeness == "unknown"` 漏放 `PASS` 的 Fail-Closed 漏洞；同步将 `UnifiedLocation` 扩展覆盖全部 8 类规划格式（PDF/TXT/Markdown/JSON/XML/CSV/Image/Code）。
+2. **P1 缺陷收敛（DDL、打包脚本、服务编排与前端诚实状态）**：
+   - **P1-01**：在 `docs/mysql-schema.sql` 补齐 `compare_tasks` 建表 DDL 与索引，并通过 AST 自动化测试与 `models/compare.py`、`schema_contract.py` 绑定一致。
+   - **P1-02**：修复 `scripts/build_civs_offline_packages.py` 移除已归档失效的 `docs/architecture.md`、改为打包根目录 `ARCHITECTURE.md` 并在 `UPGRADE_MANIFEST.json` 补全 `20261214_0008` 迁移版本。
+   - **P1-03**：优化 `compare_platform/service.py`：消除 `list_tasks()` N+1 查询并统一 verdict 归一化、为 `create_task()` 增加异常回滚与孤儿 PDF 任务异步取消补偿、为 `cancel_task()` 与元数据同步补齐状态机终态守卫。
+   - **P1-04**：在 `src/App.tsx` 引入显式 `capabilitiesStatus`（`'loading' | 'live' | 'fallback_offline' | 'denied'`）并透传至 `AppShell` / `SidebarNav`，移除侧栏硬编码“PDF 引擎 v3.1 已就绪”；将移动端抽屉宽度由 `w-[256px]` 对齐至 `DESIGN.md` 的 `w-[248px]`；将 `adaptPdfTaskToUnifiedResult()` 展示投影接入底栏状态条（同时纠偏上一条日志中桌面侧栏宽度 `220px / 60px` 误写，实际规范与代码均为 `240px / 64px`）。
+3. **P2 文档口径收敛**：
+   - 修正 `docs/DEPLOY_OFFLINE_LINUX.md` 第 109 行 `92 → 99` wheel 口径并补充 `alembic downgrade` 破坏性删除 `compare_tasks` 警告与 Oracle 只读边界；明确 `PRODUCT.md` 第 15 行 Phase 2 与 Phase 3 格式顺序。
+
+#### 二、本轮容器内实际验证结果
+
+| 验证项 | 命令 / 方式 | 实测结果 |
+|---|---|---|
+| 后端 15 个核心与测试文件语法编译 | `python3 -m py_compile ...` | **PASS**（15/15） |
+| 后端统一协议 / 真实 Engine v3.1 / 8 格式锚点 / MySQL DDL 单测 | `python3 -m unittest backend/tests/test_compare_platform_protocol.py -v` | **PASS**（19/19，0.125s） |
+| Python vs TypeScript 跨语言协议一致性对比 | 同一真实 Engine v3.1 JSON 样本双端对比 | **PASS**（100% 等价） |
+| 前端单测与设计治理守护 | `npm test` | **PASS**（69/69，0 失败） |
+| 前端类型检查与生产构建 | `tsc --noEmit` (`lint_applet`) + Vite build (`compile_applet`) | **PASS**（0 错误） |
+| 受保护 PDF 引擎与 Frozen Ground Truth 校验 | 独立 SHA-256 核验 | **PASS**（33 个 `pdf_compare/*.py` 与 8 个基准文件 0 改动；`ENGINE_V3_1_RECOVERY_MANIFEST.json` 9/10 `CRLF_MATCH`，`engine_version.py` 15B 既有差异维持 Gate 0 `BLOCKED` 待真实 Git 仓库 `git diff 1bce595` 核验） |
+
+#### 三、分门禁结论（未执行项严格标记 `BLOCKED`）
+
+- **工程代码就绪度**：**PASS**（P0/P1/P2 已全部收敛）。
+- **Gate 0 / Gate 1 / Gate 2 / Gate 3 宿主待补齐项**：因沙箱缺少 `.git`、`backend/.venv`、Chromium 与离线 wheel/字体资源，真实 Git 血缘、`engine_version.py` 15B 溯源、宿主全量 `pytest`、Alembic 实库升降级、浏览器 E2E、离线压缩包构建及 4C/8G/30s 真实保单性能验收维持 **`BLOCKED`**，完整命令清单已写入独立审计报告第十九节。
+
+### Phase 0 & Phase 1（Phase 1A 统一后端底座 + Phase 1B 左侧折叠导航与五区工作台）正式实施与验收
+
+#### 一、实际完成范围
+
+1. **Phase 0：基线核验、决策收敛、ADR 与文档治理**
+   - **可信引擎指纹核验**：针对 `docs/audit/ENGINE_V3_1_RECOVERY_MANIFEST.json` 完成实施前后双次 SHA-256 校验，10 项核心文件中 9 项完全一致（全部 8 个 `backend/app/services/pdf_compare/*.py` 核心模块 + `backend/app/services/execution_governance.py` 零字节改动；仅 `engine_version.py` 存在既有 15 字节 CRLF/元数据差异且保持 `DEFAULT_ENGINE_BASELINE = "engine-v3.1-recovery-rc1"`）。
+   - **设计决策与 ADR**：收敛 DEC-01 至 DEC-07，新建 `docs/adr/ADR-0001-unified-diff-protocol-and-task-authority.md` 与 `docs/adr/ADR-0002-left-sidebar-and-five-zone-shell.md`。
+   - **历史报告归档与文档权威收敛**：将根目录 16 份历史报告及过期的 `docs/architecture.md`（共 17 份）归档至 `docs/archive/2026-reports/` 并新增 `docs/archive/README.md`；正式修订 `PRODUCT.md`、`DESIGN.md`、`ARCHITECTURE.md`、`AGENTS.md`、`README.md`、`ROADMAP.md` 与 `docs/DEPLOY_OFFLINE_LINUX.md` 共 7 份核心权威文档；未创建 `CLAUDE.md`，保留 `.claude/launch.json`。
+2. **Phase 1A：统一对比平台后端底座与无损 PDF 适配（零新增 Python 依赖）**
+   - 新增 `backend/app/services/compare_platform/`（`protocol.py`、`formats.py`、`registry.py`、`task_model.py`、`service.py`）：落地 `unified-diff-protocol-v1.0`、Fail-Closed 契约校验、魔数/内容优先的格式识别与伪装拦截、引擎注册/路由机制与显式状态机。
+   - 新增 `backend/app/services/compare_engines/pdf_engine.py`：以只读薄封装方式无损复用既有 `pdf_compare_store` 与 `_enrich_task_v31_response`，未修改 `backend/app/services/pdf_compare/*` 或 `execution_governance.py` 的任何字节。
+   - 新增 `backend/app/models/compare.py`（`compare_tasks` 单一权威表，PDF 任务 `unified_result_json=NULL` 避免双写）与增量迁移 `backend/alembic/versions/20261214_0008_p1a_unified_compare_tasks.py`（`down_revision = "20261213_0007"`）。
+   - 新增 `/api/v1/compare/*` 8 个统一端点（`backend/app/api/v1/compare.py`），并完整接入 `router.py`、`rbac_policy.py`（默认拒绝 RBAC + CSRF + Service Account 作用域）、`upload_guard.py`（90 MB 流式体积限制）、`schema_contract.py` 与 `main.py`；既有 `/api/v1/pdf-compare/*` 保持 100% 兼容。
+   - 新增后端协议单元测试 `backend/tests/test_compare_platform_protocol.py` 与 API 集成测试 `backend/tests/test_compare_platform_api.py`。
+3. **Phase 1B：前端左侧可折叠导航、五区 AppShell 与前端统一协议（零新增 npm 依赖）**
+   - 新增 `src/types/unifiedCompare.ts`、`src/utils/viewerRegistry.ts`、`src/components/SidebarNav.tsx`、`src/components/AppShell.tsx`、`src/utils/unifiedCompare.test.ts`。
+   - 改造 `src/App.tsx`、`src/workbenchRoutes.ts`、`src/components/ThreeWayUploadPanel.tsx`、`src/index.css` 与 `src/utils/u1DesignGovernance.test.ts`：落地左侧可折叠全局导航（`220px` / `60px` + 移动端抽屉）、五区 `AppShell`（含专注模式与底栏状态条）、`/compare/new` 与 `/compare/pdf` 路由、前端 `ViewerRegistry`（仅启用真实 PDF 视图器）以及 `/api/v1/compare/capabilities` 能力查询与诚实降级展示；完整保留既有双栏 PDF 对比、核验矩阵、忽略规则、可折叠可观测性面板、批次任务、核验记录、系统设置、审计日志与 Cut-Glass 设计规范。
+4. **阶段实施与验收报告**：
+   - 产出完整 20 章节交付报告 `docs/proposals/multi-format-platform/PHASE_0_1_IMPLEMENTATION_AND_ACCEPTANCE_REPORT.md`。
+
+#### 二、容器内实际验证结果
+
+| 验证项 | 命令 / 方式 | 实际结果 |
+|---|---|---|
+| 后端 18 个新增/修改 Python 文件语法编译 | `python3 -m py_compile ...` | **PASS**（18/18 通过） |
+| 统一协议与格式识别单元测试 | `python3 -m unittest backend/tests/test_compare_platform_protocol.py -v` | **PASS**（16/16 通过，0.503s） |
+| 可信 PDF 引擎指纹校验（实施后） | SHA-256 核对 `ENGINE_V3_1_RECOVERY_MANIFEST.json` | **PASS**（9/10 完全一致，8 个 `pdf_compare/*.py` + `execution_governance.py` 0 字节改动） |
+| 治理文件校验 | 核验无 `CLAUDE.md`、保留 `.claude/launch.json` | **PASS**（`GOVERNANCE_FILES_OK`） |
+| 前端单测与设计治理守护 | `npm test` | **PASS**（67/67 通过，0 失败，2.33s） |
+| 前端生产构建 | Vite build (`compile_applet`) | **PASS** |
+| 前端 TypeScript 类型检查 | `tsc --noEmit` (`lint_applet`) | **PASS**（0 错误） |
+
+#### 三、容器环境未执行项（需在真实 Git 仓库与 Windows/Linux 目标 venv 补跑）
+
+- 当前容器无 `.git` 目录：真实 Git 分支、`candidate/engine-v3.1-recovery-win` / `1bce595` 历史核验及本地 Git 提交需在真实 Git 宿主仓库执行。
+- 当前容器 Python 3.11.2 仅含标准库（无 `pytest`/`fastapi`/`sqlalchemy`/`pymupdf`/`alembic`）：`backend/tests/test_compare_platform_api.py`、后端全量 `pytest`、Alembic `upgrade head` / `downgrade -1` 及真实 MySQL/Oracle/青云 S3/4 核 8 GiB 真实保单 PDF 30 秒性能验收需在完整 `backend/.venv` 或离线 Linux 目标环境执行。
+
+### 多格式内容对比与差异验证平台专项审计、架构/UIUX 设计与文档治理
+
+#### 本次实际完成范围（纯审计、设计与文档治理，零业务源码/引擎/数据库/依赖改动）
+
+1. **全量事实审计**：
+   - 核验当前工作区代码基线与 `engine-v3.1-recovery-rc1`（`coverage-contract-v3.1`、`diff-event-ir-v1.0`）一致；确认 `backend/app/services/pdf_compare/` 实际包含 33 个 Python 模块（28,541 LOC）、`doc_policies/` 7 个模块（2,833 LOC）、数据库 19 张 ORM 表与 7 个 Alembic 迁移、前端 29 个组件（17,728 LOC）+ `src/App.tsx`（2,109 LOC）+ `src/index.css`（3,552 LOC）、离线 Linux x86_64 清单含 99 个 wheel（408.7 MB）与独立 Python 3.11.18。
+   - 核验当前容器内缺少 `.git` 目录，已将本地 Git 分支/提交实测与内网真实宿主机/数据库/Linux 原生测试明确登记为 `[待确认环境项]`。
+2. **产出 20 章节专项设计总报告**：
+   - 新增 `docs/proposals/multi-format-platform/CIVS_MULTI_FORMAT_PLATFORM_DESIGN_REPORT.md`，完整涵盖现有系统事实审计、技术债务、产品重定位、目标五段式多格式架构、六大专业引擎方案（PDF 保护封装 / 图片 / 纯文本 / Markdown / 代码 / 结构化数据）、统一四层协议与多态锚点、左侧可折叠导航与五区工作台 UI/UX 设计、核心页面 ASCII 低保真原型、开源选型对比、新旧模块映射、目录结构、安全/性能/资源治理、内网离线部署增量评估、文档治理、分阶段路线、测试回滚与决策清单。
+3. **产出核心文档修订草案与 ADR 模板（待评审，不覆盖现行权威文档）**：
+   - `docs/proposals/multi-format-platform/drafts/PRODUCT.draft.md`
+   - `docs/proposals/multi-format-platform/drafts/DESIGN.draft.md`
+   - `docs/proposals/multi-format-platform/drafts/ARCHITECTURE.draft.md`
+   - `docs/proposals/multi-format-platform/drafts/AGENTS.draft.md`
+   - `docs/proposals/multi-format-platform/drafts/README.draft.md`
+   - `docs/proposals/multi-format-platform/drafts/DEPLOY_OFFLINE_LINUX.draft.md`
+   - `docs/proposals/multi-format-platform/drafts/ADR_TEMPLATE.md`
+4. **`CLAUDE.md` 存在性与引用全仓核验**：
+   - 实测确认全仓已不存在 `CLAUDE.md`，且全仓零处引用 `CLAUDE.md`；`AGENTS.md` 当前已是唯一 AI Coding Agent 工程规范文件；`.claude/launch.json` 仅为 12 行本地开发启动器配置，无规则冲突。核验结论与后续兼容策略已写入专项报告第 15 节。
+5. **现行文档纯事实性修复（不注入未评审目标架构）**：
+   - 修复 `ARCHITECTURE.md` 与 `ROADMAP.md` 中失效的 Windows 本地绝对路径链接（`file:///d:/Print-Platform/...`）为可移植相对路径，并在 `ARCHITECTURE.md` 顶部补充截至 `engine-v3.1-recovery-rc1` 的精确规模事实提示；
+   - 在过期副本 `docs/architecture.md` 顶部添加防误导弃用提示，明确以根目录 `ARCHITECTURE.md` 与实际源码为准，消除双权威文档混淆。
+
+### 【指令二】CIVS 引擎基线恢复、最终集成、Linux 离线部署及版本封版（`已完成（离线）` · `main` `6043c81` + 候选分支 `708bf85` · 已推送远端）
+
+- **目标与范围**：以冻结版 `CIVS_IMPROVEMENT_ROADMAP.md` v2.1.1 为唯一基准，完成三方源码基线核查、Engine v3.1 独立恢复候选基线验证与受控整合、Linux 原生离线运行依赖全量核查、全量/增量离线部署压缩包制作、离线部署手册全面更新及 Git 远端推送（零 Docker/Compose/CI-CD，保护全部既有 WIP 与原始冻结资产）。
+- **源码基线核查与测试差额溯源**：
+  - 查明 `main` 无 `resource` 测试桩即可 447/447 通过的原因：`main` 未合入工作区未跟踪的 `execution_governance.py` 及 Engine v3.1 WIP（`pdf_compare/*` 与 29 项 `test_v31_*` 测试），因此 `main` 收集 451 项（447 passed + 4 skipped），而完整候选分支收集 481 项。
+  - 完整保留原始 `docs/audit/M0_BASELINE_INTEGRITY_MANIFEST.json`、冻结真值集、历史 Alembic `0001/0002` 及本地工作区既有 WIP，零覆盖、零强推。
+- **Engine v3.1 独立恢复候选基线（`engine-v3.1-recovery-rc1`，分支 `candidate/engine-v3.1-recovery-win` `708bf85`）**：
+  - 在干净 worktree 中零冲突合并最新 `main`（`ef27f11`），并将候选引擎版本规范标识为 `engine-v3.1-recovery-rc1`（不冒充原始冻结 `engine-v3.1-accuracy-rc1`）。
+  - 生成独立恢复指纹清单 [docs/audit/ENGINE_V3_1_RECOVERY_MANIFEST.json](docs/audit/ENGINE_V3_1_RECOVERY_MANIFEST.json) 与独立验收报告 [docs/audit/ENGINE_V3_1_RECOVERY_ACCEPTANCE_REPORT.md](docs/audit/ENGINE_V3_1_RECOVERY_ACCEPTANCE_REPORT.md)。
+  - 零测试桩、零 `--ignore`、零 `-k` 实测回归：后端全量 **`477 / 477 passed, 0 failed, 4 skipped`**（1 项缺本地真实保单 PDF，3 项需 Linux `/proc`）；`test_v31_*` **`29 / 29 passed`**；Phase 5 受控扰动评测 **Recall 19/19、Event Precision 19/19、F1 100%、fragmentationRate 0%**；前端 **`63 / 63 passed`** + Vite 构建 PASS。
+- **Linux x86_64 离线运行依赖全量核查与 Manifest（`6043c81`）**：
+  - 自动化解析 `backend/pyproject.toml`（core + `mysql,s3,oracle,batch,pdf,dev`）、`uvicorn[standard]`、`ocr-requirements-linux.txt`、`rapidocr-requirements-linux.txt`、`backend/app/` 全量 AST 导入及全部 99 个 wheel 内部 `METADATA` 传递依赖。
+  - 核验结果：**99 个 Linux x86_64 (`cp311`/`abi3`/`py3`) wheel（389.77 MB）**、内置 `offline_wheels/python-3.11.18-linux-x86_64.tar.gz`（49.24 MB，SHA-256 `ac0b758b...`）、10 个 PP-OCRv4 模型（17.1 MB）、`backend/vendor/syslibs/x86_64/libgomp.so.1`（234.6 KB）、RapidOCR 内置 ONNX 模型（14.9 MB）及 7 套自托管字体/PDF.js/Tesseract 全部就位；**零 Windows wheel、零损坏压缩包、零缺失直接/传递依赖、最低 glibc 要求 2.27（兼容麒麟 V10 glibc 2.28）**。
+  - 生成完整依赖清单 [docs/audit/OFFLINE_DEPENDENCIES_MANIFEST.json](docs/audit/OFFLINE_DEPENDENCIES_MANIFEST.json)。
+- **Linux 原生离线部署文档与运维脚本升级（`6043c81`）**：
+  - 全面更新 [docs/DEPLOY_OFFLINE_LINUX.md](docs/DEPLOY_OFFLINE_LINUX.md)（纯原生离线部署，移除 Docker 推荐并覆盖 `systemd` + 非 root `nohup` 双模式、Phase 0–3 新环境变量、`OCR_DET_MAX_SIDE_LEN=2000`、Alembic `0001–0007` Gate B 审批流程、增量升级/回滚及 V1/V2/V3 验收，修复 SQLite 示例笔误）。
+  - 新增运行与打包脚本：[deploy/offline-nohup.sh](deploy/offline-nohup.sh)（非 root 后台启停/状态/日志）、[deploy/offline-upgrade.sh](deploy/offline-upgrade.sh)（安全增量升级，自动备份并保留 `.env`/`.data`/模型/`.venv`）、[deploy/offline-rollback.sh](deploy/offline-rollback.sh)（一键回滚运行文件）及 [scripts/build_civs_offline_packages.py](scripts/build_civs_offline_packages.py)（全量+增量双包构建器，硬拦截 Docker/Windows wheel/外网 CDN/敏感文件）。
+- **双 Linux 离线部署压缩包实产与逐文件解压校验（基于干净树 `708bf85`，`dirty=false`，不入 Git）**：
+  - **完整离线部署包**：`dist-offline/civs-1.0.0-linux-x86_64-offline-full.tar.gz`（`529,411,806` B / 504.89 MiB，Bundle `1.0.0+4eeabbf224b5`，SHA-256 `8bdff84d0bc1ff6ff71132b108973f53b8314674bac7742dc4c60faecc0494f7`，1,842 条 `SHA256SUMS` 解压 100% 校验通过）。
+  - **增量升级包**：`dist-offline/civs-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`61,815,613` B / 58.95 MiB，Bundle `1.0.0+4bf1b66ae18f`，SHA-256 `8ebd702c572ec8d72318dfb86cfa3a1a6054d7e4b6f29092d3cc5e162c2a0bd8`，1,732 条 `SHA256SUMS` 解压 100% 校验通过，含 `UPGRADE_MANIFEST.json`）。
+- **Git 远端推送与九项门禁最终认定**：
+  - 零 Force Push 推送至 `origin`：`main` 与 `origin/main` 对齐于 `6043c81333f0ae0859abd6063bb383d11d4af3f0`；`candidate/engine-v3.1-recovery-win` 与 `origin/candidate/engine-v3.1-recovery-win` 对齐于 `708bf85feb36b7ccd8f4906e607a172c29fcc822`。
+  - 门禁状态：`SOFTWARE_IMPLEMENTATION_COMPLETE=PASS`、`INTEGRATION_VERIFIED=PASS`、`RELEASE_CANDIDATE=PASS`、`OFFLINE_DEPENDENCIES_READY=PASS`、`OFFLINE_PACKAGE_READY=PASS`；因宿主机无原生 Linux 环境及内网未联通，`ENGINE_BASELINE_VERIFIED`、`LINUX_OFFLINE_DEPLOYMENT_VERIFIED`、`ENVIRONMENT_ACCEPTANCE_VERIFIED` 保持 `BLOCKED / NOT VERIFIED`，`PRODUCTION_READY=NO`。
+  - **同步区分**：**需同步至内网 Linux 运行环境**的文件已全部打入上述全量/增量离线压缩包；纯审计报告、测试文件与本地 WIP 无需同步至运行目录。
+
+### 【指令一】CIVS 最终事实审计、全量缺陷收敛与发布候选版本构建（`已完成（离线）` · `main` `b600386` → `c99200f` + 隔离恢复分支 `1bce595`）
+
+- **目标与范围**：以冻结版 `CIVS_IMPROVEMENT_ROADMAP.md` v2.1.1、ADR-01～06 及 `FINAL_CANDIDATE_RELEASE_AUDIT.md` 为依据，开展独立事实审计（在零 WIP 独立 worktree 验证已提交代码可独立构建运行），彻底打通 R1/L1/O1/U1/T1/V3 真实业务调用链，并在隔离分支建设 Engine v3.1 可信恢复候选基线。
+- **真实业务调用链贯通与 O1 部署收敛（`b600386`）**：
+  - **L1 告警与生命周期实链接入**：将事务性 `notification_outbox`（去重 + 稳定 `Message-ID`）贯通至 `alert_notify.py::_dispatch_alert` 消除同步告警重复发送；将 Legal Hold 四重清理准入与追加审计贯通至 `file_cleanup.py` 与 `POST /api/v1/system/file-cleanups`。
+  - **R1 分布式调度与背压实链接入**：将分布式调度锁 `acquire_scheduler_lock` 与过期租约恢复贯通至 `main.py`；将有界队列 `429` 背压与跨副本取消贯通至 `batch.py`。
+  - **O1 与诊断工具收敛**：通过精准 hunk 暂存将 `OCR_DET_MAX_SIDE_LEN: ${OCR_DET_MAX_SIDE_LEN:-2000}` 落入正式 `deploy/docker-compose.yml` 提交（零污染既有 WIP）；更新 `scripts/doctor.py` 必需运行依赖检查清单。
+- **U1/T1/V3 深度收口与历史测试契约对齐（`8521956`, `0a089cd`, `39e4595`）**：
+  - **U1 前端规范守卫**：扩展 [src/utils/u1DesignGovernance.test.ts](src/utils/u1DesignGovernance.test.ts) 守护零退役「严禁上线」文案、零主面板非零圆角与零越权内联大圆角。
+  - **T1 契约快照门禁**：锁定全站 93 个 `/api/v1/*` 端点的 OpenAPI 契约快照 `backend/tests/snapshots/openapi_v1_contract.json` 与权限矩阵一致性。
+  - **V3 实测计时器**：在 [scripts/target_v3_perf_acceptance.py](scripts/target_v3_perf_acceptance.py) 新增真实 HTTP 3 轮端到端提交-轮询计时执行器。
+  - **ADR 契约对齐**：按 ADR-01（废除 `ADMIN_ACCESS_TOKEN` 绕过）、ADR-02（SSRF 拦截环回地址）与 ADR-03（高风险数值/日期不可豁免）最小化对齐 4 处历史测试断言。
+- **独立 Engine v3.1 恢复候选分支建设（`candidate/engine-v3.1-recovery-win` `1bce595`）**：
+  - 在不触碰 `main` 冻结资产与原始 Manifest 的独立分支中，恢复 `session.py` `DocumentSession.telemetry_snapshot()`（消除 8 项回归）、恢复 `extract.py` PyMuPDF `page.get_texttrace()` `textZOrderSpans`（修复 `vector_occlusion` 白框遮挡检测），并为 `execution_governance.py` 完成 Windows 原生条件导入 `resource` + Win32 Job Object 适配（保留 Linux 原生逻辑）；原生 Windows 零桩实测 `test_v31_*` **`29 / 29 passed`（3.42s）**。
+- **干净主分支全量回归与审计报告更新（`c99200f`）**：
+  - 在独立零 WIP worktree 上**零 `resource` 测试桩**全量执行 `pytest backend/tests`：**`447 / 447 passed, 0 failed, 4 skipped`**；前端 `npm test` **`63 / 63 passed`**，Vite 构建 PASS。
+  - 更新最终候选审计报告 [docs/audit/FINAL_CANDIDATE_RELEASE_AUDIT.md](docs/audit/FINAL_CANDIDATE_RELEASE_AUDIT.md)，如实记录离线已完成项与 Gate B / 真实环境外部阻塞项。
+  - **同步区分**：`backend/app/`、`deploy/`、`scripts/doctor.py`、`src/` 构建产物属于**需同步至运行环境**的变更；`backend/tests/`、OpenAPI 快照及 `docs/audit/` 属于**无需同步至运行目录**的开发与审计资产。
+
+### Phase 1 真实调用链贯通、Phase 2（U1 / C1 / T1）全量收敛与 Phase 3（V1 / V2 / V3）验收工具链交付（`已知限制通过` · 新增 4 个独立本地提交 `7a0de53` → `6bca2a5`）
+
+- **R1 / L1 真实 API 全链路贯通与 T1 93 端点契约门禁（`7a0de53`）**：将 R1 有界队列 `429` 背压与跨副本取消接入 `POST /api/v1/pdf-compare/tasks` 及 `/cancel`；在 [backend/app/api/v1/governance.py](backend/app/api/v1/governance.py) 正式上线 7 个 L1 治理端点（Outbox 查询/死信重投/过期恢复、AI 持久化日志查询、Legal Hold 查询/启用/解除）并登记至 [backend/app/services/rbac_policy.py](backend/app/services/rbac_policy.py)（全站 OpenAPI 去重精确覆盖 **93 / 93** 端点）；新增真实 HTTP E2E 集成测试 [backend/tests/test_track_t1_openapi_and_e2e_contract.py](backend/tests/test_track_t1_openapi_and_e2e_contract.py) 全线打通。
+- **Phase 2 / U1 前端工程规范收敛（`e0f1a43`）**：清零 `src/` 生产代码中残留的 7 处退役「严禁上线」文案并新增守护测试 [src/utils/u1DesignGovernance.test.ts](src/utils/u1DesignGovernance.test.ts)（零退役文案、零越权 `rounded-xl/2xl/3xl`）；前端 `npm test` **`63 / 63 passed`**，Vite 生产构建 **`PASS`**（1.72s）。
+- **Phase 2 / C1 数据库迁移收口与 Windows 原生 Job Object 治理（`8acae5c`）**：新增 [backend/tests/test_track_c1_migration_chain_and_doctor.py](backend/tests/test_track_c1_migration_chain_and_doctor.py) 验证单一 Alembic head `20261213_0007`、`0003→0007` 增量 DDL 与 19 表一致及必需运行依赖；新增零触碰冻结文件的独立 Windows 原生适配器 [backend/app/services/win_job_governance.py](backend/app/services/win_job_governance.py)（Win32 `CreateJobObjectW` + `GetProcessMemoryInfo` 真实 WorkingSet RSS，零 Unix `resource` 桩原生实测 PASS）。
+- **Phase 3（V1 / V2 / V3）验收工具链与操作手册（`6bca2a5`）**：交付 [scripts/pilot_v1_evaluator.py](scripts/pilot_v1_evaluator.py)（双盲 Cohen's Kappa + 95% Clopper-Pearson CI）、[scripts/intranet_v2_drill.py](scripts/intranet_v2_drill.py)（6 大内网依赖只读脱敏演练）、[scripts/target_v3_perf_acceptance.py](scripts/target_v3_perf_acceptance.py)（4C/8GB 同哈希 ≥ 3 轮性能汇总）、[docs/audit/PHASE3_V1_V2_V3_ACCEPTANCE_RUNBOOK.md](docs/audit/PHASE3_V1_V2_V3_ACCEPTANCE_RUNBOOK.md) 与合成数据自测 [backend/tests/test_phase3_v1_v2_v3_tools.py](backend/tests/test_phase3_v1_v2_v3_tools.py)（3/3 PASS）。
+- **最终候选版本审计**：发布 [docs/audit/FINAL_CANDIDATE_RELEASE_AUDIT.md](docs/audit/FINAL_CANDIDATE_RELEASE_AUDIT.md)，停止于真实环境验收与正式发布审批门禁。
+
+---
+
+## 2026-12-13（周日）
+
+### Phase 1 全量核心开发（E1 / R1 / L1）与 Phase 0 最终收敛（`已知限制通过` · 新增 5 个独立本地提交 `ea3d39b` → `dcb615e`）
+
+- **Phase 0 A1/A3 收尾（`ea3d39b`）**：新增 `validate_baseline_13_tables_and_role_mapping()`（防止 `0003` 空锚点替代 13 表历史基线预检并审计遗留 `users.role` 映射）及独立 RC1 恢复审批方案 [docs/audit/RC1_BASELINE_RECOVERY_PROPOSAL.md](docs/audit/RC1_BASELINE_RECOVERY_PROPOSAL.md)。
+- **Phase 1 统一单链数据库模型与 Alembic 迁移（`ad0ac9a`）**：基于 `20261213_0005` 顺序扩展 `20261213_0006`（R1 租约/Fencing 字段、`distributed_locks` 表与归档联合索引）与 `20261213_0007`（L1 `notification_outbox`、`ai_invocation_logs`、`legal_holds`、`file_cleanup_audits`），保持全局单一 head `20261213_0007`（离线 MySQL `--sql` 164 行 DDL 导出 `rc=0`）。
+- **Phase 1 / R1 分布式租约与并发治理（`b7c7e90`）**：实现 [backend/app/services/task_lease.py](backend/app/services/task_lease.py)（MySQL `UTC_TIMESTAMP(6)`、原子领取、严格续租、过期接管、单调 `fencing_token`、五元组写入守卫、跨副本取消、按尝试隔离外部产物、`recover_only_expired_tasks` 防误杀健康副本与调度锁）、[backend/app/services/queue_backpressure.py](backend/app/services/queue_backpressure.py)（有界队列 429 背压 + 多副本连接池预算）、[backend/app/api/deps.py](backend/app/api/deps.py)（统一复用 `SessionFactory`）、[backend/app/services/records.py](backend/app/services/records.py)（消除 `create_record` 全表拉取 ID，`with_for_update()` + 冲突重试保护 `round_no`）及独立 MySQL 8.0+ 压测脚本 [backend/scripts/r1_mysql_benchmark.py](backend/scripts/r1_mysql_benchmark.py)。
+- **Phase 1 / L1 可靠性与合规治理（`1858a08`）**：实现 [backend/app/services/request_logging.py](backend/app/services/request_logging.py)（`X-Request-ID` 中间件挂载至 `main.py`、脱敏 JSON 结构化日志与轮转）、[backend/app/services/notification_outbox.py](backend/app/services/notification_outbox.py)（事务性 Outbox、唯一 `idempotency_key`、稳定 `Message-ID`、租约投递、指数退避、死信重投、`delivery_uncertain_risk` 与重启恢复）、[backend/app/services/ai_observability_store.py](backend/app/services/ai_observability_store.py)（AI 观测持久化与查询）及 [backend/app/services/lifecycle_governance.py](backend/app/services/lifecycle_governance.py)（默认 `False` Legal Hold + 四重文件清理准入 + `dry-run` + 追加审计）。
+- **Phase 1 / E1 异常交互收尾（`dcb615e`）**：补齐 401/403/SHA-256 证据损坏（Fail-Closed）/网络可重试错误分类与重试按钮，以及差异事件卡片人工复核状态展示。
+- **联合回归与验收报告**：Phase 0 + Phase 1 全量 12 套件后端联合回归 **`78 passed, 0 failed`**（Windows + 最小 `resource` 测试桩）；前端 `npm test` **`62 / 62 passed`**，Vite 构建 **`PASS`**；发布 `PHASE1_R1/L1/E1/INTEGRATED_ACCEPTANCE_REPORT.md`。
+
+### Phase 0 全 Track 离线实施收敛、验收交付与 Phase 1 / Track E1 启动（`已知限制通过` · 12 个独立本地提交 `86b7f1d` → `b097d00`）
+
+> **会话范围与门禁结论**：依据冻结版 `docs/audit/CIVS_IMPROVEMENT_ROADMAP.md` (v2.1.1 / ADR-01～ADR-06) 与 `Gate A = PASS` 授权，完成 Phase 0 全部离线可实施 Track（**D1 / S2 / E0 / S1 / O1 / P0-Prep**）的编码、缺陷收敛、独立提交与验收文档交付，并顺畅启动不依赖 Gate B 的 **Phase 1 / Track E1** 前端三层契约集成。全部 12 个提交均为独立本地 Commit（未执行 `git push`），100% 保留工作区既有 WIP 且对全部 Engine v3.1 冻结资产实现零新增漂移。因 **Gate B（内网真实数据库证据）**、**2 个权威 RC1 制品**、**Linux/Docker Daemon 实测**及 **7 项安全合规签批**尚未到位，当前严守红线**未标记 `PHASE0_CLOSED`**。
+
+#### 1. 核心开发成果（按 Track 汇总）
+
+- **Track D1 — 统一最终裁决与高风险忽略规则硬守卫（`86b7f1d`）**：
+  - 新建全局唯一权威裁决模块 [backend/app/services/final_verdict.py](backend/app/services/final_verdict.py)，统一输出 `coreFieldVerdict`、`documentVerdict`、`finalVerdict`，严格执行 `FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS` 优先级，准确区分 `passEligible=false` / 非阻断 `partially_verified` 与真正阻断型 `INCOMPLETE`。
+  - 统一 [backend/app/services/batch_report.py](backend/app/services/batch_report.py)、[backend/app/services/batch_verify.py](backend/app/services/batch_verify.py)、[backend/app/services/alert_notify.py](backend/app/services/alert_notify.py)（同步修复死条件）、[backend/app/services/records.py](backend/app/services/records.py) 与前端 [src/utils/batchReport.ts](src/utils/batchReport.ts) / [src/components/BatchJobsPanel.tsx](src/components/BatchJobsPanel.tsx) 五处裁决与告警口径。
+  - 重构 [backend/app/services/ignore_rules.py](backend/app/services/ignore_rules.py)，废除 2 字符宽泛子串匹配，改为精确归一化字段名或最小长度 ≥ 4 的边界锚定模式，并对数字/金额/日期/比例/否定词极性/印章/电子签名/QR 载荷/未检区域实施不可绕过硬守卫。
+- **Track S2 — AEAD 凭据加密、SSRF IP 绑定、4 层上传防护与 M0-B 外部数据源加固（`bc187fb`, `e42f243`）**：
+  - 新增 [backend/app/services/crypto_aead.py](backend/app/services/crypto_aead.py)（AES-256-GCM、HKDF、AAD 绑定与 `kid` 多密钥轮换）、[backend/scripts/migrate_smtp_credentials.py](backend/scripts/migrate_smtp_credentials.py)（幂等脱机加密迁移），接入 [backend/app/services/workbench_settings.py](backend/app/services/workbench_settings.py) 与 [backend/app/services/alert_notify.py](backend/app/services/alert_notify.py) 实现 SMTP 密码密文存储、出参脱敏与发信即时解密。
+  - 强化 [backend/app/services/pdf_downloader.py](backend/app/services/pdf_downloader.py)（不可覆盖硬黑名单、DNS A/AAAA 解析后 IP 绑定防 Rebinding、重定向逐跳校验与禁隐式代理）及新增 [backend/app/services/upload_guard.py](backend/app/services/upload_guard.py)（ASGI 流式体积限制中间件 `StreamingUploadLimitMiddleware`，抵御 chunked 与伪造小 `Content-Length` 返回 `413`）。
+  - 补齐 M0-B 外部数据源风险：[backend/app/services/pub_email_client.py](backend/app/services/pub_email_client.py) 实现进程级单例连接池复用与 `dispose_cached_pub_email_providers()` 防泄漏、补齐 `read_timeout` / `write_timeout`、无可靠排序列或并列时不同 `EDOR_URL` 改为 Fail-Closed `DUPLICATE_CONFLICT`、增加主库隔离检查与凭据错误脱敏；[backend/app/services/oracle_client.py](backend/app/services/oracle_client.py) 补齐瞬态故障有界只读重试与异常脱敏。
+- **Track E0 — Engine v3.1 三层契约、真实构建身份与 SHA-256 证据外置库（`c04dd0d`, `b2d9107`）**：
+  - 新增 [backend/app/services/engine_version.py](backend/app/services/engine_version.py) 与 [scripts/generate_build_manifest.py](scripts/generate_build_manifest.py)（真实输出 `engineVersion` / `gitCommitSha` / `buildTimestamp` / `dirty` / 16 位确定性 `configHash` / `coverageContractVersion` / `irSchemaVersion`）。
+  - 新增 [backend/app/services/evidence_store.py](backend/app/services/evidence_store.py)（压缩外置存储 + SHA-256 完整性校验，篡改时 Fail-Closed）；在 [backend/app/api/v1/pdf_compare.py](backend/app/api/v1/pdf_compare.py) 新增 `raw-evidences` / `evidence-relations` 分页接口；在 [backend/app/models/records.py](backend/app/models/records.py) / [backend/app/services/records.py](backend/app/services/records.py) 新增 `v31_contract_json` 与历史归档 `historical_uncollected` 安全回退。
+  - 新增纯增量 Alembic Expand 迁移 [backend/alembic/versions/20261213_0003_baseline_2026_12_09_h1.py](backend/alembic/versions/20261213_0003_baseline_2026_12_09_h1.py) 与 [backend/alembic/versions/20261213_0004_e0_records_v31_contract.py](backend/alembic/versions/20261213_0004_e0_records_v31_contract.py)（历史 `0001/0002` 零改动）。
+- **Track S1 — 全量 86 端点 RBAC、Service Account、Cookie/CSRF 与审计身份防伪造（`efff2ed`, `915f25b`）**：
+  - 新增 [backend/app/services/rbac_policy.py](backend/app/services/rbac_policy.py) 与 [backend/app/services/rbac_middleware.py](backend/app/services/rbac_middleware.py)，覆盖 OpenAPI 实测去重全部 **86 个 `/api/v1/*` 端点**（79 原始基线 + 2 E0 + 5 S1），默认拒绝 `401`、越权/未登记 `403`、仅 3 个公开白名单，强制 Cookie 双提交 CSRF + 同源 `Origin/Referer` 校验，内置 `M0-DEF-12` 生产安全配置守卫。
+  - 新增独立 `service_accounts` 表与迁移 [backend/alembic/versions/20261213_0005_s1_service_accounts.py](backend/alembic/versions/20261213_0005_s1_service_accounts.py)（SHA-256 哈希存 Token、禁止 `admin:*`）；在 [backend/app/services/auth.py](backend/app/services/auth.py) / [backend/app/api/v1/auth.py](backend/app/api/v1/auth.py) / [backend/app/api/deps.py](backend/app/api/deps.py) 实现三级角色（默认 `viewer`）、滑动窗口登录限流 `429`、`HttpOnly; SameSite=Lax` Cookie、登出 `401` 校验与会话撤销、废除静态 `ADMIN_ACCESS_TOKEN` 通用绕过、`get_operator()` 防 `X-Operator-Name` 伪造，并修复 [backend/app/api/v1/batch.py](backend/app/api/v1/batch.py) 第 653 行 `AUD-SYS-P1-01` 及非 admin `workbench-settings` 脱敏。
+  - 更新 [src/utils/api.ts](src/utils/api.ts) 彻底移除 `localStorage` 认证 Token 持久化，统一使用 `credentials: 'include'` 与自动注入 `X-CSRF-Token`；挂载中间件至 [backend/app/main.py](backend/app/main.py)（精确暂存中间件 hunk，完整保留既有 WIP）。
+- **Track O1 — 容器非 root、Nginx 分层超时、Entrypoint 只读守卫与 S3 代理/TLS 修复（`f4447ee`, `2f5fb1d`）**：
+  - [deploy/Dockerfile.backend](deploy/Dockerfile.backend) 切换非 root 用户 `civs`；[deploy/nginx.conf](deploy/nginx.conf) 区分长耗时比对/批量/导出路由 `900s` 与标准 `/api/` `60s` 并补全 `X-Real-IP` / `X-Forwarded-*` 头；[deploy/docker-entrypoint.sh](deploy/docker-entrypoint.sh) 彻底移除隐式 `alembic stamp/upgrade head`（关闭 `M0-DEF-01`），改为只读 `alembic_version` Fail-Closed 校验；[backend/pyproject.toml](backend/pyproject.toml) 补齐 `Pillow>=10.4`；[backend/app/core/config.py](backend/app/core/config.py) 与 [backend/app/services/s3_client.py](backend/app/services/s3_client.py) 使 `S3_BYPASS_PROXY` 与 `S3_VERIFY_SSL` / `S3_CA_BUNDLE` 真实生效；工作区 [deploy/docker-compose.yml](deploy/docker-compose.yml) WIP 中将 `OCR_DET_MAX_SIDE_LEN` 恢复为 `2000`。
+- **Track P0-Prep 与 Phase 0 验收归档（`56e6fde`, `6d9733e`）**：
+  - 交付 [docs/pilot/PILOT_REDACTION_AND_AUTH_SPEC.md](docs/pilot/PILOT_REDACTION_AND_AUTH_SPEC.md)、[docs/pilot/PILOT_SAMPLING_AND_ANNOTATION_GUIDE.md](docs/pilot/PILOT_SAMPLING_AND_ANNOTATION_GUIDE.md)（零真实 PDF 入库），以及 [docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md](docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md)、[docs/audit/PHASE0_GAP_AND_GATE_REGISTER.md](docs/audit/PHASE0_GAP_AND_GATE_REGISTER.md)、[docs/audit/PHASE0_FINAL_ACCEPTANCE_REPORT.md](docs/audit/PHASE0_FINAL_ACCEPTANCE_REPORT.md)。
+- **Phase 1 / Track E1 — Engine v3.1 前端三层契约与审计面板集成（`b097d00`）**：
+  - 扩展 [src/types/pdfCompare.ts](src/types/pdfCompare.ts)，新增 [src/utils/engineV31Contract.ts](src/utils/engineV31Contract.ts) 与严格遵循 `DESIGN.md` 直角切割玻璃规范的 [src/components/EngineV31AuditPanel.tsx](src/components/EngineV31AuditPanel.tsx) 并挂载至 [src/App.tsx](src/App.tsx)，支持 `differenceEvents` 主展示、`evidenceRelations` 溯源、`rawEvidences` 显式截断提示与按需分页拉取、`coverageCompleteness` / `layoutHealth` / `unresolvedConflicts` / 真实构建身份展示及历史 `diffs[]` 无缝兼容；同步在 [src/components/AiObservabilityPanel.tsx](src/components/AiObservabilityPanel.tsx) 补齐 `evidenceFusionMs` 与 `policyMs` 阶段耗时。
+
+#### 2. 本会话测试、构建与合规验证汇总
+
+- **后端自动化测试（Windows + 最小 `resource` 测试桩，非原生 Linux 验收）**：
+  - Phase 0 综合 10 套件（D1 + S2 + E0 + S1 + O1 + `schema_migrate` + `workbench_settings` + `records` + `alert_email` + `batch_report`）：**`68 passed, 0 failed`**。
+  - S2(M0-B) + E0(`configHash`) + S1(86 端点 × 5 主体) + D1 + Oracle 关联 8 套件：**`84 passed, 2 failed`**（2 个失败均为既有环境/基线阻塞：`execution_governance.py:16` Windows `import resource` 与 RC1 `session.py` 缺失 `telemetry_snapshot()`）。
+  - Track O1 专项：**`6 passed, 0 failed`**；`docker compose -f deploy/docker-compose.yml config --quiet`：**`rc = 0`**。
+- **前端全量测试与生产构建**：`npm test` **`61 / 61 passed`**（含 2 项 E1 契约单测）；`npm run build`（Vite 8.3.8）**`PASS`**（1.74s）。
+- **Alembic 离线 MySQL SQL 迁移链**：`alembic heads` 为单一 head `20261213_0005`；`alembic upgrade 20261116_0002:head --sql` **`rc = 0`**（干净输出 `0003 → 0004 → 0005` 增量 DDL，零触碰真实数据库）。
+- **冻结资产复核**：`M0_BASELINE_INTEGRITY_MANIFEST.json` 33 项历史文件复核 **`28 / 33` 一致**（仅存本轮前既有的 4 个文本 CRLF 差异与 `extract.py` 既有漂移），**零新增漂移**。
+
+#### 3. 遗留阻塞事项与 Phase 1 后续入口
+
+1. **权威 RC1 制品缺失（`BLOCKED`）**：本地全量 Git 对象与离线目录未找到精确匹配 SHA-256 的 `session.py` (`456c23a7cabe...`) 与 `extract.py` (`451224de749c...`)，需人工从原始 Linux RC1 包提供并审批后恢复。
+2. **Gate B 真实数据库证据（`BLOCKED`）**：需内网 DBA 执行 `docs/audit/m0_intranet_readonly_checks.sql` 并回填 `M0-A/B-BLK-01～05`（未启用外部 MySQL 时签署书面豁免）；生产库执行 `0003～0005` DDL 须待 Gate B 与变更审批。
+3. **Linux 原生全量回归与 Docker 构建（`NOT VERIFIED`）**：当前宿主机 Docker Desktop Daemon 未启动且无独立 WSL Linux 发行版，需在 Linux / 启动 Docker 后完成前后端 `docker build` 与无桩 `pytest backend/tests -rs --tb=line -q`。
+4. **7 项安全与合规签批（`NOT VERIFIED`）**：详见 [docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md](docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md) 第三节。
+5. **Phase 1 后续**：E1 离线部分已交付（`b097d00`）；R1（远程 MySQL 8.0+ Lease/Fencing/并发治理）与 L1（结构化日志/Outbox/AI 观测持久化/Legal Hold）待 Gate B 放行或隔离 MySQL 8.0 环境就绪后按单一 Alembic 链（`20261213_0006+`）并行推进。
+
+#### 4. 本会话文件变更与本地运行环境同步区分
+
+> **同步原则**：若通过 Git 拉取/cherry-pick 本会话 12 个本地 Commit（`86b7f1d`～`b097d00`），或按文件同步至本地运行环境，请严格按下方两类区分执行；同步后端后需安装新增声明依赖 `Pillow`（如本地尚未安装），同步前端后执行 `npm run build` 并重启服务；**严禁在未获 Gate B 与 DBA 审批前对生产库直接执行 Alembic DDL**。
+
+##### （A）需要同步至本地运行环境的文件（运行态代码、迁移脚本与部署配置，共 49 个）
+
+- **后端核心业务与安全模块（31 个）**：
+  - D1：`backend/app/services/final_verdict.py`（新增）、`backend/app/services/ignore_rules.py`、`backend/app/services/batch_report.py`、`backend/app/services/batch_verify.py`、`backend/app/services/alert_notify.py`、`backend/app/services/records.py`
+  - S2：`backend/app/services/crypto_aead.py`（新增）、`backend/app/services/upload_guard.py`（新增）、`backend/app/services/pdf_downloader.py`、`backend/app/services/workbench_settings.py`、`backend/app/api/v1/records.py`、`backend/app/services/pub_email_client.py`、`backend/app/services/oracle_client.py`
+  - E0：`backend/app/services/engine_version.py`（新增）、`backend/app/services/evidence_store.py`（新增）、`backend/app/api/v1/pdf_compare.py`、`backend/app/models/records.py`、`backend/app/services/schema_migrate.py`、`backend/app/services/schema_contract.py`
+  - S1：`backend/app/services/rbac_policy.py`（新增）、`backend/app/services/rbac_middleware.py`（新增）、`backend/app/models/identity.py`、`backend/app/services/auth.py`、`backend/app/api/deps.py`、`backend/app/api/v1/auth.py`、`backend/app/api/v1/batch.py`、`backend/app/api/v1/workbench_settings.py`、`backend/app/main.py`（仅中间件挂载段）
+  - O1：`backend/app/core/config.py`（`s3_bypass_proxy` / `s3_verify_ssl`）、`backend/app/services/s3_client.py`、`backend/pyproject.toml`
+- **Alembic 增量迁移与运维工具脚本（5 个，*数据库 DDL 仅限隔离测试库或经 Gate B + DBA 审批后执行*）**：
+  - `backend/alembic/versions/20261213_0003_baseline_2026_12_09_h1.py`（新增）
+  - `backend/alembic/versions/20261213_0004_e0_records_v31_contract.py`（新增）
+  - `backend/alembic/versions/20261213_0005_s1_service_accounts.py`（新增）
+  - `backend/scripts/migrate_smtp_credentials.py`（新增，脱机加密迁移工具）
+  - `scripts/generate_build_manifest.py`（新增，CI/构建阶段生成 `BUILD_MANIFEST.json`）
+- **部署契约文件（3 个，容器/网关部署时同步）**：
+  - `deploy/Dockerfile.backend`、`deploy/nginx.conf`、`deploy/docker-entrypoint.sh`（注：`deploy/docker-compose.yml` 仅工作区 WIP 中将 `OCR_DET_MAX_SIDE_LEN` 恢复为 `2000`，尚未随无关 WIP 一起提交）
+- **前端运行源码（10 个，同步后需执行 `npm run build`）**：
+  - D1：`src/types/batch.ts`、`src/utils/batchReport.ts`、`src/utils/pdfCompareHelpers.ts`、`src/components/BatchJobsPanel.tsx`
+  - S1：`src/utils/api.ts`
+  - E1：`src/types/pdfCompare.ts`、`src/utils/engineV31Contract.ts`（新增）、`src/components/EngineV31AuditPanel.tsx`（新增）、`src/components/AiObservabilityPanel.tsx`、`src/App.tsx`
+
+##### （B）无需同步至运行环境的文件（自动化测试、治理文档与构建缓存）
+
+- **前后端自动化测试（11 个，仅用于开发/CI 回归）**：
+  - 后端：`backend/tests/test_track_d1_final_verdict_and_guards.py`、`backend/tests/test_track_s2_security.py`、`backend/tests/test_track_e0_contract_and_d1_integration.py`、`backend/tests/test_track_s1_rbac_and_sessions.py`、`backend/tests/test_track_o1_deploy_and_s3.py`、`backend/tests/test_batch_report.py`、`backend/tests/test_track_a1_reliability.py`、`backend/tests/test_schema_migrate.py`
+  - 前端：`src/utils/batchReport.test.ts`、`src/utils/pdfCompareHelpers.test.ts`、`src/utils/engineV31Contract.test.ts`
+- **审计、验收、规范与日志文档（9 个，仅用于治理归档与审批流转）**：
+  - `development-log.md`、`DESIGN.md`、`docs/audit/API_ROUTE_PERMISSION_MATRIX.md`、`docs/audit/GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md`、`docs/audit/PHASE0_GAP_AND_GATE_REGISTER.md`、`docs/audit/PHASE0_FINAL_ACCEPTANCE_REPORT.md`、`docs/audit/PHASE1_E1_ACCEPTANCE_REPORT.md`、`docs/pilot/PILOT_REDACTION_AND_AUTH_SPEC.md`、`docs/pilot/PILOT_SAMPLING_AND_ANNOTATION_GUIDE.md`
+- **本地构建产物与缓存目录（严禁同步）**：`dist/`、`data/`、`.data/`、`backend/.venv/`、`backend/.pytest_cache/` 及各级 `__pycache__/`。
+
+---
+
+### 需求背景与架构约束（早期会话 · Engine v3.1 与 Track M0）
+
+- **Engine v3.1 文档对比精度与语义核验改造**：基于 `engine-v3.0-perf-rc2` 底座及真实产品说明书（7 页横版 vs 4 页竖版）独立技术审计报告暴露的 14 项缺陷（`AUD-P0-01` 至 `AUD-P2-04`），将多通道 PDF 对比引擎升级为具备文档结构感知、渲染语义感知、跨版式局部视觉核验及多通道证据融合裁决能力的通用文档核验引擎；严守五层单向架构（L5 → L4 → L3 → L2 → L1）、主链路零重型视觉神经网络、零样本硬编码、零虚报覆盖度及 RC2 资源治理基线零退化。
+- **CIVS 全系统端到端综合审计与 Phase 0 / Track M0 只读数据库核查**：在保护 `engine-v3.1-accuracy-rc1` 候选基线且暂不启动 Engine v3.2 的前提下，开展全系统只读审计、架构路线图评审修订（`v2.0 → v2.1 → v2.1.1` 冻结）及 Phase 0 / Track M0（M0-A 主库 + M0-B 外部 Oracle/MySQL 业务源）只读核查与双门禁准备。
+
+### Engine v3.1 精度改造与 14 项审计缺陷闭环（`已完成` · 模块：PDF 引擎 / 文档策略）
+
+- **10 通道覆盖度合同与证据账本（L2）**：新增 [backend/app/services/pdf_compare/coverage_contract.py](../backend/app/services/pdf_compare/coverage_contract.py)（`coverage-contract-v3.1`），汇总 `text / tables / vectors / stamps / images / qr / visual / ocr / objects / integrity` 10 通道收据，强制存在 `missingCapabilities`、`uninspectedUnits > 0`、`failedUnits > 0` 或 `partialUnits > 0` 时禁止标记 `verified`，并将 `not_applicable` 通道排除出汇总分母；同步补齐 [backend/app/services/pdf_compare/objects.py](../backend/app/services/pdf_compare/objects.py)、[backend/app/services/pdf_compare/ocr_qr.py](../backend/app/services/pdf_compare/ocr_qr.py)（`diff_qr_pages_with_audit` 支持 `nm_reflow_group` 与解码失败 Fail-Closed）及 [backend/app/services/pdf_compare/layout_health.py](../backend/app/services/pdf_compare/layout_health.py) 对拆合/重排组的覆盖缺口（闭环 `AUD-P0-04`、`AUD-P1-01`、`AUD-P2-01`、`AUD-P2-03`）。
+- **渲染语义与跨版式局部视觉核验（L4）**：[backend/app/services/pdf_compare/extract.py](../backend/app/services/pdf_compare/extract.py) 接入 PyMuPDF `get_texttrace()` 文本 Z-order；[backend/app/services/pdf_compare/graphics.py](../backend/app/services/pdf_compare/graphics.py) 实现后绘不透明白框/色块遮挡检出（`vector_occlusion`）、重排组矢量勾选框核验、同心印章簇聚合 + 144 DPI 局部渲染、字符级精准底纹（支持 240pt 警示框与 ≥2 字高危关键词）及线宽/虚线/透明度 3pt 阈值；新增 [backend/app/services/pdf_compare/semantic_roi_visual.py](../backend/app/services/pdf_compare/semantic_roi_visual.py) 对重排与跨方向页执行 144 DPI 局部语义 ROI 视觉核验（±3px 位移对齐、SSIM/NCC/Lab $\Delta E_{95}$/Canny Chamfer、24 ROI / 12 MP 预算、严格表几何门控与显式跳过收据）（闭环 `AUD-P0-01`、`AUD-P0-02`、`AUD-P0-03`、`AUD-P1-02`）。
+- **有界 N:M 对齐、栏沟保护、公式 IR、表格与字体归一化（L3/L4）**：
+  - [backend/app/services/pdf_compare/match.py](../backend/app/services/pdf_compare/match.py) 扩展有界 N:M（`1≤a,b≤3, a+b≤5`）页面对齐，施加内容消费守恒（`_check_group_content_conservation`）、正边际贡献与对角 1:1 溢出主宰保护（闭环 `AUD-P1-03`）。
+  - [backend/app/services/pdf_compare/reflow.py](../backend/app/services/pdf_compare/reflow.py) 新增垂直栏沟检测（`_detect_page_column_gutters`）防双栏串接，并精确追踪跨页拼接切片来源回溯源页码与坐标（`_resolve_edited_origin`）（闭环 `AUD-P1-06`）。
+  - 新增 [backend/app/services/pdf_compare/formula_ir.py](../backend/app/services/pdf_compare/formula_ir.py) 确定性解析上标/下标/分式/复杂 2D 公式（含 CJK 全角括号字距容差），并在 [backend/app/services/pdf_compare/tables.py](../backend/app/services/pdf_compare/tables.py) 检出 `formula_structure_change` 高危差异及增强 `headerPaths`/`columnDataTypes`/`columnUnits`；[backend/app/services/pdf_compare/vector_table.py](../backend/app/services/pdf_compare/vector_table.py) 保留双列宽描述斑马纹表并新增保守无线对齐表（`source="borderless-aligned"`）（闭环 `AUD-P1-05`、`AUD-P2-02`）。
+  - [backend/app/services/pdf_compare/normalize.py](../backend/app/services/pdf_compare/normalize.py) 升级严格字体感知 `normalize_pua_text`（未知私有嵌入字体原样保留并记录 `unmapped_custom_font` 审计项）；[backend/app/services/pdf_compare/text_diff.py](../backend/app/services/pdf_compare/text_diff.py) 与 [backend/app/services/pdf_compare/semantic.py](../backend/app/services/pdf_compare/semantic.py) 强化边界列表前缀过滤、三维置信度分离与双语法律极性词保护（闭环 `AUD-P1-07`）。
+  - [backend/app/services/doc_policies/product_manual.py](../backend/app/services/doc_policies/product_manual.py) 改为多条款结构证据校验、移除空表判 `MATCH` 与样本硬编码词，并修复 `_unwrap_manual_lines` 短公式行误吞下一句导致 `BenefitScope` / `PayoutFormula` 误判缺陷（`B0_fwd` 核心字段实测 `9 MATCH + 1 诚实 XML_ONLY`）（闭环 `AUD-P1-04`）。
+
+### 多通道证据融合收敛、双层评测与候选基线冻结（`已知限制通过` · `engine-v3.1-accuracy-rc1`）
+
+- **L2 确定性多通道证据融合（Track A）**：逐项独立复核受控扰动集全部 7 条额外差异，证实均为多通道印证、同心印章子环、跨重排视觉桥接或超链接删增配对（0 无关误报）；新增 [backend/app/services/pdf_compare/difference_events.py](../backend/app/services/pdf_compare/difference_events.py) 建立 `DetectionEvidence → AtomicDifference → DifferenceEvent → DiffCard` 链路，在 100% 保留原始顶层 `diffs[]` 与最高风险单调性（0 次风险降级）的前提下消除多通道碎片化，并在 [backend/app/services/pdf_compare/diff_cards.py](../backend/app/services/pdf_compare/diff_cards.py) 增量透出 `eventId` / `eventIds`（闭环 `AUD-P2-04`）。
+- **双层差异与事件评测验证（Track B/C）**：新建 [backend/tests/diff_eval_v31/evaluator.py](../backend/tests/diff_eval_v31/evaluator.py)（`pm-diff-gt-v1.0.0` 匈牙利 1:1 匹配，强制 `0/0` 真阴性标为 `N/A` 禁止虚标 `100%`）及独立多变化对抗测试 [backend/tests/test_v31_convergence_fusion_and_adversarial.py](../backend/tests/test_v31_convergence_fusion_and_adversarial.py)。
+  - `controlled_perturbation`（20 样本 / 13 根）：原始差异层 `P=73.08% / R=100.0% / F1=84.45% / Frag=36.84%` → 差异事件层 **`P=100.0% / R=100.0% / F1=100.0% / Frag=0.0% / Over-merge=0.0%`**，原始证据保留 `31/31 (100%)`，高风险独立保留 `16/16 (100%)`，真阴性误报 `0/2`。
+  - `independent_adversarial`（`ADV01–ADV07`，7 样本 / 7 根）：原始差异层 `P=72.22% / R=100.0% / F1=83.87%` → 差异事件层 **`P=100.0% / R=100.0% / F1=100.0% / Over-merge=0.0%`**，原始证据保留 `19/19 (100%)`，高风险独立保留 `13/13 (100%)`。
+  - 真实产品说明书 `B0_fwd`（`N=1`，`generalizationValid=false`）：10 通道 6 项比率 100% 精确可复算（`overallRatio=0.6992`、`contentCoverageRatio=0.8345`、`pixelCoverageRatio=0.175`、`full=0.42 + partial=0.52 + uninspected=0.06 = 1.00`、`passEligible=false`、`verdict=REVIEW_REQUIRED`），3 轮均值 `1512.17 ms`（热跑 `1044.76–1051.17 ms`，`evidenceFusionMs=0.79–1.27 ms`）。
+- **性能与单次全量回归（Track C/D）**：
+  - 合成原生 `10p–200p` 呈近线性增长，200 页原生文档耗时 `1950.54 ms`（`9.75 ms/页`、`evidenceFusionMs=0.43 ms`），全程峰值 RSS **`270.43 MB`**。
+  - 单次全量后端回归（零 `--ignore`、零 `-k`）：`440 passed, 8 failed, 5 skipped, 0 errors`（**代码逻辑失败 `0` 项**；8 项失败全为外部资产/依赖 `BLOCKED`：5 项缺 `backend/tests/ground_truth/pdfs/`、2 项缺本地 RapidOCR/PaddleOCR 模型返回 Fail-Closed `ocr_error:no-local-model`、1 项缺 `oracledb` 驱动）；前端 `npm test` `59/59 passed`、`tsc --noEmit` 与 Vite 构建全部通过。
+  - 冻结候选基线 `engine-v3.1-accuracy-rc1`（总体结论 **`PASS WITH KNOWN LIMITATIONS`**，**不构成 `PRODUCTION_READY`**；冻结资产 `gt-v1.0.0`、`docs/mysql-*.sql` 与 `execution_governance.py` 100% 字节零改动；未执行任何 `git commit / tag / push`），同步更新 [ENGINE_V3_1_CANDIDATE_BASELINE.md](ENGINE_V3_1_CANDIDATE_BASELINE.md)、[ENGINE_V3_1_ACCURACY_AND_VERIFICATION.md](ENGINE_V3_1_ACCURACY_AND_VERIFICATION.md)、[ARCHITECTURE.md](../ARCHITECTURE.md)、[ROADMAP.md](../ROADMAP.md) 及前后端「更新日志」种子 [src/data/roadmapSeed.ts](../src/data/roadmapSeed.ts) / [backend/app/services/roadmap.py](../backend/app/services/roadmap.py)。
+
+### CIVS 全系统端到端综合审计与改善路线图 v2.1.1（`已完成` · 架构冻结）
+
+- 完成全系统只读综合审计，输出 [audit/CIVS_SYSTEM_AUDIT_REPORT.md](audit/CIVS_SYSTEM_AUDIT_REPORT.md)，系统识别启动初始化、身份与权限、敏感信息与 SSRF 防护、数据库多轨迁移漂移、外部 Oracle/MySQL 数据源可靠性及异步任务治理等 P0/P1/P2 缺陷（`AUD-SYS-P0-01`～`P2-04`）。
+- 按多轮架构评审意见完成改善路线图迭代 `v2.0 → v2.1 → v2.1.1` 并正式冻结 [audit/CIVS_IMPROVEMENT_ROADMAP.md](audit/CIVS_IMPROVEMENT_ROADMAP.md)：确立 ADR-01～ADR-06（`viewer / reviewer / admin` 三级 RBAC + 独立 Service Account + HttpOnly Cookie/CSRF + 废除前端 `localStorage` Token、SSRF 与敏感信息脱敏、权威 Alembic + 离线 SQL + DBA 审批 + Expand-Contract 治理、任务租约与 Outbox 投递）及 Phase 0～Phase 3 分阶段实施顺序。
+- 明确生产部署架构红线：CIVS 部署于公司内网应用服务器，通过内网远程访问独立 MySQL 主库与外部 Oracle/MySQL 业务库，**生产及多副本环境严禁使用 SQLite**。
+
+### Phase 0 / Track M0 只读数据库核查与验收门禁准备（`待验收/阻塞` · Gate A `PASS` / Gate B `BLOCKED`）
+
+- **M0-A 主库与迁移核查**：输出 [audit/M0_A_CIVS_DB_AUDIT_AND_MIGRATION_REPORT.md](audit/M0_A_CIVS_DB_AUDIT_AND_MIGRATION_REPORT.md)，查明三轨迁移冲突（Alembic / `docs/mysql-*.sql` / 运行期 `schema_migrate.py`）、默认库名分裂（`ppf` vs `print_platform`）、4 处 ORM/DDL 漂移、`main.py` 5 处启动隐式写库行为及 4 层连接预算模型，原则批准 Alembic 作为唯一权威增量迁移源（`20261213_0003` + 离线 SQL 导出 + DBA 审批执行 + Expand-Contract）。
+- **M0-B 外部业务数据源核查**：输出 [audit/M0_B_EXTERNAL_DATASOURCES_AUDIT_REPORT.md](audit/M0_B_EXTERNAL_DATASOURCES_AUDIT_REPORT.md)，完整梳理外部 Oracle `PUBDATA.PUB_EMAIL_SEND` 与外部 MySQL `pub_email_send` 调用链，定位外部 MySQL 每次查询 `dispose()` 引发的连接池泄漏、缺少 `read_timeout / write_timeout`、`require_business_order` Fail-Closed 缺口、`PUB_EMAIL_USE_APP_DB` 混部风险及 `oracledb` 可选依赖缺口。
+- **M0 人工验收补充、DBA 只读脚本与 79 接口权限矩阵**：
+  - 复核并升级 [audit/M0_BASELINE_INTEGRITY_MANIFEST.json](audit/M0_BASELINE_INTEGRITY_MANIFEST.json)（v1.1.0，校验 33/33 历史 RC1 文件 SHA-256 + M0 工作区快照 + 7 棵目录树）。
+  - 加固严格只读 SQL 核查包 [audit/m0_intranet_readonly_checks.sql](audit/m0_intranet_readonly_checks.sql)（v1.1，零写操作/零 `EXPLAIN PLAN`、兼容 MySQL 5.7/8.0、Oracle 最小权限回退、大表 Tier 0/1/2 防护与单遍 JSON 扫描）并配套 [audit/M0_DBA_EXECUTION_GUIDE.md](audit/M0_DBA_EXECUTION_GUIDE.md)。
+  - 输出 [audit/M0_ACCEPTANCE_SUPPLEMENT_AND_GATES.md](audit/M0_ACCEPTANCE_SUPPLEMENT_AND_GATES.md)（登记 `M0-DEF-01`～`M0-DEF-12`，确立 **Gate A = `PASS`**、**Gate B = `BLOCKED / NOT VERIFIED`**，未解除前禁止启动 S1 代码实施）及覆盖全部 79/79 FastAPI v1 路由的 [audit/API_ROUTE_PERMISSION_MATRIX_DRAFT.md](audit/API_ROUTE_PERMISSION_MATRIX_DRAFT.md)。
+
+### 本会话文件变更清单与本地开发同步指南
+
+> **核查说明**：当前工作区不含 `.git` 目录，无法执行 `git diff`；下表依据 [PHASE8_CANDIDATE_BASELINE.md](PHASE8_CANDIDATE_BASELINE.md)、[ENGINE_V3_1_CANDIDATE_BASELINE.md](ENGINE_V3_1_CANDIDATE_BASELINE.md)、[audit/M0_BASELINE_INTEGRITY_MANIFEST.json](audit/M0_BASELINE_INTEGRITY_MANIFEST.json) 及工作区核验结果完整汇总。本会话**删除文件数：`0`**，且未修改 `package.json`、`backend/pyproject.toml`、`.env.example`、`deploy/*`、`docs/mysql-*.sql`、`backend/app/services/execution_governance.py` 及冻结 GT 资产（同步至本地无需额外安装第三方依赖或执行数据库变更）。
+
+#### 1. 需要同步 / 替换到本地开发与运行环境的文件（共 24 个）
+
+> **本地同步操作**：按原相对路径覆盖/复制到本地仓库对应目录；同步完成后在本地执行 `npm run build` 重新编译前端并重启前后端服务即可。
+
+| 变更类型 | 相对路径（点击跳转） | 变更内容与用途 | 本地操作 |
+|---|---|---|---|
+| **新增** | [backend/app/services/pdf_compare/coverage_contract.py](../backend/app/services/pdf_compare/coverage_contract.py) | L2 10 通道覆盖合同与证据账本（`coverage-contract-v3.1`），消除 `verified` 虚报 | 复制至同路径 |
+| **新增** | [backend/app/services/pdf_compare/semantic_roi_visual.py](../backend/app/services/pdf_compare/semantic_roi_visual.py) | L4 跨版式/跨方向 144 DPI 局部语义 ROI 视觉核验、表几何门控与显式跳过收据 | 复制至同路径 |
+| **新增** | [backend/app/services/pdf_compare/formula_ir.py](../backend/app/services/pdf_compare/formula_ir.py) | L3 确定性上下标/分式/复杂 2D 公式结构 IR 解析 | 复制至同路径 |
+| **新增** | [backend/app/services/pdf_compare/difference_events.py](../backend/app/services/pdf_compare/difference_events.py) | L2 多通道证据融合与 Difference Event IR（保留原始 `diffs[]`，消除碎片化） | 复制至同路径 |
+| **修改** | [backend/app/services/pdf_compare/engine.py](../backend/app/services/pdf_compare/engine.py) | 主编排接入 10 通道覆盖合同、重排组全通道审计、Semantic ROI 与事件融合 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/\_\_init\_\_.py](../backend/app/services/pdf_compare/__init__.py) | 包导出改为懒加载，避免新增模块循环导入 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/verdict_contract.py](../backend/app/services/pdf_compare/verdict_contract.py) | 对接 `coverage-contract-v3.1`，维持 `FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS` | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/extract.py](../backend/app/services/pdf_compare/extract.py) | 接入 PyMuPDF `get_texttrace()` 文本 Z-order 渲染顺序采集 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/normalize.py](../backend/app/services/pdf_compare/normalize.py) | 严格字体感知 PUA 映射，保护自定义私用字体编码并记审计项 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/graphics.py](../backend/app/services/pdf_compare/graphics.py) | 白框遮挡、重排组勾选框、同心印章簇局部渲染、字符级精准底纹与 3pt 线型阈值 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/objects.py](../backend/app/services/pdf_compare/objects.py) | 重排组表单/超链接/批注/CMap 核验与诚实部分收据回填 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/ocr_qr.py](../backend/app/services/pdf_compare/ocr_qr.py) | 新增 `diff_qr_pages_with_audit()` 支持 `nm_reflow_group` 与解码失败 Fail-Closed | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/visual.py](../backend/app/services/pdf_compare/visual.py) | 衔接 `native_roi_fast` / `strict_full_raster` 与重排组视觉覆盖账本边界 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/match.py](../backend/app/services/pdf_compare/match.py) | 有界 N:M 页面对齐、内容消费守恒与对角 1:1 溢出主宰保护 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/reflow.py](../backend/app/services/pdf_compare/reflow.py) | 垂直栏沟检测防跨栏串接及跨页拼接编辑源页码/坐标精确回溯 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/vector_table.py](../backend/app/services/pdf_compare/vector_table.py) | 双列宽描述斑马纹表与保守无线对齐表（`borderless-aligned`）提取 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/tables.py](../backend/app/services/pdf_compare/tables.py) | 增强 `headerPaths`/`columnDataTypes`/`columnUnits` 与公式结构差异检出 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/text_diff.py](../backend/app/services/pdf_compare/text_diff.py) | 严格边界列表前缀噪声过滤与 Patience/LIS 对齐加固 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/layout_health.py](../backend/app/services/pdf_compare/layout_health.py) | 补全拆合/重排组页排版健康覆盖并接入证据账本 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/semantic.py](../backend/app/services/pdf_compare/semantic.py) | 三维置信度分离与双语法律极性词保护 | 替换同路径 |
+| **修改** | [backend/app/services/pdf_compare/diff_cards.py](../backend/app/services/pdf_compare/diff_cards.py) | 增量透出 `eventId`/`eventIds`，中危图形底纹归入 `substantive` | 替换同路径 |
+| **修改** | [backend/app/services/doc_policies/product_manual.py](../backend/app/services/doc_policies/product_manual.py) | 多条款结构校验、去硬编码与空表判 `MATCH`，修复 `_unwrap_manual_lines` 换行误吞 | 替换同路径 |
+| **修改** | [src/data/roadmapSeed.ts](../src/data/roadmapSeed.ts) | 前端「更新日志」静态合并与离线回退数据（同步 `2026-12-12` 与 `2026-12-13` 条目） | 替换同路径并重编前端 |
+| **修改** | [backend/app/services/roadmap.py](../backend/app/services/roadmap.py) | 后端 `/api/v1/roadmap-entries` 种子数据，与前端 100% 同步（启动/访问自动增量补齐） | 替换同路径并重启后端 |
+
+#### 2. 无需同步 / 替换至运行环境的辅助文件（共 24 个 + 临时缓存目录）
+
+> 以下文件不参与应用构建或线上运行，本地最小运行环境**无需同步**；若需在本地执行 Engine v3.1 回归测试、查阅架构规范或由内网 DBA 执行 M0 现场核查，可按需选择性同步至开发/文档仓库。
+
+- **自动化测试与双层评测套件（10 个，均新增，仅用于开发回归验证）**：
+  - [backend/tests/diff_eval_v31/\_\_init\_\_.py](../backend/tests/diff_eval_v31/__init__.py) · [backend/tests/diff_eval_v31/schema.py](../backend/tests/diff_eval_v31/schema.py) · [backend/tests/diff_eval_v31/evaluator.py](../backend/tests/diff_eval_v31/evaluator.py)（`pm-diff-gt-v1.0.0` 双层评测框架与匈牙利 1:1 匹配器）
+  - [backend/tests/test_v31_phase0_diff_eval.py](../backend/tests/test_v31_phase0_diff_eval.py) · [backend/tests/test_v31_phase1_ledger_and_contracts.py](../backend/tests/test_v31_phase1_ledger_and_contracts.py) · [backend/tests/test_v31_phase2_rendering_and_roi.py](../backend/tests/test_v31_phase2_rendering_and_roi.py) · [backend/tests/test_v31_phase3_nm_alignment_and_reflow.py](../backend/tests/test_v31_phase3_nm_alignment_and_reflow.py) · [backend/tests/test_v31_phase4_table_formula_font.py](../backend/tests/test_v31_phase4_table_formula_font.py) · [backend/tests/test_v31_phase5_end_to_end_eval.py](../backend/tests/test_v31_phase5_end_to_end_eval.py) · [backend/tests/test_v31_convergence_fusion_and_adversarial.py](../backend/tests/test_v31_convergence_fusion_and_adversarial.py)
+- **项目文档、候选基线、系统审计与 Track M0 交付物（14 个：修改 3 个 + 新增 11 个，仅用于归档与治理）**：
+  - 修改（3 个）：[docs/development-log.md](development-log.md) · [ARCHITECTURE.md](../ARCHITECTURE.md) · [ROADMAP.md](../ROADMAP.md)
+  - 新增 Engine v3.1 文档（2 个）：[docs/ENGINE_V3_1_ACCURACY_AND_VERIFICATION.md](ENGINE_V3_1_ACCURACY_AND_VERIFICATION.md) · [docs/ENGINE_V3_1_CANDIDATE_BASELINE.md](ENGINE_V3_1_CANDIDATE_BASELINE.md)
+  - 新增全系统审计、冻结路线图与 M0 核查文档（9 个）：[docs/audit/CIVS_SYSTEM_AUDIT_REPORT.md](audit/CIVS_SYSTEM_AUDIT_REPORT.md) · [docs/audit/CIVS_IMPROVEMENT_ROADMAP.md](audit/CIVS_IMPROVEMENT_ROADMAP.md) · [docs/audit/M0_A_CIVS_DB_AUDIT_AND_MIGRATION_REPORT.md](audit/M0_A_CIVS_DB_AUDIT_AND_MIGRATION_REPORT.md) · [docs/audit/M0_B_EXTERNAL_DATASOURCES_AUDIT_REPORT.md](audit/M0_B_EXTERNAL_DATASOURCES_AUDIT_REPORT.md) · [docs/audit/M0_BASELINE_INTEGRITY_MANIFEST.json](audit/M0_BASELINE_INTEGRITY_MANIFEST.json) · [docs/audit/m0_intranet_readonly_checks.sql](audit/m0_intranet_readonly_checks.sql)（*内网 DBA 执行 Gate B 核查时按需带入*） · [docs/audit/M0_DBA_EXECUTION_GUIDE.md](audit/M0_DBA_EXECUTION_GUIDE.md) · [docs/audit/M0_ACCEPTANCE_SUPPLEMENT_AND_GATES.md](audit/M0_ACCEPTANCE_SUPPLEMENT_AND_GATES.md) · [docs/audit/API_ROUTE_PERMISSION_MATRIX_DRAFT.md](audit/API_ROUTE_PERMISSION_MATRIX_DRAFT.md)
+- **构建产物与运行缓存（严禁同步）**：`dist/`（本地运行 `npm run build` 重新生成）、`data/`、`.data/`、`backend/.pytest_cache/`、`backend/print_platform_api.egg-info/` 及各级 `__pycache__/`。
+
+**来源** [Engine v3.1 候选基线](ENGINE_V3_1_CANDIDATE_BASELINE.md) · [Engine v3.1 技术验收](ENGINE_V3_1_ACCURACY_AND_VERIFICATION.md) · [全系统审计报告](audit/CIVS_SYSTEM_AUDIT_REPORT.md) · [改善路线图 v2.1.1](audit/CIVS_IMPROVEMENT_ROADMAP.md) · [M0-A 主库核查](audit/M0_A_CIVS_DB_AUDIT_AND_MIGRATION_REPORT.md) · [M0-B 外部数据源](audit/M0_B_EXTERNAL_DATASOURCES_AUDIT_REPORT.md) · [M0 验收补充与门禁](audit/M0_ACCEPTANCE_SUPPLEMENT_AND_GATES.md) · [79 接口权限矩阵初稿](audit/API_ROUTE_PERMISSION_MATRIX_DRAFT.md)。
+
+---
+
+## 2026-12-12（周六）
+
+### 性能工程与引擎加固（`已完成` · 模块：PDF 引擎）
+
+- 落地 `PDF_COMPARE_MODE` 三模式路由（默认 `FULL_COMPARE`，按需启用 `ADAPTIVE_COMPARE` 与 `CORE_FIELDS_COMPARE`），升级版本化 `fp_v2` 页面内容指纹（覆盖文本、逐 span 样式/坐标、表格、图像 `/SMask` 与解码状态、矢量透明度/裁剪/`seqno`、XObject 与 PUA），修复重排文档 `page_structure` 全量序列对拍及损坏 PDF 的 Fail-Closed 保护。
+- 优化 `match.py` 长文档页面匹配（`N×M > 400` 倒排粗排、稀有锚点直入与低分离行全量回退），并将唯一锚点免扩展阈值收紧至 `0.95`；在 5 类高风险场景及 60 页端到端比对中与无剪枝全量 DP 保持 100% 差分一致，50–200 页受控原生样本呈近线性增长（200 页耗时 `16.2s → 4.14s`）。
+- 维持 `OCR_DET_MAX_SIDE_LEN=2000` 安全默认值并新增 7 信号自适应高分辨率复检门控；收紧 `text_diff.py` Patience/LIS 锚点分段条件，同步优化 `extract.py`、`graphics.py`、`tables.py`、`visual.py`、`normalize.py`、`layout_health.py` 与 `policy_contract.py` 计算热点，补齐 `llm_triage.py` AI 单次超时上限与批量 `progress_callback` 跨进程实时进度透传。
+
+### 跨进程执行治理（`已完成` · 模块：执行治理 / 批量任务）
+
+- 新增统一执行治理层 [backend/app/services/execution_governance.py](../backend/app/services/execution_governance.py)（Schema v3 跨进程文件锁 `GLOBAL_RESOURCE_GOVERNOR`），打通手动比对（`pdf_compare_store.py`）与批量跑批（`batch_runner.py` / `batch_worker.py` / `batch_pipeline.py`）的宿主机/cgroup 动态并发收敛、父子进程线程预算强透传、跨进程 FIFO 队列、Linux `/proc/<pid>/stat` 启动时间防 PID 重用、心跳续约、六类细粒度超时（`resource_wait` 与停滞超时解耦）、进程树强杀及终态幂等保护，并将批量证据裁剪移出 SQLite 写锁临界区。
+- 收敛 RC1 发布阻断项：未知页数批量任务改为 `phase="fetch"` 下载并在获知真实页数后经 `acquire_compute_permit()` 原地晋升二次重计算准入（3 进程 110 页实测严格维持 `maxLargeDocs=1`、零死锁零超配，拆分记录 `downloadMs` / `resourceWaitMs` / `engineComputeMs`）；租约注册表改用独立稳定 `.lock` inode、SHA-256 校验与 `.bak` 原子恢复，不可恢复损坏进入 Fail-Closed `quarantined` 隔离态阻断新准入并保活运行中 Worker；`main.py` 启动与准入双点阻断多 Worker / 多进程批处理误配 `RESOURCE_GOVERNOR_LEASE_FILE=memory`。
+
+### 验收工具与候选基线冻结（`已知限制通过` · `engine-v3.0-perf-rc2`）
+
+- 新增性能治理、Phase 7 语义差分/运行时治理、Phase 8 故障隔离及 `match.py` 全量 DP 差分测试，补齐跨平台中文字体测试辅助（`backend/tests/_font_utils.py`）。最终单次全量回归结果：`pytest backend/tests` 为 `424 collected: 418 passed, 5 failed（缺失外部 GT 源 PDF）, 1 skipped, 0 errors`，前端 `npm test` `59/59 passed`、`tsc --noEmit` 与构建均通过。
+- 交付内网离线性能验收 CLI `scripts/intranet_perf_acceptance.py`（v2.1，支持四档 `--doc-profile`、`300s` 基线对照与真实 OCR 回退检测）与 `backend/scripts/perf_stage_profile.py`，加固 `scripts/ocr_smoke_test.py` 严格 `--require-engine` 断言，并同步离线打包清单与部署模板（`.env.example`、`deploy/env.example`、`deploy/docker-compose.yml`）。
+- 冻结候选基线 `engine-v3.0-perf-rc2`（结论维持 `PASS WITH KNOWN LIMITATIONS`），新增性能工程手册与候选基线 SHA-256 指纹及离线资产恢复清单，同步 [ARCHITECTURE.md](../ARCHITECTURE.md)、[ROADMAP.md](../ROADMAP.md) 与 [INTRANET_ACCEPTANCE_1.0.0.md](INTRANET_ACCEPTANCE_1.0.0.md)。完整冻结 GT 源 PDF、离线大件安装包、原生 PaddleOCR 及真实内网百页保单/业务/AI/长稳验收待内网现场执行。
+
+**来源** [性能工程手册](PERFORMANCE_ENGINEERING.md) · [候选基线冻结清单](PHASE8_CANDIDATE_BASELINE.md) · [执行治理](../backend/app/services/execution_governance.py) · [治理审计回归](../backend/tests/test_phase8_governance_audit.py) · [匹配差分回归](../backend/tests/test_phase8_match_differential.py) · [内网验收](INTRANET_ACCEPTANCE_1.0.0.md)。
+
+---
+
+## 2026-12-11（周五）
+
+### 功能迭代（`已完成` · 模块：批量任务）
+
+- 手动跑批接入业务时区的起止时间，使用左闭右开区间。起始时间可省略为 `00:00`，结束时间可选 `24:00`。续跑恢复原窗口及来源，兼容按日和按小时目录及缺少 `pipelineMode` 的历史任务。
+- 对象时间缺失且无法判断是否落在部分时段时明确失败。仓库已有边界回归用例，真实青云和数据库全链路待现场验收。
+
+### 归档维护（`已完成` · 模块：更新日志）
+
+- 合并附件、现有归档、工程报告、前端条目与 Git 历史，并同步工作台「更新日志」。
+
+**来源** [产品说明](../PRODUCT.md) · [扫描窗口回归](../backend/tests/test_batch_time_window_boundaries.py) · [内网验收](INTRANET_ACCEPTANCE_1.0.0.md)。
+
+---
+
+## 2026-12-10（周四）
+
+### 双数据源审查、连接排查与电子保单模拟验收（`已完成` · 内网实连 `待验收/阻塞`）
+
+- 核对根目录 `.env` 和运行时路由。主库由 `DATABASE_URL` 经 SQLAlchemy / PyMySQL 连接，负责应用持久化。默认跑批通过独立的 `ORACLE_*` 配置，从 `PUBDATA.PUB_EMAIL_SEND` 按 `BUSINESS_NO` 绑定查询 `EDOR_URL`。本机配置已显式补齐 Oracle 连接目标及表字段，原有凭据保留。
+- 修复 Compose 插值默认值覆盖服务环境文件的问题。兼容 MySQL 回传源默认使用独立配置，仅在显式启用时复用主库。历史批次缺少 `pipelineMode` 时从已保存的来源恢复路由。
+- Oracle 重复记录出现不同 URL，且业务顺序缺失或并列时，返回 `DUPLICATE_CONFLICT` 并停止配对。真实版本排序列仍待内网核实。
+- 真实连接排查显示，本机 TUN 对两台数据库的出站 TCP 拨号均超时，直接绑定 WLAN 也在建连阶段超时。MySQL 在首个协议握手包前报 `2013`，Oracle 发出连接数据后在握手中报 `DPY-6005` / `DPY-4011`。失败位置已定位到网络路径，真实数据库认证和 SQL 尚未执行。
+- 相关改动通过 33 项后端回归。合成测试中，主库只读 `SELECT 1` 返回 1，生产查询代码按保单号命中 1 条记录，并正确区分无结果和 URL 冲突。生产下载器收到 HTTP 200，下载的单页 PDF 为 853 字节，SHA-256 与源文件一致，PDF 内的合成保单号匹配。真实保单下载仍待内网验收（见 [内网验收交接清单](INTRANET_ACCEPTANCE_1.0.0.md)）。
+
+### Matrix-Only 收尾、离线验收与内网交接（`已完成` · 内网验收 `待验收/阻塞`）
+
+- 手动比对、手动跑批、定时触发和失败续跑使用同一核心矩阵文本客户端。终验读取已保存的后端矩阵，AI 建议保持只读。移除前端旧页图上传和逐页 AI 分支，页预审继续使用矢量文字与本地 OCR。
+- 增补敏感字段脱敏、双侧保单号冲突拦截、按调用校验 `matrixRef` 及拒绝重复 JSON 键。各 API 进程集中 Token 刷新、并发、限流及熔断，比较与批量子进程经回环网关复用。鉴权、文本场景预算与响应契约纳入 `doctor.py diagnose --check ai`。
+- 修复字符框与分层呈现、重叠与裁切检测、红色警示退化、调度启动失败误报、跑批持久化错误码及青云跨年筛选共六项遗留问题。补齐旧数据库设置字段，保留原有业务断言和 Fail-Closed 回归。
+- 完整工作区离线验收记录为后端 343 项通过、1 项因缺少本地真实保单样本跳过，前端 59 项测试、类型检查和生产构建通过。浏览器确认金额差异及独立结果面板。断网 Rocky Linux 8 容器验证 RapidOCR、静态资源、SQLite、8011 健康检查、PDF 上传及持久化终验。
+- 发布包版本 `1.0.0+5a0f05a5e338`，整包 SHA-256 为 `075dcf2da1c2d0a7bab49833fb61bf641155af0a62bf609458f965b3f56515e0`。保留端口 8011、初始审核员 `linbowen` 和既定内网数据源设置。
+- 内网状态仍待执行，已交接青云、Oracle、MySQL、AI 基座、真实保单及跑批回归的命令、通过标准、取证和回滚条件。AI Studio 源码导入分支延续现有字体及样本排除范围；目标分支复跑后端 343 项通过、1 项真实样本跳过，前端 59 项测试、类型检查与生产构建通过（见 [内网验收交接清单](INTRANET_ACCEPTANCE_1.0.0.md)）。
+
+### 差异侧边栏交互与 LLM 分诊失败记录（`已完成` · 模块：对比验证）
+
+#### 比对未完成时侧边栏仍保留搜索与分类
+
+- **改动**：`RealPdfDualViewer` 差异侧边栏在 OCR/比对未完成时仍展示「搜索差异」输入框与「全部 / 文本 / 表格 / 印章」分类；仅差异卡片列表延后到任务成功后再渲染。同步移除侧边栏「高亮差异」开关，双栏对照模式下画布高亮保持默认开启。
+- **规范同步**：更新 [DESIGN.md](../DESIGN.md)、[PRODUCT.md](../PRODUCT.md)、`AGENTS.md` 及 `shouldShowSidebarDiffPanel` 注释/测试口径——该门控只约束具体差异卡片，不再整栏留白。
+
+#### LLM 辅助分诊失败时写回 `errorCode` / `errorMessage`
+
+- **根因**：`ModelSceneBatchLlmClient` 在 `ThreadPoolExecutor` 子线程内抛出 `ModelSceneError` 时，失败 trace 未回到主线程，导致任务 JSON 的 `llmAssist.aiCalls` / `aiObservability.calls` 为空，前端「AI 调用情况」看不出基座接口错误。
+- **改动**：子线程无论成败都回传 `sub_traces`；`fallbackReason` 附带最多 200 字具体错误信息。新增 [backend/tests/test_llm_triage_failed_trace.py](../backend/tests/test_llm_triage_failed_trace.py)（2/2 通过）。
+
+### 四核 PDF 比对两轮性能实测（`待验收/阻塞` · 30 秒目标未达标）
+
+#### 验收口径
+
+- 用户确认以打印商旧版 66 页、打印平台新版 68 页真实 PDF 为验收样本，预检由 PyMuPDF 与 PDFium 交叉核对页数并记录 SHA-256。Windows 工作站的后端与隔离工作进程受同一 Job Object 限制，使用 4 个 CPU、8 GiB 提交内存及独立同构 SQLite 库。
+- 路径为 HTTP 上传 → 校验与落盘 → 入队 → 隔离进程执行解析、OCR/QR、匹配、结构与视觉检测 → 裁决 → 写库 → 轮询取得完整终态 JSON。客户端单调时钟覆盖整条 HTTP 链路，阶段耗时另行记录。外部模型未执行，浏览器渲染与生产代理、数据库环境待单独测量。
+
+#### 第一轮保留改造
+
+- `ocr_qr.py` 在 Windows 上为旧版 RapidOCR 的 ONNX Runtime 会话启用 CPU 内存池。`pdf_compare_store.py` 改用 Windows 原生工作集计数，恢复既有 2 GiB RSS 回收阈值。`backend/scripts/perf_e2e.py` 记录进程树、Job Object 成员、阶段耗时与完整结果。
+- 初始三次耗时为 141.522、122.708、138.374 秒，优化后三次为 117.316、120.183、132.057 秒。均值由 134.201 降至 123.185 秒，下降 8.21%，加速 1.089 倍。49 批文字识别推理的独立剖析由 90.80 降至 39.32 秒。采样进程树峰值工作集由 1,288.0 升至 2,521.1 MiB，工作进程回收及重启计入实测。
+- 13 个标注案例的精度和召回率前后均为 100%。扩展测试中 5 项失败在基线中已存在。专项对照的逐页 OCR 文本与二维码指纹一致，目标第 65 页的 OCR 文本块完整指纹有变化。真实样本中的原始证据存在波动，缺少全量人工真值。损坏 PDF、OCR/QR 失败、对齐不确定与超时的 Fail-Closed 用例通过。
+
+#### 第二轮实验与回退
+
+- 共享 OCR 内存池、共享池关闭线程自旋、仅识别会话保留内存池在全量剖析中均变慢。较小识别批次改变 30 页 OCR 文本指纹，因此排除。保持第一轮的模型、识别配置与资源阈值。
+- `session.py`、`graphics.py` 与 `visual.py` 的零拷贝像素访问实验在 72、96、150、200 DPI 共核对 536 组等像素输出，转换累计耗时由 1.676 降至 0.902 秒，31 项对应回归通过。同期重跑第一轮代码得到 80.331、85.420、86.453 秒，候选为 89.203、97.706、97.759 秒。候选均值为 94.889 秒，较同期 84.068 秒慢 12.87%。倒序补测为候选 106.153 秒、第一轮 95.007 秒。实验文件已按第一轮快照回退，110 个源码哈希核对一致。
+- 同期实验的 CPU 平均利用率为 73.8% / 71.5%，峰值工作集为 2,554.7 / 2,524.5 MiB，OCR、二维码与预匹配平均耗时为 64.516 / 74.536 秒。六次任务均返回 757 条最终差异及 98 条未检查区域。原始证据差异在冻结的第一轮代码重跑中也可复现。
+- **当前状态**：30 秒端到端门槛未通过，真实样本全量识别与差异召回验收仍待人工真值，OCR 推理仍是主要耗时。原始 PDF、任务结果与本地实测留痕（`.data/perf_runs/验收报告.md`、`round2-before/report.json`、`round2-after/report.json`、`round2-order-after/report.json`、`round2-order-before/report.json`、`round2-audit.json`、`round2-probes/changes.patch`）仅保留在本地 Windows 工作区，未纳入 Git 仓库。
+
+**来源** 提交 `97b938d`、`03dacd0`、`a62365b` · [内网验收交接清单](INTRANET_ACCEPTANCE_1.0.0.md)。
+
+---
+
+## 2026-12-09（周三）
+
+### 功能迭代（`已完成` · 模块：对比验证 / 批量任务）
+
+- 新增独立折叠的「JSON 对比结果」和「AI 调用情况」面板。后者展示实际执行、耗时、可用的 Token 数据及裁决时间线。传统 OCR 和确定性规则分别记录。
+- 批量邮件支持可选附加后端完整源 JSON，默认关闭。开启后先展示附件摘要，校验 UTF-8 文件、批次标识和生成状态。缺失、生成失败或不匹配时阻断发送并写审计。
+
+### PDF 引擎与部署（`已完成` · 模块：PDF 引擎 / 数据库）
+
+- 排查 PyMuPDF 查表隐式 ONNX 布局推理、重复矢量扫描、视觉配准与 OCR/QR 开销。显式关闭查表布局推理，对 PDFium C 层调用加互斥，减少无效渲染与图像拷贝。
+- 当日专项记录中，40 页合成样本从 31.43 秒降至 4.56 秒，70 页合成样本为 8.20 秒。专项记录为 65 项后端回归通过。真实 66/68 页样本、4 核 8 GiB 完整 HTTP 端到端口径见 12 月 10 日。
+- 加固旧 CPU 上 PaddleOCR 的启动兼容路径及旧库增量迁移。Git 记录包含一次回退，应用树恢复到 12 月 8 日基线，保留数据库迁移栈及 OCR 兼容路径。
+
+**来源** 提交 `252b871`、`806b2c5`、`8699fe5`、`d442749` · [AI 矩阵审计](ai-matrix-audit.md)。
+
+---
+
+## 2026-12-08（周二）
+
+### 批量任务与离线交付（`已完成` · 模块：批量任务 / 离线交付）
+
+- 新增青云对象存储与 MySQL 回传源配对模式，生成核心字段批量报告，支持间隔调度。审计对象存储超时、异常状态流转和续跑，并记录连接重试与状态恢复改进。
+- 完善隔离比对进程预热、复用、主机并发预算与内存回收。离线 Linux 增补 RapidOCR 回退和安装检查，启动脚本提前载入环境并处理 OCR 运行库依赖。
+
+### PDF 引擎与可观测性（`已完成` · 模块：PDF 引擎）
+
+- 对文本对齐、矢量表格、OCR 缓存、QR 和视觉路径做阶段剖析与等价性回归。保留扫描页和不确定页面的升级审查，专项结果按样本与测试口径记录。
+- 本地归档记载了手工与批量比对的脱敏 AI 请求响应追踪及预览环境调整。正式运行和验收范围随后由 12 月 10 日的 Matrix-Only 交接记录确认。
+
+**来源** 提交 `8b71dd6`、`3cd9a4e` · [离线部署](DEPLOY_OFFLINE_LINUX.md)。
+
+---
+
+## 2026-12-07（周一）
+
+### PDF 引擎与界面（`已完成` · Phase 5 压测 `规划中`）
+
+- 落地 Engine v3.0 五层轻量化演进、原生 ROI 快速路径与需复核时的回退保护，保持结构检测和原始证据。专项提速为工程记录，真实长保单对拍及并发长稳属 Phase 5 待办。
+- 统一「瑞智核芯 • 通用文档比对」、「双版文档对比」及基准、目标文档命名，保留电子保单和产品说明书策略。裁定 KPI 使用文档一致性状态。
+- 双屏画布支持字符级定位和分层高亮，避免整页红底覆盖。加固大图差异复核、视觉配准、OCR 定位和长任务异步进度。
+
+**来源** 提交 `cd3386b`、`9e8db58` · [Engine v3 实施计划](superpowers/plans/2026-12-07-insurance-pdf-diff-engine-v3-plan.md) · [工程路线图](../ROADMAP.md)。
+
+---
+
+## 2026-12-06（周日）
+
+### 引擎审计与补强（`已完成` · 模块：PDF 引擎）
+
+- 归档比对覆盖、算法、可信度、资源与能力分级五维只读评估，定位跨页降噪、关键数值、视觉覆盖、并发隔离和签章等短板。
+- 收紧相邻页标签值配对与短整数归一化。补齐透明图像、印章、勾选框、矢量二维码及扫描表格覆盖。OCR/QR 检测失败时保留未检范围并升级复核。
+- 记录单文档子进程、批量槽位隔离和 SM2/SM3 数学验签的实现。证书链信任与校准仍按各自证据确认。
+
+**来源** 更新日志 `RM-20261206-01`、`RM-20261206-02` · [工程路线图](../ROADMAP.md)。
+
+---
+
+## 2026-12-05（周六）
+
+### 规划登记（`规划中` · 模块：评测与架构）
+
+- 登记五项后续工作：长文档提取与二维码候选区提速、退化表格逐行对齐、多节点外部队列、历史数据迁入 MySQL 验证、扫描 OCR 与国密签章能力演进。当天资料记录的是待办登记。
+
+**来源** 更新日志 `RM-20261205-01` 至 `RM-20261205-05` · [工程路线图](../ROADMAP.md)。
+
+---
+
+## 2026-12-04（周五）
+
+### 批量任务与离线交付（`已完成` · 模块：批量任务 / 离线交付）
+
+- 交付字段级比对准确性修复、青云与 Oracle 批量配对，以及复用现有数据库与本地配置的离线重部署工具。
+- 离线包复验记录覆盖解包、安装、自检与启动，12 月 4 日复验止于 OCR 推理冒烟前。
+
+**来源** 提交 `dd82249` · [离线验证报告](OFFLINE_VERIFICATION_REPORT.md)。
+
+---
+
+## 2026-12-03（周四）
+
+### PDF 引擎与工作台（`已完成` · 模块：产品说明书 / 双版比对）
+
+- Track B1 落地文档策略层、数据结构演进和 A3 等价验证。Track B2 新增产品说明书矩阵和批量 AI 的确定性护栏。Track B3 补齐双模式工作台、通用归档与审计缺陷修复，记录浏览器端到端走查。
+- 完善章节对齐、跨页逻辑表及勾选状态比对，修复核心字段精度和双端规则对齐。
+- 在无网 Linux 容器完成离线包解包、安装、启动与自检。
+
+**来源** 提交 `3bf16cd`、`fd2d91c`、`62700f0`、`d43c3d7` · [B1 等价验证](../B1_PARITY_AND_REGRESSION_REPORT.md) · [B2 回归](../B2_TEST_AND_REGRESSION_REPORT.md) · [B3 独立审计](../TRACK_B_AUDIT_AND_E2E_REPORT.md) · [离线验证报告](OFFLINE_VERIFICATION_REPORT.md)。
+
+---
+
+## 2026-12-02（周三）
+
+### 引擎可靠性与回归（`已完成` · 模块：PDF 引擎）
+
+- 落地 P0 可靠性升级，完成 A1 与 A2 基线和验收归档。A3 增加全局文段回流、跨页逻辑表与配套测试。
+- 将提示词移出代码，修正 PDF 核对器边界，并更新评测和工作台日志。
+
+**来源** 提交 `f56de03`、`42d5268`、`f867e04`、`6af5110`、`b37f79d` · [A1 回归](../A1_TEST_AND_REGRESSION_REPORT.md) · [A2 只读复核](../A2_READONLY_AUDIT_REPORT.md) · [A3 回归](../A3_TEST_AND_REGRESSION_REPORT.md)。
+
+---
+
+## 2026-12-01（周二）
+
+### 工作台与工程归档（`已完成` · 模块：对比验证 / 评测与架构）
+
+- 提交三栏对比工作台与 PDF 画布交互改进，修复同步 PDF 比对长期占用 SQLite 写锁导致登录受阻的问题，收口画布和页码交互。
+- 建设标准化评测语料和架构演进文档。项目开发日志改为本地保留。
+
+**来源** 提交 `861fd69`、`bbd431d`、`85d44da` · [工程路线图](../ROADMAP.md)。
+
+---
+
+## 2026-11-30（周一）
+
+### 界面与交互
+
+- **对比验证（`/`）升级为三栏语义对比工作台**（`已完成` · 模块：对比验证）
+  - 概述：在不破坏后端 API 契约、`X-Admin-Token`、`audit_logs`、画布缩放公式与上传文件遮罩的前提下，将原「双屏 PDF + 下方逐页检查器」重构为「左基准 PDF | 中候选 PDF | 右差异清单」三栏语义工作台；工作态移除顶部扇形卡，全页贯彻单一主操作原则，并同步更新 `DESIGN.md`。
+  - 具体改动：
+    - 页头改为无外框单行：左侧源云明体「双版电子保单核验」+ 实时裁定 / 终验引擎徽标与合同号；右侧未核对时仅「全部页核对」为纯蓝主按钮，「本页核对」为次级；核对完成后两者降为 `.wb-btn-secondary`，「归档至验收台账」升为唯一主按钮；删除页内重复核对按钮。
+    - `ThreeWayUploadPanel.tsx` 双态自适应：未上传 / 单边展开直角双栏拖拽区（保留 `h-2` 进度条与绝对定位 `<input type="file">`）；双版就绪自动收拢为紧凑文件条（文件名 / 页数 / 大小，页数差居中警示），可随时「更换 / 展开上传区」。
+    - 4 格 KPI 摘要带：最终裁定（副标「全页版式/内容裁定」）、全页差异统计（可滚动至工作台）、核心字段一致率（副标「核心字段口径」，可滚动至矩阵）、终验引擎与耗时（`Xm Ys` 中性降权）。
+    - `RealPdfDualViewer.tsx` 重写为三栏工作台（`.wb-bench`：`1fr | 22px | 1fr | 22px | 340px`，`<1024px` 自动折叠）：顶栏 `GlassRadioGroup`（双屏并排 | 热力叠加）、页码步进与上一/下一差异页、独立「同步缩放 / 同步滚动」开关；左右栏独立缩放工具条与聚焦态边框；右栏 340px 差异清单含搜索、分类快筛、全局「高亮差异」开关、Old/New 上下对照 Diff 卡片、行内 `QuickExemptControl`，以及 BBox ↔ 卡片双向定位脉冲。
+    - 核心字段对照矩阵保留归档前勾选、行点击定位画布、行内快捷豁免与 `GlassRadioGroup` 快筛；底部终端审计条回显最近操作并以次级玻璃按钮打开既有 `z-50` `AuditLogsModal`。
+    - 完整保留：单边 `local_ocr_preview`、热力叠加、快捷豁免、操作审计、画布 `(compact ? 1.15 : 1.35) * (zoom / 100)` 与 `ContractViewer` `transform: scale(...)` 契约；`PageElementsInspector` 组件文件保留（导出 `AiPageAuditState`），工作态不再挂载；主模块严格 `border-radius: 0` + L 型建筑刻度，禁止编号英文装饰眉标。
+  - 涉及路径：`src/App.tsx`, `src/components/RealPdfDualViewer.tsx`, `src/components/ThreeWayUploadPanel.tsx`, `src/index.css`, `DESIGN.md`
+
+### 缺陷修复
+
+- **对比验证 PDF 画布并发 `render()` 冲突修复**（`已完成` · 模块：对比验证 / PDF 画布）
+  - 概述：修复翻页、缩放或组件重绘时，同一张 HTMLCanvas 上多次叠加 `pdf.js page.render()` 抛出 `Cannot use the same canvas during multiple render() operations` 的问题；缩放与画布尺寸公式保持不变。
+  - 具体改动：
+    - `pdfBrowser.ts` 的 `renderPdfPageToCanvas` 按 canvas 串行：新绘制先取消上一笔 `RenderTask`，等其释放 `#canvasInUse` 后再调用下一次 `render()`；支持可选 `AbortSignal`，并导出 `isPdfRenderCancelled` 识别取消态。
+    - `RealPdfDualViewer.tsx` 的 `PdfCanvasView` 在 effect 清理时通过 `AbortController` 取消进行中的绘制，被取消的渲染不再写入错误态。
+  - 涉及路径：`src/utils/pdfBrowser.ts`, `src/components/RealPdfDualViewer.tsx`
+
+**来源** 历史归档 · 更新日志 `RM-20261130-01` · 后续提交 `861fd69`。
+
+---
+
+## 2026-11-29（周日）
+
+### 界面与交互
+
+- **全站统一三段式单行顶栏、导航字体强化与账号姓名映射**（`已完成` · 模块：工作台壳层 / 导航与身份）
+  - 概述：将原先独立占位的品牌大标题移入固定顶栏左列，与 5 项主导航和右侧工号芯片合并为单一水平顶栏，提升首屏空间利用率与导航层级识别度，并完善工号姓名展示。
+  - 具体改动：
+    - `App.tsx`、`DirectoryPrimitives.tsx`、`src/index.css` 新增 `.wb-topbar` 固定顶栏（`fixed top-0 inset-x-0 z-40`、`max-w-[1440px]`）：桌面端（`≥ 1024px`）采用 `grid-cols-[1fr_auto_1fr] items-center h-16`，左列紧凑品牌锁区 `.wb-topbar-brand`（Logo 视觉高约 `26px` + `16px` 竖线 + 汇文明朝体 `18px` 不换行，点击返回 `/`），中列保持方案 01 悬空发丝轨道与蓝光游标，右列常驻 `OperatorIdentityBar`（`embedded` 模式、`h-10`）；静息态完全透明、向下滚动超 `24px` 平滑切换轻透磨砂玻璃底；`< 1024px` 自动折为紧凑两行（上行品牌+工号、下行 5 列等分导航）确保 `390px` 零裁切；正文顶部移除独立品牌行并将 `<main>` 上内边距收紧为 `pt-28 lg:pt-24`。
+    - 顶部主导航 `.wb-nav-tab` 升级为源云明体（`--font-serif`）`16px / 500`（激活态 `600`）+ `0.06em` 字距、高 `44px`，与无衬线正文及按钮形成清晰视觉区分。
+    - `OperatorIdentityBar.tsx` 新增工号姓名映射（`17018690 → Lyn`），登录后工号下方直接展示对应姓名。
+  - 涉及路径：`src/App.tsx`, `src/components/DirectoryPrimitives.tsx`, `src/components/OperatorIdentityBar.tsx`, `src/index.css`, `DESIGN.md`
+
+- **验收台账（`/verification-records`）系统级 UI/UX 重构**（`已完成` · 模块：验收台账 / 质量分析）
+  - 概述：在不改变后端 API 契约、权限校验与 `/analytics`、`/contracts` 路由兼容的前提下，全面重构验收台账 4 大模块，消除多组准星框扎堆与 0% 进度条误导显示，并统一次级玻璃按钮体系。
+  - 具体改动：
+    - `AcceptanceAnalyticsSection.tsx` 与 `VerificationRecordsPanel.tsx` 将「操作审计」「前往批量任务」「展开/收起深度分析」统一更换为微倒角高通透次级玻璃按钮 `.wb-btn-secondary`（展开态新增 `.wb-btn-secondary.is-active` 轻品牌蓝激活态 + `180deg` Chevron），并清理验收台账页所有大小标题前置图标符号。
+    - 4 格 KPI 摘要带新增激活态顶部 `2px` 品牌蓝联动指示条（`.wb-kpi-cell.is-active`），第 4 格取消嵌套白底小盒改用 `1px` 竖向发丝线并排呈现「严重 / 轻微」数值；修复双轨 `0%` 进度条误导性蓝色短块，严格渲染纯空轨道；深度分析区接入 `.wb-collapse-panel` CSS Grid 平滑展开。
+    - 主工作区重构为「方案 03 主视图准星切换（核验明细 | 归档文件）+ 轻量 `.wb-seg` 回收站开关 + 单行搜索与 4 枚带前缀标签玻璃下拉框（`.wb-filter-select-wrap`：来源 / 风险等级 / 核验结论 / 终验引擎）+ 动态重置筛选按钮」；明细列表升级为 `.wb-ledger-grid-row` CSS Grid 6 列严格对齐，表头内置全选/半选复选框与「导出图文 ZIP / 导出离线 HTML」，保留 `local_ocr_preview` 警告、行内平滑展开 `历史(N)`、软删除/恢复及 `z-50` 详情弹窗与 `z-[60]` 灯箱。
+  - 涉及路径：`src/components/VerificationRecordsPanel.tsx`, `src/components/AcceptanceAnalyticsSection.tsx`, `src/index.css`, `DESIGN.md`
+
+- **系统设置（`/settings`）系统级 UI/UX 重构**（`已完成` · 模块：系统设置）
+  - 概述：在严守安全底线（不暴露服务端环境变量密钥、不提供本地原件 TTL 清理）与后端契约不变的前提下，重构系统设置 4 大分区与全局脏状态保存交互。
+  - 具体改动：
+    - `WorkbenchSettingsPanel.tsx` 与 `src/index.css` 新增底部常驻直角切割玻璃脏状态保存条（`.wb-settings-savebar`，实时对比服务端快照统计变更项、提供「放弃更改」一键还原与 `Ctrl+S / ⌘+S` 快捷保存）。
+    - 「默认关注字段」重构为 2×2 发丝线语义网格（基础单证 / 人名与证件 / 险种与保费 / 银行与受益人）+ 纯文本搜索 + 快捷预设与至少保留 1 项保护；新增严格无对勾符号的 `.wb-field-chip`（已选实线蓝框浅蓝底、未选虚线透明底）。
+    - 「批量任务」精简为定时开关联动与下次自动触发时刻预览；「容差与忽略白名单」改为已生效规则前置 + 按需展开新增表单 + 两步确认防误删；「告警与推送」增加关闭态视觉降噪、`.wb-input-with-action` SMTP 密码明暗文显隐、「待配对积压阈值」与「值班收件人」同行水平并排、邮箱校验标签及 `.wb-collapse-inner` 安全留白防裁切。
+  - 涉及路径：`src/components/WorkbenchSettingsPanel.tsx`, `src/index.css`, `DESIGN.md`
+
+**来源** 历史归档 · 提交 `084e0c8`。
+
+---
+
+## 2026-11-28（周六）
+
+### 界面与交互
+
+- **全站建筑级切割玻璃（Cut-Glass）、三层光学景深网格与纵向舒展工作台重构**（`已完成` · 模块：全局设计系统 / 对比验证 / 批量任务）
+  - 概述：确立「建筑级高通透切割玻璃 × 严格直角主模块 × 局部微倒角控件」视觉体系，引入三层光学景深虚实网格衬底，并完成对比验证主页面与批量任务页面的系统级重构，全站清除编号大写英文装饰眉标并同步更新 `DESIGN.md`。
+  - 具体改动：
+    - `src/index.css` 与 `DirectoryPrimitives.tsx` 新增 `OpticalDepthBackdrop` 三层光学景深折射衬底（冷白柔光底 + 2 处弥散蓝光斑 + `2%` 噪点 + `80px` 清晰焦点十字准星网格 + `blur(3.2px)` 失焦散景网格）；所有主模块强制 `border-radius: 0` + `135deg` 高通透切割玻璃 + 四角 `8×8px` `1px` 品牌蓝 L 型建筑刻度线，仅局部按钮/输入框/徽章/浮层保留 `2px–4px` 微倒角。
+    - 顶部主导航升级为方案 01 无外框悬空发丝轨道 + Uiverse `june7011/kind-donkey-56`（MIT）纯蓝弹性光束游标；`GlassRadioGroup` 升级为方案 03 无外框四角 `7×7px` 纯蓝准星聚焦框并支持垂直轨道（`orientation="vertical"`）；新增无底框下划线右滑箭头 `CtaArrowButton`（Uiverse `alexmaracinaru/empty-moose-12` MIT）。
+    - 对比验证主页面（`/`）重构为纵向 5 大模块（无外框实时结论页头、单层发丝双栏上传面板、4 格核验遥测摘要带、带垂直页码索引轨的双屏 PDF 画布、独立直角逐页要素检查器与 4 列核心字段矩阵及底部 `Geist Mono` 终端审计条）；批量任务页（`/batch-jobs`）重构为 4 大直角模块并明确「源 PDF 原位只读、结果写入青云 `pdf-verify/`」契约提示。
+  - 涉及路径：`DESIGN.md`, `src/index.css`, `src/App.tsx`, `src/components/DirectoryPrimitives.tsx`, `src/components/CtaArrowButton.tsx`, `src/components/GlassRadioGroup.tsx`, `src/components/ThreeWayUploadPanel.tsx`, `src/components/RealPdfDualViewer.tsx`, `src/components/PageElementsInspector.tsx`, `src/components/BatchJobsPanel.tsx`, `src/components/StudioAnalytics.tsx`, `src/components/LoginPage.tsx`, `src/components/MethodologyGuide.tsx`, `src/components/AuditLogsModal.tsx`
+
+### 规划中
+
+- **多险种回归基线库与模板版本对比**（`规划中` · 模块：验收台账）
+  - 概述：规划按险种模板维度沉淀历史回归基线，支持新旧模板迭代前后的差异回归率横向对照。
+  - 具体改动：
+    - 按险种与模板号聚合近 30 天回归通过率与高频退化字段。
+    - 支持导出版本发布前签核报告并关联历史复测轮次。
+  - 涉及路径：`/analytics`, `backend/app/services/analytics.py`
+
+**来源** 历史归档 · 提交 `8e34056`。
+
+---
+
+## 2026-11-27（周五）
+
+### 功能迭代
+
+- **登录与账号身份精简及系统设置「告警与推送」平滑折叠交互**（`已完成` · 模块：登录门禁 / 系统设置）
+  - 概述：删除登录页与顶栏账号菜单中的「复核人姓名」及选填工号输入项，保持后端会话认证契约不变；同时为系统设置「告警与推送」区块增加默认展开的平滑折叠能力。
+  - 具体改动：
+    - `LoginPage.tsx` 仅保留「工号」与「密码」双字段及统一认证入口；`OperatorIdentityBar.tsx` 移除姓名/工号编辑框，保留当前工号角色展示、访问口令配置与退出登录；`api.ts` 与 `App.tsx` 清理默认复核人姓名冗余依赖。
+    - `WorkbenchSettingsPanel.tsx` 与 `src/index.css` 新增 `.wb-collapse-panel`（CSS Grid `0fr -> 1fr` 过渡并兼容 `prefers-reduced-motion`），点击「告警与推送」页头按钮可平滑收起/展开，收起态保留 `Bell` 玻璃图标、说明及自动告警状态、收件人数、最近发送结果徽章。
+    - `RoadmapPanel.tsx` 与 `roadmap.py` 支持服务端持久化记录与前端内置里程碑种子按 ID 自动合并补齐，确保新增交付日志无需等待手工录库即可实时呈现。
+  - 涉及路径：`src/components/LoginPage.tsx`, `src/components/OperatorIdentityBar.tsx`, `src/utils/api.ts`, `src/App.tsx`, `src/components/WorkbenchSettingsPanel.tsx`, `src/components/RoadmapPanel.tsx`, `backend/app/services/roadmap.py`
+
+### 架构调整
+
+- **切换默认主数据库至 MySQL 并落地独立子进程池（ProcessPoolExecutor）批量隔离架构**（`已完成` · 模块：数据库底座 / 批量任务）
+  - 概述：按架构升级决策将系统默认主库全面切换至 MySQL 8.0+（`utf8mb4`），并将批量单合同核验由进程内线程池迁移至 `ProcessPoolExecutor` 独立子进程池，补齐单合同卡死硬终止、子进程内存定额回收与历史数据迁移工具。
+  - 具体改动：
+    - `backend/app/core/config.py`、`.env.example`、`deploy/env.example`、`deploy/docker-compose.yml`（由 PostgreSQL 替换为 `mysql:8.0` 并挂载 `docs/mysql-schema.sql`）、`deploy/Dockerfile.backend`、`start.ps1`、`start.sh`、`scripts/doctor.py` 统一将 `mysql+pymysql` 设为默认主库，并将 `pymysql` 与 `cryptography` 纳入核心依赖。
+    - `backend/app/main.py` 新增 `_ensure_mysql_database_exists()` 启动自动建库（`utf8mb4_unicode_ci`）及 MySQL 连接池参数（`pool_pre_ping=True`、`pool_size=10`、`max_overflow=20`、`pool_recycle=1800`）。
+    - 新增 `scripts/migrate_sqlite_to_mysql.py`：支持 `--dry-run` 预览与十二张核心业务表外键安全顺序幂等 `merge` 迁入 MySQL。
+    - 新增 `backend/app/services/batch_worker.py` 与 `DiskS3Storage`，重构 `batch_runner.py`：默认采用 `ProcessPoolExecutor`（`spawn` 上下文，`max_tasks_per_child=8` 自动回收 PyMuPDF/OpenCV/OCR 内存池，子进程紧凑连接池防连接风暴）；单合同超过 `BATCH_ITEM_TIMEOUT_SECONDS` 时直接 `proc.kill()` 强杀卡死子进程、将 `work/` 归档至 `failed/`、无损重排同池未超时合同并重建进程池继续完成剩余批次；MySQL 下叠加 `GET_LOCK` 跨实例分布式触发互斥锁。
+  - 涉及路径：`backend/app/core/config.py`, `backend/app/main.py`, `backend/app/services/batch_worker.py`, `backend/app/services/batch_runner.py`, `backend/app/services/s3_client.py`, `scripts/migrate_sqlite_to_mysql.py`, `deploy/docker-compose.yml`, `.env.example`, `start.ps1`, `start.sh`, `scripts/doctor.py`
+
+### 比对引擎
+
+- **PDF 对比引擎与多合同并发跑批深度审计及全链路修复**（`已完成` · 模块：PDF 引擎 / 批量任务）
+  - 概述：基于 `oldContracts/` 真实 60–128 页保险合同完成端到端实测与代码级审计，针对已证实的误报、漏报、性能退化与并发锁缺陷逐一修复并通过 120+ 项自动化回归验证。
+  - 具体改动：
+    - **零宽细线误报清零**：修复 `graphics.py` 对 0 宽/0 高水平垂直矢量细线（hairline）IoU 计算恒为 0 的缺陷，12 页真实保单重存误报由 `174` 条降至 `0` 条。
+    - **图文混排三层漏报修复**：修复 `extract.py` 原生字数 `>=120` 即跳过大面积未覆盖图片页混合 OCR 的门控缺陷；升级 `graphics.py` 嵌入图为 `128×128` 缩略图 + `8×8` 分块峰值差校验；在 `visual.py` 增加同尺寸未位移页 `9×9` 高斯局部高对比度残差检测，精准检出大白页嵌入扫描图内的局部金额篡改（`100,000 -> 500,000`）。
+    - **表格对齐与跨页续表屏蔽加固**：修复 `tables.py` 单列改名即退化为整列位置硬比的问题，并在跨页续表中完整收集所有续表页坐标框供视觉残差屏蔽。
+    - **大幅性能优化**：`engine.py` 新增多页同字节快检路径（60 页合同耗时 `57.87s -> 0.49s`）；`session.py` 新增同 `xref` 嵌入图像解码缓存（消除 128 页合同 2,224 次重复解码）与 `200 DPI -> 96 DPI` 渲染缓存降采样复用；`visual.py` 像素一致页跳过 ORB+ECC 配准（12 页视觉耗时 `17.25s -> 0.14s`）。
+    - **批量全链路可靠性修复**：`batch_pipeline.py` 在耗时计算前立即提交事务并补齐锁重试；`batch_verify.py` 修复双侧未载明可选核心字段（如 `PrtNo`）误判 `BOTH_DIFF` 导致真实合同自身比对 60% 误败的问题；`s3_client.py` 自动排除嵌套在新件前缀下的旧件子前缀（`pdf/old/`）；补齐运行中取消实时查库与 `work/` 文件回滚、同前缀 `409` 防重入、明细与台账差异计数去重对齐，以及服务重启 `pdf_compare_tasks` 孤儿任务回收。
+  - 涉及路径：`backend/app/services/pdf_compare/session.py`, `backend/app/services/pdf_compare/extract.py`, `backend/app/services/pdf_compare/graphics.py`, `backend/app/services/pdf_compare/tables.py`, `backend/app/services/pdf_compare/visual.py`, `backend/app/services/pdf_compare/fusion.py`, `backend/app/services/pdf_compare/engine.py`, `backend/app/services/batch_pipeline.py`, `backend/app/services/batch_verify.py`, `backend/app/services/batch_audit.py`, `backend/app/services/pdf_compare_store.py`, `backend/tests/test_pdf_compare_and_batch_reliability.py`, `PDF_COMPARISON_ARCHITECTURE_REASSESSMENT.md`, `docs/architecture.md`
+
+### 界面与交互
+
+- **全局高通透玻璃拟态（Glassmorphism）视觉升级与水平滑块单选组件全站统一**（`已完成` · 模块：全局设计系统 / 全部前端页面）
+  - 概述：基于 `DESIGN.md` 冷白纯蓝与六字体规范完成全站高通透玻璃拟态重构，并将基于 Uiverse `june7011/kind-donkey-56`（MIT）适配的高通透水平滑块单选组件 `GlassRadioGroup` 扩展至全站所有单选筛选与视图切换场景。
+  - 具体改动：
+    - 大幅降低 `src/index.css` 四级玻璃表面不透明度（主面板 `0.36->0.22`、子卡片/KPI `0.30->0.18`、凹陷玻璃井 `0.24->0.14`、玻璃按钮 `0.42->0.24`、悬浮顶栏 `0.44->0.28`、弹窗 `0.72->0.58`、登录卡 `0.34->0.20`、输入框 `0.34`、首屏扇形卡 `0.44->0.26`），增强 `80px` 品牌蓝网格（`11.5%` / `0.28` 蒙版）透景感，清理各业务组件高不透明实色底块并补齐 `@supports not (backdrop-filter)` 优雅降级。
+    - 新增并完善 `src/components/GlassRadioGroup.tsx`（保留原生 `<input type="radio">` 键盘可访问性、`ResizeObserver` 动态项宽对齐、底部 `2px` 品牌蓝发光 `.wb-glider` 及 `cubic-bezier(0.22, 1.08, 0.36, 1)` 无邻格越界过渡，支持 `disabled`、`fullWidth`、`tall`、`numeric`）。
+    - 全站接入验收台账（7 处）、批量任务、双屏比对工具栏与页码筛选、逐页要素检查器、快速白名单豁免、操作审计弹窗、系统设置与更新日志；同步更新 `DESIGN.md`。
+  - 涉及路径：`DESIGN.md`, `src/index.css`, `src/components/GlassRadioGroup.tsx`, `src/components/DirectoryPrimitives.tsx`, `src/components/VerificationRecordsPanel.tsx`, `src/components/AcceptanceAnalyticsSection.tsx`, `src/components/BatchJobsPanel.tsx`, `src/components/RealPdfDualViewer.tsx`, `src/components/PageElementsInspector.tsx`, `src/components/QuickExemptControl.tsx`, `src/components/AuditLogsModal.tsx`, `src/components/WorkbenchSettingsPanel.tsx`, `src/components/MethodologyGuide.tsx`, `src/components/RoadmapPanel.tsx`
+
+- **批量任务执行底座状态透出与更新日志「后续待办提醒」切换**（`已完成` · 模块：批量任务 / 更新日志）
+  - 概述：同步更新前后端健康检查与页面展示，让运维与质检人员直观查看当前主数据库类型、子进程隔离并发配置，并在工作台随时查阅后续待办风险提醒。
+  - 具体改动：
+    - `/api/v1/health` 与 `/api/v1/batch/health` 暴露 `databaseDialect`、`workerMode`、`concurrency`、`itemTimeoutSeconds`、`maxTasksPerChild`。
+    - `BatchJobsPanel.tsx` 在调度与执行底座栏新增 `主库 · MySQL` 与 `独立子进程池 · N 并发 · Ts 超时隔离` 状态徽章。
+    - `RoadmapPanel.tsx`、`RoadmapFileTree.tsx`、`roadmap.py` 与 `roadmapSeed.ts` 修复增量种子幂等补齐逻辑，并新增 `已交付变更 | 后续待办提醒` 分段切换，同步更新 `DESIGN.md`。
+  - 涉及路径：`src/components/BatchJobsPanel.tsx`, `src/types/batch.ts`, `src/components/RoadmapPanel.tsx`, `src/components/RoadmapFileTree.tsx`, `src/data/roadmapSeed.ts`, `backend/app/services/roadmap.py`, `backend/app/api/v1/batch.py`, `backend/app/api/v1/health.py`, `DESIGN.md`
+
+### 提交补记
+
+- 将跑批源 PDF 保持为只读输入，核验结果写入独立归档路径，整理调度说明。提交 `0f1d647`。
+
+**来源** 历史归档 · 提交 `e3baf46`、`7b4e4da`、`0f1d647`。
+
+---
+
+## 2026-11-26（周四）
+
+### 界面与交互
+
+- **参考 Kobra Systems 与 Nucleo Glass 完成全站审美升级与 UI/UX 优化**（`已完成` · 模块：全局设计系统 / 全部前端页面）
+  - 概述：在不改变既有业务逻辑、API 契约及冷白纯蓝六字体体系的前提下，重构全局四级光学玻璃层次、磨砂玻璃图标原语、字号行高与空间留白，覆盖全站所有页面、弹窗与移动端响应式断点。
+  - 具体改动：
+    - 升级 `src/index.css` 四级校准磨砂表面、发丝外环、顶部 `1px` 镜面内高光与多段漫反射阴影；新增 `GlassIconBadge`（`.wb-glass-icon`）四层光学图标容器。
+    - 清零全站活跃组件 `< 12px` 极小字号，正文放大至 `15.5px / 1.72`，元信息 `13.5px / 1.62`，主内容柱扩至 `1220px`，下拉框统一自定义垂直居中箭头，修复 SPA 切页回顶与 `ScrollReveal` 超高面板显隐。
+    - 完成登录页、上传面板、双屏预览与逐页要素检查器、核心字段矩阵、快捷白名单浮层、批量任务、验收台账与深度分析、系统设置、操作审计弹窗、实施指南及更新日志全量视觉对齐并完整记录至 `DESIGN.md`。
+  - 涉及路径：`DESIGN.md`, `src/index.css`, `src/App.tsx`, `src/components/DirectoryPrimitives.tsx`, `src/components/OperatorIdentityBar.tsx`, `src/components/LoginPage.tsx`, `src/components/ThreeWayUploadPanel.tsx`, `src/components/RealPdfDualViewer.tsx`, `src/components/PageElementsInspector.tsx`, `src/components/QuickExemptControl.tsx`, `src/components/VerificationRecordsPanel.tsx`, `src/components/AcceptanceAnalyticsSection.tsx`, `src/components/BatchJobsPanel.tsx`, `src/components/WorkbenchSettingsPanel.tsx`, `src/components/AuditLogsModal.tsx`, `src/components/MethodologyGuide.tsx`, `src/components/RoadmapPanel.tsx`
+
+### 功能迭代
+
+- **合同文件并入验收台账并收敛主导航**（`已完成` · 模块：验收台账 / 工作台壳层）
+  - 概述：下线独立「合同文件」页，将归档 PDF 溯源并入验收台账主工作区；`/contracts` 兼容重定向至台账「归档文件」视图。
+  - 具体改动：
+    - 台账新增 `核验明细 | 归档文件` 分段；核验明细行内展示双端文件摘要；归档文件为宽表并共用详情抽屉。
+    - 主导航移除「合同文件」；扇形卡「保单合同」改跳归档文件，「上传」改跳对比验证上传区。
+  - 涉及路径：`src/components/VerificationRecordsPanel.tsx`, `src/App.tsx`, `src/workbenchRoutes.ts`, `PRODUCT.md`
+
+- **P1/P2/P3 值班告警邮件分级推送落地**（`已完成` · 模块：批量任务 / 值班告警）
+  - 概述：按已批准方案实现恢复通知、WAITING_PAIR 超阈、任务中断与终验失败等分级邮件，并写入审计与设置项。
+  - 具体改动：
+    - P1 恢复通知、P2 `WAITING_PAIR` 达到阈值 10 与 `INTERRUPTED`、P3 `lastResult`/终验失败联动 `ALERT_EMAIL`。
+    - `workbench_settings` 与审计日志贯通告警事件；补齐邮件相关单测。
+  - 涉及路径：`backend/app/services/alert_notify.py`, `backend/app/services/workbench_settings.py`, `backend/app/services/batch_audit.py`, `backend/tests/test_alert_email.py`
+
+### 比对引擎
+
+- **AI Base model_scene 调用链加固**（`已完成` · 模块：AI 终验 / 视觉识别）
+  - 概述：在正式配置密钥前先修调用契约：域名校验、正文裁剪、图片参数与失败重试，避免空参泄漏与误触未配置场景。
+  - 具体改动：
+    - `configured()` 校验域名与凭证；文章正文裁剪；`IMAGE_PARAM` 空值兜底为 `pageImage`。
+    - vision / semantic / final_verify 路径统一重试与内容组装；补齐 model_scene 单测。
+  - 涉及路径：`backend/app/services/model_scene.py`, `backend/app/services/vision.py`, `backend/app/services/final_verify.py`, `backend/app/services/pdf_compare/semantic.py`, `backend/tests/test_model_scene.py`
+
+- **批量任务差异自动归因与厂商整改单导出**（`进行中` · 模块：批量任务）
+  - 概述：正在将高频缺陷字段与模板定位规则联动，自动按外采模板归类生成限期整改清单。
+  - 具体改动：
+    - 聚合批量跑批中的同源版式错位与 XPath 映射缺陷。
+    - 一键打包带坐标截图的供应商定责清单。
+  - 涉及路径：`/batch-jobs`, `backend/app/services/batch_pipeline.py`
+
+### 架构调整
+
+- **青云对象存储路径、健康探测与入口脚本加固**（`已完成` · 模块：批量任务 / 运维入口）
+  - 概述：新合同根目录改为 `pdf/`，兼容旧本地 `/tmp/pdf` 扁平扫描；补齐 endpoint 与缺配字段探测；启动脚本自动回收占用的 8001。
+  - 具体改动：
+    - `s3_layout` / `config` 切换至 `pdf/`，保留 `/tmp/pdf` 旧件扫描；endpoint 规范化为 `https`。
+    - health / doctor 暴露 `s3_config_gaps`（如缺 `S3_BUCKET`）；`start.ps1` / `start.sh` / `start.bat` 先释放占用端口再拉起。
+  - 涉及路径：`backend/app/services/s3_layout.py`, `backend/app/services/s3_client.py`, `backend/app/core/config.py`, `backend/app/api/v1/batch.py`, `scripts/doctor.py`, `start.ps1`, `start.sh`, `start.bat`
+
+- **批量核对全链路加固与文档/Schema 对齐**（`已完成` · 模块：批量任务）
+  - 概述：全面审查批量扫描→配对→比对→台账→告警衔接，修复取消/续跑/异步与看板口径问题，并补齐生产 DDL 缺口。
+  - 具体改动：
+    - 前端跑批/续跑支持 `async`；取消在开跑前与下载后中止未完成合同；续跑优先沿用任务旧件来源快照，并支持「含跳过项」。
+    - 验收看板「待续跑」排除 `CANCELLED`，新增 `cancelledJobs`；`GET /batch/jobs/{id}` 返回 items；health 校验本地旧合同目录。
+    - 批量页定时改为只读并跳转设置；异常合同筛选走服务端 `issuesOnly`；报告链接改用 `apiUrl`。
+    - `docs/mysql-schema.sql` 补齐 `roadmap_entries`；更新 `batch-s3-layout.md` 双端旧件约定。
+  - 涉及路径：`backend/app/services/batch_runner.py`, `backend/app/services/batch_pipeline.py`, `backend/app/api/v1/batch.py`, `backend/app/services/analytics.py`, `src/components/BatchJobsPanel.tsx`, `docs/mysql-schema.sql`, `docs/batch-s3-layout.md`
+
+### 工作台与术语
+
+- **登录壁纸、导航层级与对象存储对外文案收敛**（`已完成` · 模块：登录门禁 / 工作台壳层）
+  - 概述：更换登录壁纸并居中标题；主导航下移并加大字号；用户可见文案退役「S3」，统一为「青云对象存储」（环境变量键名保留）。
+  - 具体改动：
+    - 更新 `RUI_wallpaper.jpg`；登录卡标题居中、去除返回、直立 or 分隔并上调一级字号。
+    - 顶栏导航下移与字号加大；设置/台账/文档/路线图种子中对外「S3」改写为对象存储表述。
+  - 涉及路径：`src/components/LoginPage.tsx`, `src/App.tsx`, `public/assets/RUI_wallpaper.jpg`, `DESIGN.md`, `PRODUCT.md`, `src/components/WorkbenchSettingsPanel.tsx`
+
+- **术语收敛为「打印服务商」并精修更新日志字体**（`已完成` · 模块：比对工作台 / 更新日志）
+  - 概述：全站将「打印服务提供商」统一为「打印服务商」，并同步修正后端遗留「旧平台/新平台」对外文案；更新日志日期改衬线、相对时间改无衬线正体并略增间距。
+  - 具体改动：
+    - UI、API 备注、文档、roadmap 种子与导出报告统一术语。
+    - `.wb-filetree-date` 使用 `--font-serif-en`，`.wb-filetree-relative-date` 使用 `--font-sans` 正体，间距调至 `0.875rem`。
+  - 涉及路径：`src/index.css`, `DESIGN.md`, `PRODUCT.md`, `src/utils/pdfReconciler.ts`, `backend/app/services/batch_verify.py`, `src/components/RoadmapFileTree.tsx`
+
+**来源** 历史归档 · 提交 `db8a0f7`、`fed9b84`、`012715f`（PPf-modify 合入以 11 月 25 日提交为准）。
+
+---
+
+## 2026-11-25（周三）
+
+### 功能迭代
+
+- **合并偏差清单与验收看板为统一「验收台账」**（`已完成` · 模块：验收台账）
+  - 概述：按方案 A 合并原「偏差清单」与「验收看板」为单一「验收台账」视图（`/verification-records`），主导航收敛为 7 项并保留 `/analytics` 兼容别名。
+  - 具体改动：
+    - 顶栏统一「最新合同口径（去重）/ 全部流水」与「近 7 天 / 近 30 天 / 全部」联动驱动上方统计与下方台账明细。
+    - 保留 4 张放行 KPI 卡、双轨健康摘要条与可折叠深度分析区（双轨 4 格风险矩阵、终验引擎占比、Top 8 高频缺陷分轨排行、每日双轨通过率趋势、`batch_jobs` 配对汇总）。
+    - 完整保留归档抽屉、回收站、多轮复测对比、缺陷截图灯箱、快捷白名单豁免及图文 ZIP / 离线 HTML 批量导出。
+  - 涉及路径：`/verification-records`, `src/components/VerificationRecordsPanel.tsx`, `src/components/AcceptanceAnalyticsSection.tsx`, `src/workbenchRoutes.ts`
+
+- **新增开发路线图与每日变更日志页**（`已完成` · 模块：工作台壳层）
+  - 概述：在工作台主导航新增「路线图」页面（`/roadmap`），以纯树形目录结构按日逐级展示系统历次更改与后续迭代规划。
+  - 具体改动：
+    - 新增 `roadmap_entries` 数据表与 `/api/v1/roadmap-entries` 接口及内置演进记录兜底。
+    - 采用无图标纯连接线多层级文件树展示每日变更（日期 → 变更分类 → 变更条目 → 具体改动与涉及路径）。
+    - 新增 Markdown 开发文档同步沉淀每日研发进展。
+  - 涉及路径：`/roadmap`, `src/components/RoadmapPanel.tsx`, `src/components/RoadmapFileTree.tsx`, `backend/app/api/v1/roadmap.py`, `docs/development-log.md`
+
+### 界面与交互
+
+- **统一业务术语、品牌命名与设置项精简**（`已完成` · 模块：比对工作台）
+  - 概述：全站将「旧平台 / 新平台」统一规范为「打印服务商 / 打印平台」，品牌名定为「瑞智核芯•电子保单核验」，并精简界面冗余元素。
+  - 具体改动：
+    - 统一核心字段矩阵、上传区、台账与文档中的双端术语与品牌锁区间距。
+    - 原件画面预览标题与双屏画布合并为单块玻璃卡片，要素页去除冗余识别引擎说明。
+    - 设置页移除本地保单原件 TTL 清理配置分区及相关前端状态。
+  - 涉及路径：`src/components/ThreeWayUploadPanel.tsx`, `src/components/RealPdfDualViewer.tsx`, `src/components/WorkbenchSettingsPanel.tsx`
+
+- **高通透单层光学玻璃体系与上传解析进度条**（`已完成` · 模块：设计系统）
+  - 概述：重构全局玻璃拟态表面，退役嵌套双框，升级 80px 径向蒙版光学网格背景，并为双端 PDF 上传增加实时解析进度反馈。
+  - 具体改动：
+    - 建立面板 25% / 子卡片 20% / 按钮 30% 无描边高通透玻璃层级与顶部内高光。
+    - 背景网格升级为 80px 多层径向蒙版，页脚移除水印并收敛主内容呼吸节奏。
+    - 打印服务商与打印平台 PDF 上传槽新增无描边玻璃进度条，绑定读取与逐页解析百分比。
+  - 涉及路径：`src/index.css`, `DESIGN.md`, `src/components/ThreeWayUploadPanel.tsx`
+
+### 架构调整
+
+- **全屏壁纸登录门禁与 RESTful 资源路径改造**（`已完成` · 模块：认证与治理）
+  - 概述：默认入口收敛至 `/login` 会话门禁，采用瑞众主题全屏壁纸与居中玻璃登录卡片，并将业务视图与 API 统一为资源路径。
+  - 具体改动：
+    - 未登录访问业务路径自动重定向至 `/login`，接口返回 401 时清除会话并回退登录页。
+    - 登录页重构为 `RUI_wallpaper` 全屏壁纸 + 居中 25% 通透玻璃卡，支持统一认证与工号密码。
+    - 工作台路由切换为 `/`、`/contracts`、`/verification-records`、`/analytics`、`/batch-jobs` 等资源路径。
+  - 涉及路径：`src/components/LoginPage.tsx`, `src/workbenchRoutes.ts`, `backend/app/api/v1/auth.py`
+
+### 提交补记
+
+- 升级多引擎 PDF 比对架构，完成 P0–P3 修复。合入 PPf-modify 并隐藏「实施指南」主导航入口。提交 `a1a6d03`、`2af2d01`。
+
+**来源** 历史归档 · 提交 `a1a6d03`、`2af2d01`、`16e2a74`、`3936a7d`、`f1afa24`。
+
+---
+
+## 2026-11-24（周二）
+
+### 功能迭代
+
+- **双轨验收看板上线与台账一键下钻**（`已完成` · 模块：验收看板）
+  - 概述：新增 `/analytics`「验收看板」视图，分轨道核算手工上传与批量对象存储的通过率、风险等级与高频缺陷字段，并支持点击指标直达偏差清单。
+  - 具体改动：
+    - 新增 `GET /api/v1/analytics/overview`，支持最新合同去重口径与近 7/30 天/全部历史切换。
+    - 左右 1:1 对照呈现手工上传轨道与批量对象存储轨道通过率进度条、终验引擎占比与最近动态。
+    - Top 8 高频缺陷字段与每日双轨趋势支持点击一键下钻并预填偏差清单筛选条件。
+  - 涉及路径：`backend/app/api/v1/analytics.py`, `backend/app/services/analytics.py`
+
+- **误报白名单、缺陷截图固化与多轮复测对比**（`已完成` · 模块：偏差清单）
+  - 概述：围绕上线验收痛点落地字段/区域容差白名单、缺陷现场局部截图持久化、多轮复测演化对比及批量中断断点续跑。
+  - 具体改动：
+    - 新增 `ignore_rules` 字段与归一化坐标区域白名单，支持就地快捷豁免并折叠留痕审计。
+    - 自动裁剪固化缺陷局部截图至 `.data/evidence`，支持台账放大灯箱与带图 ZIP / 离线 HTML 导出。
+    - 台账新增上线质量评估概览条、同合同多轮复测对比（已复测关闭 / 仍未修复 / 本轮新增）。
+    - 批量任务支持旧合同本地目录 / 青云对象存储双模配置、跨批补齐配对与失败断点续跑。
+  - 涉及路径：`src/components/QuickExemptControl.tsx`, `src/components/VerificationRecordsPanel.tsx`, `backend/app/services/ignore_rules.py`, `backend/app/services/evidence_crop.py`
+
+- **值班邮件告警推送与四字体视觉基线确立**（`已完成` · 模块：批量任务）
+  - 概述：实现批量失败、致命阻断与定时调度异常的 SMTP 邮件告警通道，并确立「汇文明朝体 + 思源宋体 + 思源黑体 + Inter」四字体排版体系。
+  - 具体改动：
+    - `workbench_settings` 扩展 `alerts_json` 配置，支持 STARTTLS、多值班收件人与测试邮件发送。
+    - 告警发送失败与批处理主流程隔离，避免网络异常阻断批量任务结算。
+    - 确立冷白纯蓝四字体规范与 `StudioAnalytics` 零依赖 SVG 趋势图表组件。
+  - 涉及路径：`backend/app/services/alert_notify.py`, `src/components/StudioAnalytics.tsx`, `src/components/WorkbenchSettingsPanel.tsx`
+
+### 架构调整
+
+- **合规治理加固：操作审计日志、回收站与终验引擎标识**（`已完成` · 模块：认证与治理）
+  - 概述：补齐台账软删除回收站与恢复、全链路操作审计日志弹窗，并显式标注每份记录的终验引擎来源（AI 终验 / 规则降级 / 本地 OCR 预览）。
+  - 具体改动：
+    - 新增 `audit_logs` 审计表与 `AuditLogsModal` 查看器，记录归档、编辑、删改、导出与跑批动作。
+    - 台账支持软删除进入回收站与一键恢复，并对 `local_ocr_preview` 展示琥珀风险提示横幅。
+    - 引入 `OperatorIdentityBar` 维护复核人姓名/工号并随 `X-Operator-Name` 请求头上报。
+  - 涉及路径：`src/components/AuditLogsModal.tsx`, `src/components/OperatorIdentityBar.tsx`, `backend/app/api/v1/governance.py`
+
+**来源** 历史归档 · 提交 `a6f00ec`、`6fd920d` · [告警邮件工程归档](superpowers/plans/2026-11-24-alert-email-push.md)。
+
+---
+
+## 2026-11-23（周一）
+
+- **`资料待补`**：现有附件、项目归档、更新日志及 Git 历史均无可定位到该日的工作记录。
+
+---
+
+## 2026-11-22（周日）
+
+- **`资料待补`**：现有附件、项目归档、更新日志及 Git 历史均无可定位到该日的工作记录。
+
+---
+
+## 2026-11-21（周六）
+
+- **`资料待补`**：现有附件、项目归档、更新日志及 Git 历史均无可定位到该日的工作记录。
+
+---
+
+## 2026-11-20（周五）
+
+### 架构调整
+
+- **批量任务全链路审计与中断自愈体系重构**（`已完成` · 模块：批量任务）
+  - 概述：重构批量任务持久化链路：任务在扫描前落库，每份合同独立事务提交，新增执行事件与字段差异表，服务重启自动标识中断任务。
+  - 具体改动：
+    - 新增 `batch_job_events` 与 `batch_job_findings` 表，实现任务→合同→字段三级差异溯源。
+    - 缺侧未配对合同保留为 `SKIPPED` 待补齐态，不再静默消失。
+    - 服务重启时自动将遗留 `RUNNING` 任务置为 `INTERRUPTED`，避免误判成功。
+  - 涉及路径：`backend/app/services/batch_audit.py`, `backend/app/services/batch_runner.py`, `src/components/BatchJobsPanel.tsx`
+
+**来源** 历史归档 · [批量审计工程归档](superpowers/plans/2026-11-20-batch-audit-trail.md)。
+
+---
+
+## 2026-11-19（周四）
+
+### 比对引擎
+
+- **PDF 深度比对引擎 Phases 3–5 交付**（`已完成` · 模块：PDF 引擎）
+  - 概述：补齐矢量图元与嵌入图片比对、ECC 配准视觉热力图、扫描页 OCR 与二维码解码能力，并建立标注语料库精确率/召回率评测。
+  - 具体改动：
+    - 实现 `graphics.py` 矢量绘图与图片几何特征提取和差异比对。
+    - 实现 `visual.py` 渲染配准、SSIM 前后指标计算与差异热力图接口。
+    - 实现 `ocr_qr.py` 无矢量文字页 OCR 补充与二维码内容解码，建立语料库自动化回归测试。
+  - 涉及路径：`backend/app/services/pdf_compare/graphics.py`, `backend/app/services/pdf_compare/visual.py`, `backend/app/services/pdf_compare/ocr_qr.py`
+
+**来源** 历史归档 · [PDF 比对阶段归档](superpowers/plans/2026-11-19-pdf-compare-phases-3-5.md)。
+
+---
+
+## 2026-11-18（周三）
+
+### 批量任务（`已完成`）
+
+- 提交青云对象存储分流来件批量核验及 MySQL 兼容台账。承接 11 月 17 日的流水线设计与准备，固化来件配对、核验和结果持久化。
+
+**来源** 提交 `15a5263` · [分流及结果布局](batch-s3-layout.md)。
+
+---
+
+## 2026-11-17（周二）
+
+### 架构调整
+
+- **青云对象存储批量验证流水线与 MySQL 设计**（`方案归档` · 模块：批量任务）
+  - 概述：新增服务端青云对象存储批量拉取、并发比对与定时调度能力，支持 SQLite 本地与 MySQL 生产双模式平滑切换。
+  - 具体改动：
+    - 建立 `batch_jobs` / `batch_job_items` 任务表与 `incoming/processing/done/failed` 对象生命周期。
+    - 集成 APScheduler 每日定时跑批与进程内并发控制。
+    - 支持通过 `DATABASE_URL` 切换生产 MySQL（PyMySQL）持久化。
+  - 涉及路径：`backend/app/services/s3_client.py`, `backend/app/services/batch_scheduler.py`, `backend/app/api/v1/batch.py`
+  - 说明：流水线方案日期为 11 月 17 日，分流来件实现见 11 月 18 日提交。
+
+### 提交补记（`已完成`）
+
+- 将三个 AI 基座场景接入工作台，完善整页 OCR、台账详情和导出。提交 `be8dfbe`、`c5af4fa`。
+
+**来源** 历史归档 · 提交 `be8dfbe`、`c5af4fa` · [S3 与 MySQL 工程归档](superpowers/plans/2026-11-17-s3-batch-mysql.md)。
+
+---
+
+## 2026-11-16（周一）
+
+### 功能迭代
+
+- **初始化电子保单核验工作台与核心数据表**（`已完成` · 模块：比对工作台）
+  - 概述：完成 FastAPI + React/Vite 全栈骨架、Alembic 初始迁移（验证记录与认证会话表）及双版本 PDF 浏览器预览与核心字段比对原型。
+  - 具体改动：
+    - 创建 `verification_records`、`users`、`sessions` 初始数据库表结构与迁移脚本。
+    - 落地浏览器端 PDF 双屏渲染、核心字段抽取对账矩阵与验证台账归档能力。
+  - 涉及路径：`backend/alembic/versions/20261116_0001_verification_records.py`, `backend/alembic/versions/20261116_0002_users_and_sessions.py`, `src/App.tsx`
+
+### 提交补记（`已完成`）
+
+- 提交 FastAPI、SQLite 和 AI 基座视觉接入，并重构工作台界面。提交 `7b708f1`、`85692de`。
+
+**来源** 历史归档 · 提交 `7b708f1`、`85692de`。
+
+---
+
+## 2026-11-15（周日）
+
+- **`资料待补`**：现有附件、项目归档、更新日志及 Git 历史均无可定位到该日的工作记录。
+
+---
+
+## 2026-11-14（周六）
+
+- **`资料待补`**：现有附件、项目归档、更新日志及 Git 历史均无可定位到该日的工作记录。
+
+---
+
+## 2026-11-13（周五）
+
+### 项目初始化（`已完成`）
+
+- 建立 Git 仓库并提交电子保单诊断工作台的初始实现，形成后续双版比对与核验流程的工程起点。
+
+**来源** 提交 `76ca7d9`、`a10c7de`。
+
+---
+
+## 后续待办与验收门禁汇总
+
+- **Engine v3.1 外部阻塞门禁收口**（`待验收/阻塞`）：`engine-v3.1-accuracy-rc1` 当前结论为 `PASS WITH KNOWN LIMITATIONS`（非 `PRODUCTION_READY`），需在内网挂载冻结盲测集 `backend/tests/ground_truth/pdfs/`、离线 PaddleOCR / RapidOCR 本地模型与 `oracledb` 驱动以消除 8 项回归阻塞，补充 `≥10` 份跨险种真实产品说明书双盲标注评测，并在 Windows 4 核 8 GiB 与内网 Linux 实机完成连续压测（详见 [Engine v3.1 候选基线](ENGINE_V3_1_CANDIDATE_BASELINE.md)）。
+- **Phase 0 / Track M0 Gate B 内网实库核查与 S1 放行**（`待验收/阻塞`）：Gate A 离线核查已通过，Gate B 仍待 DBA 在真实内网执行 [m0_intranet_readonly_checks.sql](audit/m0_intranet_readonly_checks.sql) 核实远程 MySQL 主库与外部 Oracle/MySQL 业务库实态；Gate B 解除前暂不启动 Phase 0 Track S1（RBAC/HttpOnly Cookie/CSRF/Service Account）、S2/D1/E0 及 Phase 1～3 代码改造，亦不启动 Engine v3.2（详见 [M0 验收补充与门禁](audit/M0_ACCEPTANCE_SUPPLEMENT_AND_GATES.md) 与 [改善路线图 v2.1.1](audit/CIVS_IMPROVEMENT_ROADMAP.md)）。
+- **历史延续待办**（`进行中` / `规划中`）：
+  - 11 月 26 日登记批量差异归因与厂商整改单导出（`进行中`）。
+  - 11 月 28 日登记多险种回归基线与模板版本对比（`规划中`；保留 PyMuPDF 商业分发许可评估背景）。
+  - 12 月 5 日登记数据库迁移核验、集群任务队列、退化表格逐行对齐、非同源长文档加速、扫描 OCR 与国密 CA 证书链演进（`规划中`；12 月 6 日 SM2/SM3 数学验签不代表已验证 CA 证书链）。
+  - 12 月 7 日登记 Engine v3 Phase 5 真实业务长保单双轨对拍、并发长稳与灰度回滚；12 月 10 日真实 66/68 页样本四核 8 GiB 端到端 30 秒目标未达标；1.0.0 真实内网数据源、AI 基座、保单及跑批依照 [内网验收交接清单](INTRANET_ACCEPTANCE_1.0.0.md) 另行验收（详见 [工程路线图](../ROADMAP.md)）。

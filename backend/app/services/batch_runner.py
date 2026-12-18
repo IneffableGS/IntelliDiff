@@ -3445,10 +3445,38 @@ def run_batch(
         if pipeline_mode in {"qingcloud_local", "qingcloud_mysql", "qingcloud_oracle"}:
             old_source_kind = "S3"
             old_s3_root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "print-verify/inbound/new-pdf/"
-        job_name = (
-            f"合同比对 {source} {time_window.label}"
-            if time_window is not None
-            else f"合同比对 {source} {now_local.strftime('%m-%d %H:%M')}"
+        from sqlalchemy import or_ as sa_or
+
+        from app.services.batch_naming import build_batch_job_name, next_batch_sequence_no
+
+        base_job_name = build_batch_job_name(
+            job_type="CONTRACT_COMPARE",
+            trigger=trigger,
+            now_local=now_local,
+            business_date=time_window.business_date if time_window is not None else "",
+            start_time=time_window.start_time if time_window is not None else "",
+            end_time=time_window.end_time if time_window is not None else "",
+            sequence_no=1,
+        )
+        existing_same_names = list(
+            session.scalars(
+                select(BatchJobRow.name).where(
+                    sa_or(
+                        BatchJobRow.name == base_job_name,
+                        BatchJobRow.name.like(f"{base_job_name} #%"),
+                    )
+                )
+            ).all()
+        )
+        next_seq = next_batch_sequence_no(existing_same_names, base_job_name)
+        job_name = build_batch_job_name(
+            job_type="CONTRACT_COMPARE",
+            trigger=trigger,
+            now_local=now_local,
+            business_date=time_window.business_date if time_window is not None else "",
+            start_time=time_window.start_time if time_window is not None else "",
+            end_time=time_window.end_time if time_window is not None else "",
+            sequence_no=next_seq,
         )
         job = BatchJobRow(
             id=_new_id("BJ"),

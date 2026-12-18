@@ -1093,7 +1093,14 @@ def build_batch_ledger_html(
     rec_map = records_by_id or {}
 
     job_id = str(job.get("id") or "batch")
-    job_name = str(job.get("name") or f"批量核验任务 {job_id}")
+    from app.services.batch_naming import format_batch_job_display_name
+
+    job_name = format_batch_job_display_name(
+        job.get("name"),
+        trigger=str(job.get("trigger") or ""),
+        job_type=str(job.get("jobType") or "CONTRACT_COMPARE"),
+        fallback_id=f"批量核验任务 {job_id}",
+    )
     job_status = str(job.get("status") or "").upper()
     job_status_label = _BATCH_STATUS_LABELS.get(job_status, job_status or "—")
     job_status_cls = (

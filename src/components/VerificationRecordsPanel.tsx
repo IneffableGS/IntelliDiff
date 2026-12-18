@@ -233,9 +233,9 @@ function getVerdictBadge(verdict: VerificationVerdict) {
 
 function getSourceBadge(source?: string) {
   if (source === 'BATCH_S3') {
-    return <span className="wb-badge">批量对象存储</span>;
+    return <span className="wb-badge">批量核验</span>;
   }
-  return <span className="wb-badge">手工</span>;
+  return <span className="wb-badge">手工核验</span>;
 }
 
 function getVerifyEngineBadge(engine?: VerifyEngineSource) {
@@ -1166,7 +1166,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
                   >
                     <option value="ALL">全部</option>
                     <option value="MANUAL">手工</option>
-                    <option value="BATCH_S3">批量对象存储</option>
+                    <option value="BATCH_S3">批量核验</option>
                   </select>
                 </label>
 
@@ -1877,7 +1877,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
                 </div>
                 <div>
                   <span className="text-ink-600">数据来源: </span>
-                  <span className="text-ink-900">{selectedRecord.source === 'BATCH_S3' ? '批量青云对象存储' : '手工上传'}</span>
+                  <span className="text-ink-900">{selectedRecord.source === 'BATCH_S3' ? '批量核验' : '手工核验'}</span>
                 </div>
                 <div>
                   <span className="text-ink-600">基准文档: </span>
