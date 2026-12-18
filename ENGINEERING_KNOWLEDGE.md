@@ -18,7 +18,7 @@
    - 当前系统架构见 [`ARCHITECTURE.md`](ARCHITECTURE.md) 与 [`docs/adr/`](docs/adr/)；
    - 强制工程红线与不变量见 [`AGENTS.md`](AGENTS.md)；
    - 无网 Linux 部署与实操命令见 [`docs/DEPLOY_OFFLINE_LINUX.md`](docs/DEPLOY_OFFLINE_LINUX.md)；
-   - 逐日工程流水见 `development-log.md` / [`docs/development-log.md`](docs/development-log.md)（注：当前工作区存在路径迁移未提交变更，详见 `EK-DEP-03` 与第十一节）。
+   - 逐日工程流水见 [`DEVLOG.md`](DEVLOG.md)（已合并原根目录 `development-log.md` 与 `docs/development-log.md` 为单一受版本控制文件）。
 3. **证据可信度分级规范**（所有条目均显式标注，严禁混淆）：
    - **`A 级（代码/提交/测试实证）`**：已通过 Git 提交、源码实现、自动化测试或独立审计报告交叉核实。
    - **`B 级（多源日志/会话印证）`**：由历史 Agent 会话、用户现场报错截图/日志与对应代码机制印证，但在无网/本地环境下无法直接复现生产内网。

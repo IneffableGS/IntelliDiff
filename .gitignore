@@ -30,9 +30,5 @@ old-contracts/**
 newContracts/
 new-contracts/**
 
-# 本地开发笔记，不上传 GitLab / GitHub。
-development-log.md
-!docs/development-log.md
-
 docs/showcase/DESIGN.md
 
