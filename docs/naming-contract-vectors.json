@@ -1,0 +1,66 @@
+{
+  "version": "1.0",
+  "description": "Shared cross-stack naming contract test vectors asserted identically by backend Python (batch_naming.py) and frontend TypeScript (displayNaming.ts).",
+  "legacyDisplayCases": [
+    {
+      "rawName": "合同比对 QINGCLOUD_LOCAL 2026-12-18 [00:00, 10:00)",
+      "trigger": "MANUAL",
+      "jobType": "CONTRACT_COMPARE",
+      "expected": "保单批量核验 · 12-18 00:00–10:00"
+    },
+    {
+      "rawName": "合同比对 QINGCLOUD_LOCAL 2026-12-18 [00:00, 24:00)",
+      "trigger": "MANUAL",
+      "jobType": "CONTRACT_COMPARE",
+      "expected": "保单批量核验 · 12-18"
+    },
+    {
+      "rawName": "合同比对 QINGCLOUD_ORACLE 12-18 08:00",
+      "trigger": "SCHEDULE",
+      "jobType": "CONTRACT_COMPARE",
+      "expected": "保单定时核验 · 12-18 08:00"
+    },
+    {
+      "rawName": "合同对比 QINGCLOUD_MYSQL 12-18 10:00",
+      "trigger": "MANUAL",
+      "jobType": "CONTRACT_COMPARE",
+      "expected": "保单批量核验 · 12-18 10:00"
+    },
+    {
+      "rawName": "保单批量核验 · 12-18 #2",
+      "trigger": "MANUAL",
+      "jobType": "CONTRACT_COMPARE",
+      "expected": "保单批量核验 · 12-18 #2"
+    },
+    {
+      "rawName": "保单批量核验 · 2025-12-18",
+      "trigger": "MANUAL",
+      "jobType": "CONTRACT_COMPARE",
+      "expected": "保单批量核验 · 2025-12-18"
+    },
+    {
+      "rawName": "年度重点产品专项复核",
+      "trigger": "MANUAL",
+      "jobType": "CONTRACT_COMPARE",
+      "expected": "年度重点产品专项复核"
+    }
+  ],
+  "sourceCases": {
+    "QINGCLOUD_LOCAL": "对象存储 + 本地打印商",
+    "QINGCLOUD_ORACLE": "对象存储 + Oracle",
+    "QINGCLOUD_MYSQL": "对象存储 + MySQL",
+    "LEGACY_S3_LOCAL": "对象存储 + 本地目录",
+    "QINGCLOUD": "对象存储 + 本地目录"
+  },
+  "triggerCases": {
+    "MANUAL": "手动触发",
+    "SCHEDULE": "定时调度",
+    "SCHEDULED": "定时调度",
+    "RESUME": "断点续跑"
+  },
+  "actorCases": {
+    "scheduler": "系统定时任务",
+    "manual": "手动发起",
+    "reviewer": "reviewer"
+  }
+}

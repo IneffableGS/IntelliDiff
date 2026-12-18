@@ -54,24 +54,23 @@ import {
   BatchJobStatus,
 } from '../types/batch';
 import { BatchEmailAttachmentSummaryCard } from './BatchEmailAttachmentSummaryCard';
+import {
+  BATCH_STATUS_LABELS,
+  SKIP_REASON_LABELS,
+  formatBatchActorLabel,
+  formatBatchEventDisplay,
+  formatBatchJobDisplayName,
+  formatBatchSourceLabel,
+  formatBatchTriggerLabel,
+  formatEventLevelLabel,
+  formatJobTypeLabel,
+} from '../utils/displayNaming';
 
 function jsonHeaders(): Record<string, string> {
   return { 'Content-Type': 'application/json' };
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  PENDING: '排队中',
-  RUNNING: '执行中',
-  COMPLETED: '已完成',
-  COMPLETED_WITH_ERRORS: '已完成(有异常)',
-  FAILED: '失败',
-  CANCELLING: '取消中',
-  CANCELLED: '已取消',
-  INTERRUPTED: '已中断',
-  SUCCESS: '成功',
-  PARTIAL: '部分成功',
-  SKIPPED: '跳过',
-};
+const STATUS_LABEL: Record<string, string> = BATCH_STATUS_LABELS;
 
 const SEVERITY_LABEL: Record<string, string> = {
   blocker: '致命',
@@ -90,22 +89,12 @@ const DIFF_TYPE_LABEL: Record<string, string> = {
 };
 
 const OUTCOME_LABEL: Record<string, string> = {
-  PASS: '一致/通过',
-  FAIL: '存在异常',
-  PENDING_RETEST: '待复核',
+  PASS: '一致',
+  FAIL: '不一致',
+  PENDING_RETEST: '待复测',
 };
 
-const SKIP_REASON_LABEL: Record<string, string> = {
-  MISSING_NEW: '缺少新合同',
-  MISSING_OLD: '缺少旧合同',
-  VENDOR_PDF_NOT_FOUND: '打印商目录未找到保单 PDF',
-  ORACLE_NOT_FOUND: 'Oracle 未查到记录',
-  EMPTY_EDOR_URL: 'EDOR_URL 为空',
-  PUB_EMAIL_NOT_FOUND: 'MySQL 未查到记录',
-  PUB_EMAIL_EMPTY_URL: 'MySQL EDOR_URL 为空',
-  UNREADABLE_NAME: '文件名不可识别',
-  CANCELLED: '任务取消',
-};
+const SKIP_REASON_LABEL: Record<string, string> = SKIP_REASON_LABELS;
 
 const STAGE_LABEL: Record<string, string> = {
   create: '创建',
@@ -133,8 +122,8 @@ const JOB_FILTERS = [
 const JOB_FILTER_LABEL: Record<string, string> = {
   RUNNING: '执行中',
   COMPLETED: '已完成',
-  COMPLETED_WITH_ERRORS: '有异常',
-  FAILED: '失败',
+  COMPLETED_WITH_ERRORS: '含异常',
+  FAILED: '执行失败',
 };
 
 const ITEM_FILTERS = ['', 'SUCCESS', 'FAILED', 'SKIPPED', 'INTERRUPTED', 'RUNNING', 'PENDING'] as const;
@@ -919,7 +908,13 @@ export function BatchJobsPanel({
       contractSeries: ordered.map((j) => j.totalItems ?? 0),
       successSeries: ordered.map((j) => j.successItems ?? 0),
       diffSeries: ordered.map((j) => j.diffCount ?? 0),
-      labels: ordered.map((j) => j.name || j.id.slice(0, 8)),
+      labels: ordered.map((j) =>
+        formatBatchJobDisplayName(j.name, {
+          trigger: j.trigger,
+          jobType: j.jobType,
+          fallbackId: j.id.slice(0, 8),
+        })
+      ),
     };
   }, [jobs]);
 
@@ -1470,10 +1465,14 @@ export function BatchJobsPanel({
                 >
                   <div className="min-w-[200px] flex-1">
                     <span className={`block wb-card-title truncate ${active ? 'text-brand-700' : 'text-ink-900'}`}>
-                      {job.name || job.id}
+                      {formatBatchJobDisplayName(job.name, {
+                        trigger: job.trigger,
+                        jobType: job.jobType,
+                        fallbackId: job.id,
+                      })}
                     </span>
                     <span className="wb-meta block">
-                      <span className="wb-data">{job.id}</span> · <span className="wb-num">{formatTime(job.createdAt)}</span> · 发起人 {job.actor || '—'} · {job.source || '—'}
+                      <span className="wb-data">{job.id}</span> · <span className="wb-num">{formatTime(job.createdAt)}</span> · {formatBatchActorLabel(job.actor)} · {formatBatchSourceLabel(job.source)}
                     </span>
                   </div>
 
@@ -1578,15 +1577,23 @@ export function BatchJobsPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="wb-subtitle">任务概览</h3>
-                <span className="wb-data">{detail.name || detail.id}</span>
+                <span className="wb-data">
+                  {formatBatchJobDisplayName(detail.name, {
+                    trigger: detail.trigger,
+                    jobType: detail.jobType,
+                    fallbackId: detail.id,
+                  })}
+                </span>
                 {jobStatusBadge(detail.status, detail)}
                 {detail.executionSummary?.executionMode === 'MANUAL_FULL' && (
-                  <span className="wb-badge wb-badge-brand">手动全量重跑</span>
+                  <span className="wb-badge wb-badge-brand">全量重跑</span>
                 )}
-                <span className="wb-badge wb-num">{detail.jobType || 'CONTRACT_COMPARE'}</span>
-                <span className="wb-badge">{detail.trigger === 'SCHEDULE' ? '定时调度' : '手动触发'}</span>
-                <span className="wb-badge">{detail.source || '—'}</span>
-                <span className="wb-badge">发起人：{detail.actor || '—'}</span>
+                <span className="wb-badge">{formatJobTypeLabel(detail.jobType)}</span>
+                <span className="wb-badge">{formatBatchTriggerLabel(detail.trigger)}</span>
+                <span className="wb-badge" title={detail.source || undefined}>
+                  {formatBatchSourceLabel(detail.source)}
+                </span>
+                <span className="wb-badge">发起人：{formatBatchActorLabel(detail.actor)}</span>
                 {extractJobTimeWindowLabel(detail.configJson) && (
                   <span className="wb-badge wb-badge-brand wb-num">
                     扫描窗口：{extractJobTimeWindowLabel(detail.configJson)}
@@ -2208,7 +2215,9 @@ export function BatchJobsPanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="wb-meta text-ink-900 font-medium">目标文档</span>
                           {itemDetail.item.newSourceKind === 'ORACLE_URL' && (
-                            <span className="wb-badge wb-badge-brand">Oracle EDOR_URL</span>
+                            <span className="wb-badge wb-badge-brand" title="Oracle EDOR_URL">
+                              Oracle 目标文档
+                            </span>
                           )}
                           {(itemDetail.item.oracleMatchCount ?? 0) > 1 && (
                             <span className="wb-badge wb-badge-warning">
@@ -2224,8 +2233,8 @@ export function BatchJobsPanel({
                           </span>
                         </div>
                         {itemDetail.item.newPdfUrl && (
-                          <div className="wb-meta break-all">
-                            EDOR_URL：<span className="wb-mono text-ink-700">{itemDetail.item.newPdfUrl}</span>
+                          <div className="wb-meta break-all" title="原始字段：EDOR_URL">
+                            目标文档链接：<span className="wb-mono text-ink-700">{itemDetail.item.newPdfUrl}</span>
                             {(itemDetail.item.downloadAttempts ?? 0) > 0 && (
                               <>
                                 {' '}· HTTP <span className="wb-num">{itemDetail.item.downloadHttpStatus ?? '—'}</span>（尝试{' '}
@@ -2314,13 +2323,24 @@ export function BatchJobsPanel({
                     {itemDetail.events.length > 0 && (
                       <div className="space-y-1.5">
                         <h4 className="wb-meta text-ink-900">该合同执行事件 ({itemDetail.events.length})</h4>
-                        {itemDetail.events.map((ev) => (
-                          <div key={ev.id} className="wb-row bg-surface-0/30 backdrop-blur-sm flex flex-wrap items-center gap-2">
-                            <span className="wb-meta">{formatTime(ev.at)}</span>
-                            <span className="wb-badge">{STAGE_LABEL[ev.stage] || ev.stage}</span>
-                            <span className="wb-data flex-1 min-w-0">{ev.message}</span>
-                          </div>
-                        ))}
+                        {itemDetail.events.map((ev) => {
+                          const display = formatBatchEventDisplay(ev.message);
+                          return (
+                            <div key={ev.id} className="wb-row bg-surface-0/30 backdrop-blur-sm space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="wb-meta">{formatTime(ev.at)}</span>
+                                <span className="wb-badge">{STAGE_LABEL[ev.stage] || ev.stage}</span>
+                                <span className="wb-data flex-1 min-w-0">{display.summary}</span>
+                              </div>
+                              {display.hasTechnicalDiff && (
+                                <details className="text-[12px] text-ink-500">
+                                  <summary className="cursor-pointer hover:text-ink-800">查看原始技术信息</summary>
+                                  <div className="wb-mono mt-1 text-ink-600 break-all">{display.raw}</div>
+                                </details>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -2499,7 +2519,9 @@ export function BatchJobsPanel({
             ) : (
               <div className="space-y-1.5 max-h-[360px] overflow-y-auto">
                 {events.map((event) => {
-                  const hasDetail = Boolean(event.detail && event.detail.trim());
+                  const display = formatBatchEventDisplay(event.message);
+                  const hasRawDetail = Boolean(event.detail && event.detail.trim());
+                  const hasExpandable = hasRawDetail || display.hasTechnicalDiff;
                   const expanded = Boolean(expandedEventIds[event.id]);
                   return (
                     <div key={event.id} className="wb-row space-y-2">
@@ -2515,10 +2537,10 @@ export function BatchJobsPanel({
                                 : ''
                           }`}
                         >
-                          {event.level}
+                          {formatEventLevelLabel(event.level)}
                         </span>
-                        <span className="wb-data min-w-0 flex-1">{event.message}</span>
-                        {hasDetail && (
+                        <span className="wb-data min-w-0 flex-1">{display.summary}</span>
+                        {hasExpandable && (
                           <button
                             type="button"
                             className="wb-btn-ghost"
@@ -2530,14 +2552,14 @@ export function BatchJobsPanel({
                             }
                           >
                             {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                            诊断堆栈
+                            技术详情
                           </button>
                         )}
                       </div>
-                      {hasDetail && expanded && (
+                      {hasExpandable && expanded && (
                         <div className="wb-code">
                           <pre className="p-3 text-[13px] overflow-x-auto whitespace-pre-wrap break-all">
-                            {event.detail}
+                            {display.hasTechnicalDiff ? `[原始日志] ${display.raw}${hasRawDetail ? `\n\n${event.detail}` : ''}` : event.detail}
                           </pre>
                         </div>
                       )}

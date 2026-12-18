@@ -617,11 +617,11 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                 ? 'bg-brand-50/52 ring-1 ring-brand-600/35'
                 : 'bg-surface-0/32 hover:bg-surface-0/48'
             }`}
-            title="点击仅看手工上传轨道记录"
+            title="点击仅看手工核验轨道记录"
           >
             <div className="flex items-center justify-between gap-2 text-[13px]">
               <span className="inline-flex items-center gap-2 font-medium text-ink-900">
-                <span>手工上传轨道</span>
+                <span>手工核验轨道</span>
                 <span className="wb-meta wb-num text-[12.5px]">
                   {manualTrack.passCount}/{manualTrack.totalCount} {scopeUnit}
                 </span>
@@ -677,11 +677,11 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                 ? 'bg-brand-50/52 ring-1 ring-brand-600/35'
                 : 'bg-surface-0/32 hover:bg-surface-0/48'
             }`}
-            title="点击仅看批量对象存储轨道记录"
+            title="点击仅看批量核验轨道记录"
           >
             <div className="flex items-center justify-between gap-2 text-[13px]">
               <span className="inline-flex items-center gap-2 font-medium text-ink-900">
-                <span>批量对象存储轨道</span>
+                <span>批量核验轨道</span>
                 <span className="wb-meta wb-num text-[12.5px]">
                   {batchTrack.passCount}/{batchTrack.totalCount} {scopeUnit}
                 </span>
@@ -768,14 +768,14 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
             {renderTrackCard(
               'MANUAL',
-              '手工上传轨道',
-              '工作台双屏比对确认后归档记录（source = MANUAL）',
+              '手工核验轨道',
+              '工作台双屏比对确认后人工归档记录',
               manualTrack
             )}
             {renderTrackCard(
               'BATCH_S3',
-              '批量对象存储轨道',
-              '青云对象存储 / 本地旧件自动配对跑批记录（source = BATCH_S3）',
+              '批量核验轨道',
+              '服务端定时或手动批量任务自动配对归档记录',
               batchTrack
             )}
           </div>
@@ -803,7 +803,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="size-2.5 rounded-[3px] bg-warning" />
-                    <span>批量对象存储</span>
+                    <span>批量核验</span>
                   </span>
                 </div>
               </div>
@@ -908,7 +908,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                                   ? 'wb-chip-active'
                                   : ''
                               }`}
-                              title={`筛选批量对象存储轨道中的「${item.fieldLabel}」缺陷`}
+                              title={`筛选批量核验轨道中的「${item.fieldLabel}」缺陷`}
                             >
                               <span>批量</span>
                               <strong className="text-warning">{item.batchCount}</strong>

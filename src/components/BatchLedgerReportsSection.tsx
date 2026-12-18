@@ -12,6 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import { apiJson, apiUrl } from '../utils/api';
+import {
+  formatBatchJobDisplayName,
+  formatBatchStatusLabel,
+  formatBatchTriggerLabel,
+} from '../utils/displayNaming';
 import { GlassRadioGroup } from './GlassRadioGroup';
 
 export interface BatchLedgerReportSummary {
@@ -77,12 +82,6 @@ const BATCH_STATUS_META: Record<string, { label: string; cls: string }> = {
   CANCELLED: { label: '已取消', cls: '' },
   RUNNING: { label: '执行中', cls: 'wb-badge-brand' },
   PENDING: { label: '排队中', cls: '' },
-};
-
-const TRIGGER_LABELS: Record<string, string> = {
-  MANUAL: '手动触发',
-  SCHEDULED: '定时调度',
-  RESUME: '断点续跑',
 };
 
 function formatLocalDateInput(date: Date): string {
@@ -601,11 +600,15 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
               <tbody>
                 {reports.map((entry) => {
                   const stMeta = BATCH_STATUS_META[entry.status] || {
-                    label: entry.status || '—',
+                    label: formatBatchStatusLabel(entry.status),
                     cls: '',
                   };
                   const s = entry.summary;
-                  const trigLabel = TRIGGER_LABELS[entry.trigger] || entry.trigger || '—';
+                  const trigLabel = formatBatchTriggerLabel(entry.trigger);
+                  const displayName = formatBatchJobDisplayName(entry.name, {
+                    trigger: entry.trigger,
+                    fallbackId: entry.jobId,
+                  });
                   const passRateText =
                     s.comparedPolicies > 0 ? `${s.passRate.toFixed(1)}%` : '—';
                   return (
@@ -617,8 +620,8 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
                         </div>
                       </td>
                       <td>
-                        <div className="wb-data font-semibold text-ink-900">
-                          {entry.name}
+                        <div className="wb-data font-semibold text-ink-900" title={entry.name}>
+                          {displayName}
                         </div>
                         <div className="wb-mono text-[12px] text-ink-600 mt-0.5">
                           {entry.jobId} · {trigLabel}
@@ -740,7 +743,11 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
               <div className="px-5 py-3.5 border-b border-border-strong/75 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="wb-subtitle text-ink-900 truncate">
-                    批次对比报告 · {previewEntry.name}
+                    批次对比报告 ·{' '}
+                    {formatBatchJobDisplayName(previewEntry.name, {
+                      trigger: previewEntry.trigger,
+                      fallbackId: previewEntry.jobId,
+                    })}
                   </h3>
                   <div className="wb-meta text-[12.5px] mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                     <span className="wb-mono">{previewEntry.jobId}</span>

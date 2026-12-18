@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { AuditLogEntry } from '../types/contract';
 import { apiJson } from '../utils/api';
+import { formatVerdictLabel, formatVerifyEngineLabel } from '../utils/displayNaming';
 import { GlassRadioGroup } from './GlassRadioGroup';
 
 const ACTION_OPTIONS = [
@@ -14,7 +15,7 @@ const ACTION_OPTIONS = [
   { id: 'CREATE_IGNORE_RULE', label: '白名单' },
   { id: 'UPDATE_SETTINGS', label: '修改设置' },
   { id: 'EXPORT_RECORDS', label: '导出清单' },
-  { id: 'CLEANUP_FILES', label: 'TTL 清理' },
+  { id: 'CLEANUP_FILES', label: '过期文件清理' },
   { id: 'ALERT_EMAIL', label: '告警邮件' },
 ] as const;
 
@@ -45,15 +46,15 @@ function actionBadge(action: string) {
     case 'EXPORT_RECORDS':
       return <span className="wb-badge">导出清单</span>;
     case 'CLEANUP_FILES':
-      return <span className="wb-badge wb-badge-warning">TTL 清理</span>;
+      return <span className="wb-badge wb-badge-warning">过期文件清理</span>;
     case 'ALERT_EMAIL':
       return <span className="wb-badge wb-badge-warning">告警邮件</span>;
     case 'CREATE_ROADMAP_ENTRY':
-      return <span className="wb-badge wb-badge-brand">新增路线图</span>;
+      return <span className="wb-badge wb-badge-brand">新增更新日志</span>;
     case 'UPDATE_ROADMAP_ENTRY':
-      return <span className="wb-badge">更新路线图</span>;
+      return <span className="wb-badge">编辑更新日志</span>;
     case 'DELETE_ROADMAP_ENTRY':
-      return <span className="wb-badge wb-badge-warning">删除路线图</span>;
+      return <span className="wb-badge wb-badge-warning">删除更新日志</span>;
     default:
       return <span className="wb-badge">{action}</span>;
   }
@@ -63,8 +64,8 @@ function summarizeDetail(detail: Record<string, unknown>): string {
   if (!detail || Object.keys(detail).length === 0) return '—';
   const parts: string[] = [];
   if (detail.recordId) parts.push(`记录 ${String(detail.recordId)}`);
-  if (detail.verdict) parts.push(`结论 ${String(detail.verdict)}`);
-  if (detail.verifyEngine) parts.push(`引擎 ${String(detail.verifyEngine)}`);
+  if (detail.verdict) parts.push(`结论 ${formatVerdictLabel(String(detail.verdict))}`);
+  if (detail.verifyEngine) parts.push(`引擎 ${formatVerifyEngineLabel(String(detail.verifyEngine))}`);
   if (typeof detail.deletedFiles === 'number') {
     parts.push(`清理文件 ${detail.deletedFiles} 个 / 释放 ${detail.freedBytes ?? 0} B`);
   }

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { FormatFamily, UnifiedTaskSummaryItem } from '../types/unifiedCompare';
 import { listCompareTasks } from '../utils/compareApi';
+import { FORMAT_FAMILY_LABELS } from '../utils/displayNaming';
 import { GlassRadioGroup } from './GlassRadioGroup';
 
 export type TaskCenterMode = 'all' | 'history' | 'pending_review';
@@ -24,14 +25,7 @@ export interface TaskCenterPanelProps {
   onOpenBatchJobs?: () => void;
 }
 
-const FORMAT_LABELS: Record<string, string> = {
-  pdf: 'PDF 文档',
-  image: '图片视觉',
-  text: '纯文本',
-  structured_data: '结构化数据',
-  markdown: 'Markdown',
-  code: '代码',
-};
+const FORMAT_LABELS: Record<string, string> = FORMAT_FAMILY_LABELS;
 
 const VERDICT_META: Record<string, { label: string; badgeClass: string }> = {
   PASS: { label: '一致', badgeClass: 'wb-badge-success' },
@@ -50,7 +44,7 @@ const STATUS_LABELS: Record<string, string> = {
   running: '执行中',
   succeeded: '已完成',
   completed: '已完成',
-  failed: '失败',
+  failed: '执行失败',
   cancelled: '已取消',
 };
 
