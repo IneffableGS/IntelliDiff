@@ -1,25 +1,42 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
-  FileDiff,
-  Plus,
-  Image as ImageIcon,
-  FileText,
+  Activity,
+  Archive,
+  BarChart3,
+  Bell,
+  BookMarked,
+  BookOpenCheck,
   BookText,
-  Code2,
   Braces,
-  ShieldCheck,
-  Layers,
-  ListChecks,
-  Clock,
-  ClipboardCheck,
-  Settings,
-  Compass,
-  History,
-  Info,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
+  Code2,
+  Compass,
+  Database,
+  FileCode2,
+  FileDiff,
+  FileText,
+  History,
+  Image as ImageIcon,
+  Info,
+  Layers,
+  ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import {
@@ -27,27 +44,37 @@ import {
   COMPARE_IMAGE_PATH,
   COMPARE_MARKDOWN_PATH,
   COMPARE_NEW_PATH,
-  COMPARE_PDF_PATH,
   COMPARE_STRUCTURED_PATH,
   COMPARE_TEXT_PATH,
-  HELP_ABOUT_PATH,
-  HELP_GUIDE_PATH,
-  TASKS_HISTORY_PATH,
-  TASKS_PATH,
-  VERIFY_POLICY_PATH,
+  normalizePath,
   type WorkbenchTab,
 } from '../workbenchRoutes';
+import {
+  ACTIVE_MAIN_GROUPS,
+  ACTIVE_NAVIGATION_ENTRIES,
+  DEFAULT_SIDEBAR_GROUP_COLLAPSE,
+  PRIMARY_CTA_ENTRY,
+  SIDEBAR_GROUP_LABELS,
+  type NavIconKey,
+  type NavigationRegistryEntry,
+} from '../config/navigationRegistry';
 import {
   canRoleCreateCompare,
   filterNavItemsByRole,
   type NavRole,
   type SidebarNavGroupId,
 } from '../utils/navPolicy';
+import {
+  computeRailMetricsFromRects,
+  resolveRailTargetKey,
+  type RailMetrics,
+} from '../utils/sidebarRailMath';
 
 export interface SidebarNavItem {
   id: string;
   tab: WorkbenchTab;
   path: string;
+  aliases?: readonly string[];
   label: string;
   shortHint: string;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
@@ -55,202 +82,88 @@ export interface SidebarNavItem {
   minRole?: NavRole;
 }
 
-export const SIDEBAR_PRIMARY_CTA: SidebarNavItem = {
-  id: 'compare-new',
-  tab: 'visual',
-  path: '/compare/new',
-  label: '新建对比',
-  shortHint: '自动识别格式、直接粘贴或拖拽对比',
-  icon: Plus,
-  group: 'compare',
-  minRole: 'reviewer',
+const ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
+  plus: Plus,
+  'layout-dashboard': BarChart3,
+  'file-diff': FileDiff,
+  image: ImageIcon,
+  'file-text': FileText,
+  braces: Braces,
+  'book-text': BookText,
+  code: Code2,
+  'file-spreadsheet': FileText,
+  'git-compare': FileDiff,
+  'shield-check': ShieldCheck,
+  'book-open-check': BookOpenCheck,
+  scale: ShieldCheck,
+  briefcase: ShieldCheck,
+  'list-checks': ListChecks,
+  layers: Layers,
+  'calendar-clock': CalendarClock,
+  inbox: ListChecks,
+  'check-square': ClipboardCheck,
+  'alert-triangle': Activity,
+  'bar-chart': BarChart3,
+  'clipboard-check': ClipboardCheck,
+  'file-code': FileCode2,
+  archive: Archive,
+  sliders: SlidersHorizontal,
+  'layout-template': SlidersHorizontal,
+  database: Database,
+  bell: Bell,
+  'scroll-text': ScrollText,
+  users: Settings,
+  activity: Activity,
+  settings: Settings,
+  compass: Compass,
+  'book-marked': BookMarked,
+  history: History,
+  info: Info,
 };
+
+/** Explicit active multi-format route manifest aligned with Phase 2–3 governance contract. */
+export const ACTIVE_FORMAT_ROUTES = [
+  COMPARE_NEW_PATH,
+  '/compare/new',
+  COMPARE_IMAGE_PATH,
+  '/compare/image',
+  COMPARE_TEXT_PATH,
+  '/compare/text',
+  COMPARE_MARKDOWN_PATH,
+  '/compare/markdown',
+  COMPARE_CODE_PATH,
+  '/compare/code',
+  COMPARE_STRUCTURED_PATH,
+  '/compare/structured',
+] as const;
+
+function toSidebarItem(entry: NavigationRegistryEntry): SidebarNavItem {
+  return {
+    id: entry.id,
+    tab: entry.tab ?? 'visual',
+    path: entry.path,
+    aliases: entry.aliases,
+    label: entry.label,
+    shortHint: entry.shortHint,
+    icon: ICON_MAP[entry.iconKey] ?? FileDiff,
+    group: entry.group ?? 'compare',
+    minRole: entry.minRole,
+  };
+}
+
+export const SIDEBAR_PRIMARY_CTA: SidebarNavItem = toSidebarItem(PRIMARY_CTA_ENTRY);
 
 /**
- * Global IntelliDiff navigation inventory.
- * Every menu item maps directly to an active, runnable workspace, engine, or governance module.
+ * Global IntelliDiff navigation inventory derived directly from the single
+ * authoritative `navigationRegistry.ts` (strictly active, real-backed items).
  */
-export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] = [
-  // 内容对比
-  {
-    id: 'compare-workspace',
-    tab: 'visual',
-    path: '/',
-    label: 'PDF 对比',
-    shortHint: '双版 PDF 文本、表格、印章与视觉坐标比对',
-    icon: FileDiff,
-    group: 'compare',
-    minRole: 'reviewer',
-  },
-  {
-    id: 'compare-image',
-    tab: 'visual',
-    path: '/compare/image',
-    label: '图片对比',
-    shortHint: 'PNG / JPEG / BMP / TIFF / WebP 视觉差异对比',
-    icon: ImageIcon,
-    group: 'compare',
-    minRole: 'reviewer',
-  },
-  {
-    id: 'compare-text',
-    tab: 'visual',
-    path: '/compare/text',
-    label: '文本对比',
-    shortHint: '纯文本行内差异、直接粘贴与空白规范化',
-    icon: FileText,
-    group: 'compare',
-    minRole: 'reviewer',
-  },
-  {
-    id: 'compare-structured',
-    tab: 'visual',
-    path: '/compare/structured',
-    label: '结构化数据',
-    shortHint: 'JSON / XML / YAML / CSV 语义节点与主键对比',
-    icon: Braces,
-    group: 'compare',
-    minRole: 'reviewer',
-  },
-  {
-    id: 'compare-markdown',
-    tab: 'visual',
-    path: '/compare/markdown',
-    label: 'Markdown 对比',
-    shortHint: '源码 + AST 结构 + 安全沙箱渲染三层对比',
-    icon: BookText,
-    group: 'compare',
-    minRole: 'reviewer',
-  },
-  {
-    id: 'compare-code',
-    tab: 'visual',
-    path: '/compare/code',
-    label: '代码对比',
-    shortHint: '11+ 编程语言 AST / 结构与 Token 静态对比',
-    icon: Code2,
-    group: 'compare',
-    minRole: 'reviewer',
-  },
+export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] =
+  ACTIVE_NAVIGATION_ENTRIES.map(toSidebarItem);
 
-  // 业务核验
-  {
-    id: 'verify-policy',
-    tab: 'visual',
-    path: '/verify/policy',
-    label: '保单核验',
-    shortHint: '电子保单核心字段矩阵、附险保障表与 AI 终验',
-    icon: ShieldCheck,
-    group: 'verify',
-    minRole: 'reviewer',
-  },
-  {
-    id: 'batch-jobs',
-    tab: 'batch',
-    path: '/batch-jobs',
-    label: '批量核验',
-    shortHint: '对象存储与数据库批量定时/手动跑批核验',
-    icon: Layers,
-    group: 'verify',
-    minRole: 'viewer',
-  },
-
-  // 任务中心
-  {
-    id: 'tasks-manage',
-    tab: 'tasks',
-    path: '/tasks',
-    label: '任务管理',
-    shortHint: '统一对比任务检索、状态筛选、恢复与重新比对',
-    icon: ListChecks,
-    group: 'tasks',
-    minRole: 'viewer',
-  },
-  {
-    id: 'tasks-history',
-    tab: 'tasks',
-    path: '/tasks/history',
-    label: '历史记录',
-    shortHint: '最近对比历史与待复核任务快速回溯',
-    icon: Clock,
-    group: 'tasks',
-    minRole: 'viewer',
-  },
-  {
-    id: 'verification-records',
-    tab: 'reconciliation',
-    path: '/verification-records',
-    label: '验收台账',
-    shortHint: '双轨质量核算、核验明细、归档溯源与报告导出',
-    icon: ClipboardCheck,
-    group: 'tasks',
-    minRole: 'viewer',
-  },
-
-  // 系统管理
-  {
-    id: 'settings',
-    tab: 'settings',
-    path: '/settings',
-    label: '系统设置',
-    shortHint: '关注字段、白名单、调度、告警与系统诊断',
-    icon: Settings,
-    group: 'system',
-    minRole: 'admin',
-  },
-
-  // 帮助与文档
-  {
-    id: 'help-guide',
-    tab: 'help_guide',
-    path: '/help/guide',
-    label: '使用指南',
-    shortHint: '快速上手、支持格式与键盘快捷键说明',
-    icon: Compass,
-    group: 'help',
-    minRole: 'viewer',
-  },
-  {
-    id: 'roadmap',
-    tab: 'roadmap',
-    path: '/roadmap',
-    label: '更新日志',
-    shortHint: '系统版本演进记录与交付清单',
-    icon: History,
-    group: 'help',
-    minRole: 'viewer',
-  },
-  {
-    id: 'help-about',
-    tab: 'help_about',
-    path: '/help/about',
-    label: '关于系统',
-    shortHint: '平台版本、协议契约与活跃引擎能力清单',
-    icon: Info,
-    group: 'help',
-    minRole: 'viewer',
-  },
-];
-
-const GROUP_LABELS: Record<SidebarNavGroupId, string> = {
-  compare: '内容对比',
-  verify: '业务核验',
-  tasks: '任务中心',
-  system: '系统管理',
-  help: '帮助与文档',
-};
-
-const MAIN_GROUPS: readonly SidebarNavGroupId[] = ['compare', 'verify', 'tasks', 'system'];
-const GROUPS_STORAGE_KEY = 'intellidiff_sidebar_groups_v1';
+const GROUPS_STORAGE_KEY = 'intellidiff_sidebar_groups_v2';
 
 function readInitialGroupCollapse(): Record<SidebarNavGroupId, boolean> {
-  const defaults: Record<SidebarNavGroupId, boolean> = {
-    compare: false,
-    verify: false,
-    tasks: false,
-    system: false,
-    help: false,
-  };
+  const defaults: Record<SidebarNavGroupId, boolean> = { ...DEFAULT_SIDEBAR_GROUP_COLLAPSE };
   if (typeof window === 'undefined') return defaults;
   try {
     const raw = window.localStorage.getItem(GROUPS_STORAGE_KEY);
@@ -261,6 +174,300 @@ function readInitialGroupCollapse(): Record<SidebarNavGroupId, boolean> {
     return defaults;
   }
 }
+
+interface CompactTooltipState {
+  label: string;
+  hint?: string;
+  top: number;
+  left: number;
+}
+
+interface SidebarNavRailBodyProps {
+  visibleItems: readonly SidebarNavItem[];
+  showPrimaryCta: boolean;
+  isCompact: boolean;
+  groupCollapsed: Record<SidebarNavGroupId, boolean>;
+  isItemActive: (item: SidebarNavItem) => boolean;
+  onToggleGroup: (group: SidebarNavGroupId) => void;
+  onSelectItem: (item: SidebarNavItem) => void;
+  onShowTooltip?: (el: HTMLElement, label: string, hint?: string) => void;
+  onHideTooltip?: () => void;
+}
+
+/**
+ * Scrollable sidebar navigation body hosting the Dynamic Vertical Light Rail
+ * (adapted from Uiverse.io by june7011 - https://uiverse.io/june7011/kind-donkey-56,
+ * MIT License, Copyright (c) Smit-Prajapati (Smit Prajapati), june7011 (Qihai)).
+ *
+ * The rail track & luminous glider live inside the scrollable inner container so
+ * scroll movement stays 100% locked at native compositor speed with zero JS scroll listeners.
+ */
+const SidebarNavRailBody: React.FC<SidebarNavRailBodyProps> = ({
+  visibleItems,
+  showPrimaryCta,
+  isCompact,
+  groupCollapsed,
+  isItemActive,
+  onToggleGroup,
+  onSelectItem,
+  onShowTooltip,
+  onHideTooltip,
+}) => {
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const nodeMapRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const hasMeasuredRef = useRef(false);
+
+  const [railAnimated, setRailAnimated] = useState(false);
+  const [railMetrics, setRailMetrics] = useState<RailMetrics>({
+    top: 0,
+    height: 0,
+    visible: false,
+    targetKey: null,
+  });
+
+  const ctaActive = isItemActive(SIDEBAR_PRIMARY_CTA);
+  const activeItem = useMemo(
+    () => visibleItems.find((it) => isItemActive(it)) ?? null,
+    [visibleItems, isItemActive]
+  );
+
+  const targetKey = useMemo(
+    () =>
+      resolveRailTargetKey({
+        activeItem,
+        ctaActive,
+        isCompact,
+        groupCollapsed,
+      }),
+    [activeItem, ctaActive, isCompact, groupCollapsed]
+  );
+
+  const registerNode = useCallback(
+    (key: string) => (el: HTMLButtonElement | null) => {
+      if (el) {
+        nodeMapRef.current.set(key, el);
+      } else {
+        nodeMapRef.current.delete(key);
+      }
+    },
+    []
+  );
+
+  const measureRail = useCallback(() => {
+    const containerEl = innerRef.current;
+    const targetEl = targetKey ? nodeMapRef.current.get(targetKey) ?? null : null;
+    const next = computeRailMetricsFromRects(
+      containerEl ? containerEl.getBoundingClientRect() : null,
+      targetEl ? targetEl.getBoundingClientRect() : null,
+      targetKey
+    );
+    setRailMetrics((prev) => {
+      if (
+        prev.top === next.top &&
+        prev.height === next.height &&
+        prev.visible === next.visible &&
+        prev.targetKey === next.targetKey
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [targetKey]);
+
+  // Synchronously recalculate rail coordinates on route, collapse, or group fold changes
+  useLayoutEffect(() => {
+    measureRail();
+    if (!hasMeasuredRef.current) {
+      hasMeasuredRef.current = true;
+      const raf = window.requestAnimationFrame(() => setRailAnimated(true));
+      return () => window.cancelAnimationFrame(raf);
+    }
+    return undefined;
+  }, [measureRail, isCompact, groupCollapsed, visibleItems]);
+
+  // Keep rail locked during sidebar width transitions, font reflow, or viewport resize
+  useEffect(() => {
+    const innerEl = innerRef.current;
+    if (!innerEl) return;
+
+    const handleResize = () => measureRail();
+    window.addEventListener('resize', handleResize, { passive: true });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(handleResize);
+      ro.observe(innerEl);
+    }
+
+    // Re-measure right after the 220ms desktop sidebar width transition settles
+    const settleTimer = window.setTimeout(handleResize, 240);
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      ro?.disconnect();
+      window.clearTimeout(settleTimer);
+    };
+  }, [measureRail, isCompact]);
+
+  const helpItems = useMemo(
+    () => visibleItems.filter((it) => it.group === 'help'),
+    [visibleItems]
+  );
+
+  const renderGroupSection = (group: SidebarNavGroupId) => {
+    const items = visibleItems.filter((it) => it.group === group);
+    if (items.length === 0) return null;
+    const isGroupClosed = !isCompact && Boolean(groupCollapsed[group]);
+    const groupHasActive = activeItem?.group === group && !ctaActive;
+
+    return (
+      <div key={group} className="wb-sidebar-group" data-nav-group={group}>
+        {!isCompact ? (
+          <button
+            ref={registerNode(`group:${group}`)}
+            type="button"
+            onClick={() => onToggleGroup(group)}
+            aria-expanded={!isGroupClosed}
+            data-group-active={isGroupClosed && groupHasActive ? 'true' : 'false'}
+            className={`wb-sidebar-group-btn ${
+              isGroupClosed && groupHasActive ? 'is-collapsed-active' : ''
+            }`}
+          >
+            <span className="truncate whitespace-nowrap">{SIDEBAR_GROUP_LABELS[group]}</span>
+            {isGroupClosed ? (
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" strokeWidth={1.8} />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" strokeWidth={1.8} />
+            )}
+          </button>
+        ) : (
+          <div className="wb-sidebar-compact-divider" aria-hidden="true" />
+        )}
+
+        {!isGroupClosed && (
+          <div className="wb-sidebar-group-list">
+            {items.map((item) => {
+              const Icon = item.icon;
+              const active = isItemActive(item);
+              return (
+                <button
+                  key={item.id}
+                  ref={registerNode(`item:${item.id}`)}
+                  type="button"
+                  onClick={() => onSelectItem(item)}
+                  onMouseEnter={(e) =>
+                    isCompact && onShowTooltip?.(e.currentTarget, item.label, item.shortHint)
+                  }
+                  onMouseLeave={() => isCompact && onHideTooltip?.()}
+                  onFocus={(e) =>
+                    isCompact && onShowTooltip?.(e.currentTarget, item.label, item.shortHint)
+                  }
+                  onBlur={() => isCompact && onHideTooltip?.()}
+                  aria-current={active ? 'page' : undefined}
+                  title={isCompact ? item.label : item.shortHint}
+                  data-nav-id={item.id}
+                  className={`wb-sidebar-item ${active ? 'is-active' : ''} ${
+                    isCompact ? 'wb-sidebar-item-compact' : ''
+                  }`}
+                >
+                  <Icon
+                    className="wb-sidebar-item-icon w-[16.5px] h-[16.5px] shrink-0"
+                    strokeWidth={active ? 2.05 : 1.7}
+                  />
+                  {!isCompact && (
+                    <span className="wb-sidebar-item-label truncate whitespace-nowrap">
+                      {item.label}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* Standalone Primary CTA: + 新建对比 */}
+      {showPrimaryCta && (
+        <div className={`wb-sidebar-cta-wrap shrink-0 ${isCompact ? 'is-compact' : ''}`}>
+          <button
+            type="button"
+            onClick={() => onSelectItem(SIDEBAR_PRIMARY_CTA)}
+            onMouseEnter={(e) =>
+              isCompact &&
+              onShowTooltip?.(
+                e.currentTarget,
+                SIDEBAR_PRIMARY_CTA.label,
+                SIDEBAR_PRIMARY_CTA.shortHint
+              )
+            }
+            onMouseLeave={() => isCompact && onHideTooltip?.()}
+            onFocus={(e) =>
+              isCompact &&
+              onShowTooltip?.(
+                e.currentTarget,
+                SIDEBAR_PRIMARY_CTA.label,
+                SIDEBAR_PRIMARY_CTA.shortHint
+              )
+            }
+            onBlur={() => isCompact && onHideTooltip?.()}
+            aria-current={ctaActive ? 'page' : undefined}
+            title={isCompact ? '新建对比 — 自动识别格式、直接粘贴或拖拽对比' : undefined}
+            className={`wb-sidebar-cta ${ctaActive ? 'is-active' : ''} ${
+              isCompact ? 'is-compact' : ''
+            }`}
+          >
+            <Plus className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+            {!isCompact && (
+              <span className="whitespace-nowrap text-[13.5px] font-medium tracking-[0.02em]">
+                新建对比
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Scrollable Navigation Groups + Continuous Vertical Light Rail */}
+      <nav
+        aria-label="主导航"
+        className="wb-sidebar-nav flex-1 overflow-y-auto overflow-x-hidden"
+      >
+        <div
+          ref={innerRef}
+          className={`wb-sidebar-nav-inner ${isCompact ? 'is-compact' : ''} ${
+            railAnimated ? 'is-rail-animated' : ''
+          }`}
+        >
+          {/* Baseline Vertical Guide Track + Dynamic Luminous Glider */}
+          <div className="wb-sidebar-rail-track" aria-hidden="true">
+            <div
+              className={`wb-sidebar-rail-glider ${railMetrics.visible ? 'is-visible' : ''}`}
+              data-rail-target={railMetrics.targetKey ?? ''}
+              data-rail-visible={railMetrics.visible ? 'true' : 'false'}
+              data-rail-y={railMetrics.top}
+              data-rail-h={railMetrics.height}
+              style={{
+                transform: `translate3d(0, ${railMetrics.top}px, 0)`,
+                height: `${railMetrics.height}px`,
+              }}
+            />
+          </div>
+
+          <div className="wb-sidebar-groups">
+            {ACTIVE_MAIN_GROUPS.map((group) => renderGroupSection(group))}
+
+            {helpItems.length > 0 && (
+              <div className="wb-sidebar-help-section">{renderGroupSection('help')}</div>
+            )}
+          </div>
+        </div>
+      </nav>
+    </div>
+  );
+};
 
 interface SidebarNavProps {
   activeTab: WorkbenchTab;
@@ -287,12 +494,47 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const [groupCollapsed, setGroupCollapsed] = useState<Record<SidebarNavGroupId, boolean>>(
     readInitialGroupCollapse
   );
+  const [compactTooltip, setCompactTooltip] = useState<CompactTooltipState | null>(null);
 
   const visibleItems = useMemo(
     () => filterNavItemsByRole(SIDEBAR_NAV_ITEMS, userRole),
     [userRole]
   );
   const showPrimaryCta = useMemo(() => canRoleCreateCompare(userRole), [userRole]);
+
+  const normalizedRoute = useMemo(() => normalizePath(routePath), [routePath]);
+
+  const isItemActive = useCallback(
+    (item: SidebarNavItem): boolean => {
+      if (item.path === normalizedRoute) return true;
+      if (item.aliases?.includes(normalizedRoute)) return true;
+      return false;
+    },
+    [normalizedRoute]
+  );
+
+  // Auto-expand the domain group containing the newly navigated route (e.g. via Ctrl+K or deep link)
+  useEffect(() => {
+    const matched = visibleItems.find((it) => isItemActive(it));
+    if (!matched) return;
+    setGroupCollapsed((prev) => {
+      if (!prev[matched.group]) return prev;
+      const next = { ...prev, [matched.group]: false };
+      try {
+        window.localStorage.setItem(GROUPS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, [normalizedRoute, visibleItems, isItemActive]);
+
+  // Dismiss compact tooltip whenever sidebar expands
+  useEffect(() => {
+    if (!collapsed) {
+      setCompactTooltip(null);
+    }
+  }, [collapsed]);
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -304,7 +546,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [mobileOpen, onCloseMobile]);
 
-  const toggleGroup = (group: SidebarNavGroupId) => {
+  const toggleGroup = useCallback((group: SidebarNavGroupId) => {
     setGroupCollapsed((prev) => {
       const next = { ...prev, [group]: !prev[group] };
       try {
@@ -314,134 +556,40 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       }
       return next;
     });
-  };
+  }, []);
 
-  const isItemActive = (item: SidebarNavItem): boolean => {
-    if (item.id === 'compare-new') {
-      return routePath === COMPARE_NEW_PATH;
-    }
-    if (item.id === 'compare-workspace') {
-      return routePath === '/' || routePath === COMPARE_PDF_PATH;
-    }
-    if (item.id === 'verify-policy') {
-      return routePath === VERIFY_POLICY_PATH;
-    }
-    if (item.id === 'tasks-manage') {
-      return routePath === TASKS_PATH;
-    }
-    if (item.id === 'tasks-history') {
-      return routePath === TASKS_HISTORY_PATH;
-    }
-    if (item.group === 'compare' || item.group === 'help') {
-      return routePath === item.path;
-    }
-    return activeTab === item.tab;
-  };
+  const handleSelectItem = useCallback(
+    (item: SidebarNavItem) => {
+      setCompactTooltip(null);
+      onNavigate(item);
+      if (mobileOpen) onCloseMobile();
+    },
+    [mobileOpen, onCloseMobile, onNavigate]
+  );
 
-  const handleSelectItem = (item: SidebarNavItem) => {
-    onNavigate(item);
-    if (mobileOpen) onCloseMobile();
-  };
+  const handleShowTooltip = useCallback(
+    (el: HTMLElement, label: string, hint?: string) => {
+      const rect = el.getBoundingClientRect();
+      setCompactTooltip({
+        label,
+        hint,
+        top: Math.round(rect.top + rect.height * 0.5),
+        left: Math.round(rect.right + 10),
+      });
+    },
+    []
+  );
 
-  const renderGroupSection = (group: SidebarNavGroupId, isCompact: boolean) => {
-    const items = visibleItems.filter((it) => it.group === group);
-    if (items.length === 0) return null;
-    const isGroupClosed = !isCompact && Boolean(groupCollapsed[group]);
+  const handleHideTooltip = useCallback(() => {
+    setCompactTooltip(null);
+  }, []);
 
-    return (
-      <div key={group} className="space-y-0.5">
-        {!isCompact ? (
-          <button
-            type="button"
-            onClick={() => toggleGroup(group)}
-            aria-expanded={!isGroupClosed}
-            className="w-full flex items-center justify-between px-2.5 py-1 text-[12px] font-medium tracking-[0.04em] text-ink-400 hover:text-ink-700 transition-colors select-none rounded-[2px]"
-          >
-            <span className="truncate whitespace-nowrap">{GROUP_LABELS[group]}</span>
-            {isGroupClosed ? (
-              <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
-            )}
-          </button>
-        ) : (
-          <div className="mx-2 my-1.5 border-t border-border-subtle/80" aria-hidden="true" />
-        )}
-
-        {!isGroupClosed &&
-          items.map((item) => {
-            const Icon = item.icon;
-            const active = isItemActive(item);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectItem(item)}
-                aria-current={active ? 'page' : undefined}
-                title={isCompact ? `${item.label} — ${item.shortHint}` : item.shortHint}
-                className={`wb-sidebar-item ${active ? 'is-active' : ''} ${
-                  isCompact ? 'justify-center px-0' : 'px-2.5'
-                }`}
-              >
-                <Icon className="w-[17px] h-[17px] shrink-0" strokeWidth={active ? 2 : 1.75} />
-                {!isCompact && (
-                  <span className="truncate whitespace-nowrap text-[13.5px] leading-snug">
-                    {item.label}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-      </div>
-    );
-  };
-
-  const renderNavigationBody = (isCompact: boolean) => {
-    const ctaActive = isItemActive(SIDEBAR_PRIMARY_CTA);
-    const helpItems = visibleItems.filter((it) => it.group === 'help');
-
-    return (
-      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        {/* Standalone Primary CTA: + 新建对比 */}
-        {showPrimaryCta && (
-          <div className={`px-2 pt-3 pb-2 shrink-0 ${isCompact ? 'flex justify-center' : ''}`}>
-            <button
-              type="button"
-              onClick={() => handleSelectItem(SIDEBAR_PRIMARY_CTA)}
-              aria-current={ctaActive ? 'page' : undefined}
-              title={isCompact ? '新建对比 — 自动识别格式、直接粘贴或拖拽对比' : undefined}
-              className={`wb-sidebar-cta ${ctaActive ? 'is-active' : ''} ${
-                isCompact ? 'w-10 px-0 justify-center' : 'w-full px-3 justify-center'
-              }`}
-            >
-              <Plus className="w-4 h-4 shrink-0" strokeWidth={2.2} />
-              {!isCompact && (
-                <span className="whitespace-nowrap text-[13.5px] font-medium">新建对比</span>
-              )}
-            </button>
-          </div>
-        )}
-
-        {/* Scrollable Primary Groups + Divider + Help Group */}
-        <nav
-          aria-label="主导航"
-          className="wb-sidebar-nav flex-1 overflow-y-auto overflow-x-hidden py-1.5 px-2 space-y-3.5"
-        >
-          {MAIN_GROUPS.map((group) => renderGroupSection(group, isCompact))}
-
-          {helpItems.length > 0 && (
-            <div className="pt-2 border-t border-border-strong/65">
-              {renderGroupSection('help', isCompact)}
-            </div>
-          )}
-        </nav>
-      </div>
-    );
-  };
+  // Keep activeTab referenced cleanly for callers passing it
+  void activeTab;
 
   return (
     <>
-      {/* Desktop Non-Overlay Collapsible Sidebar (>= 1024px) */}
+      {/* Desktop Non-Overlay Collapsible Precision Glass Sidebar (>= 1024px) */}
       <aside
         aria-label="左侧全局导航"
         data-collapsed={collapsed ? 'true' : 'false'}
@@ -449,26 +597,40 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           collapsed ? 'wb-sidebar-collapsed' : 'wb-sidebar-expanded'
         }`}
       >
+        {/* Top Brand Lockup */}
         <div
-          className={`border-b border-border-strong/75 flex items-center shrink-0 overflow-hidden ${
-            collapsed ? 'h-14 justify-center px-2' : 'min-h-[4.75rem] py-2.5 justify-between px-3'
+          className={`wb-sidebar-brand relative z-10 flex items-center shrink-0 overflow-hidden ${
+            collapsed ? 'h-14 justify-center px-2' : 'min-h-[4.75rem] py-2.5 justify-start px-3.5'
           }`}
         >
           <button
             type="button"
             onClick={() => handleSelectItem(SIDEBAR_NAV_ITEMS[0])}
-            className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none rounded-[3px]"
-            title="瑞智核芯 • 智核比对（IntelliDiff）多格式内容比对平台"
+            onMouseEnter={(e) =>
+              collapsed &&
+              handleShowTooltip(e.currentTarget, '瑞智核芯 • 智核比对', '返回双版 PDF 比对工作台')
+            }
+            onMouseLeave={handleHideTooltip}
+            onFocus={(e) =>
+              collapsed &&
+              handleShowTooltip(e.currentTarget, '瑞智核芯 • 智核比对', '返回双版 PDF 比对工作台')
+            }
+            onBlur={handleHideTooltip}
+            className="wb-sidebar-brand-btn flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none"
+            title="瑞智核芯 • 智核比对（IntelliDiff）企业级内容对比与核验平台"
           >
             <img
               src="/assets/rui-insurance-logo.jpg"
               alt="瑞智核芯"
-              className={`w-auto object-contain shrink-0 rounded-[2px] ${
+              className={`wb-sidebar-logo w-auto object-contain shrink-0 ${
                 collapsed ? 'h-10 max-w-[2.75rem]' : 'h-12'
               }`}
             />
             {!collapsed && (
-              <span className="wb-sidebar-brand-stack min-w-0 overflow-hidden" aria-label="瑞智核芯 • 智核比对">
+              <span
+                className="wb-sidebar-brand-stack min-w-0 overflow-hidden"
+                aria-label="瑞智核芯 • 智核比对"
+              >
                 <span className="wb-sidebar-brand-title">瑞智核芯</span>
                 <span className="wb-sidebar-brand-line">智核比对</span>
                 <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
@@ -477,28 +639,68 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           </button>
         </div>
 
-        {renderNavigationBody(collapsed)}
+        <SidebarNavRailBody
+          visibleItems={visibleItems}
+          showPrimaryCta={showPrimaryCta}
+          isCompact={collapsed}
+          groupCollapsed={groupCollapsed}
+          isItemActive={isItemActive}
+          onToggleGroup={toggleGroup}
+          onSelectItem={handleSelectItem}
+          onShowTooltip={handleShowTooltip}
+          onHideTooltip={handleHideTooltip}
+        />
 
-        <div className="border-t border-border-strong/75 p-2 shrink-0">
+        {/* Minimalist Right-Angle Footer Toggle */}
+        <div className="wb-sidebar-footer relative z-10 shrink-0">
           <button
             type="button"
             onClick={onToggleCollapsed}
-            className={`wb-sidebar-toggle ${collapsed ? 'justify-center px-0' : 'justify-start px-2.5'}`}
+            onMouseEnter={(e) =>
+              collapsed && handleShowTooltip(e.currentTarget, '展开导航栏', '快捷键 [')
+            }
+            onMouseLeave={handleHideTooltip}
+            onFocus={(e) =>
+              collapsed && handleShowTooltip(e.currentTarget, '展开导航栏', '快捷键 [')
+            }
+            onBlur={handleHideTooltip}
+            className={`wb-sidebar-toggle ${collapsed ? 'justify-center px-0' : 'justify-start px-3.5'}`}
             aria-label={collapsed ? '展开左侧导航' : '收起左侧导航'}
             aria-expanded={!collapsed}
             title={collapsed ? '展开导航栏 (快捷键 [)' : '收起导航栏 (快捷键 [)'}
           >
             {collapsed ? (
-              <PanelLeftOpen className="w-4 h-4 shrink-0" />
+              <PanelLeftOpen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
             ) : (
               <span className="inline-flex items-center gap-2 min-w-0">
-                <PanelLeftClose className="w-4 h-4 shrink-0" />
+                <PanelLeftClose className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                 <span className="text-[13px] font-medium whitespace-nowrap truncate">收起导航栏</span>
               </span>
             )}
           </button>
         </div>
       </aside>
+
+      {/* Fixed Right-Angle Architectural Tooltip for Collapsed Icon Rail (never clipped by overflow) */}
+      {collapsed && compactTooltip && (
+        <div
+          role="tooltip"
+          className="wb-sidebar-tooltip fixed z-[60] pointer-events-none hidden lg:block"
+          style={{
+            top: `${compactTooltip.top}px`,
+            left: `${compactTooltip.left}px`,
+          }}
+        >
+          <div className="text-[13px] font-medium text-ink-900 whitespace-nowrap">
+            {compactTooltip.label}
+          </div>
+          {compactTooltip.hint && (
+            <div className="text-[11.5px] text-ink-600 mt-0.5 max-w-[220px] leading-snug">
+              {compactTooltip.hint}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Mobile / Tablet Slide-Over Drawer (< 1024px) */}
       {mobileOpen && (
@@ -513,13 +715,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-[248px] max-w-[85vw] h-full wb-sidebar flex flex-col shadow-lg">
-            <div className="min-h-[4.75rem] py-2.5 border-b border-border-strong/75 px-3 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0" aria-label="瑞智核芯 • 智核比对">
+          <div className="relative z-10 w-[248px] max-w-[85vw] h-full wb-sidebar wb-sidebar-drawer flex flex-col">
+            <div className="wb-sidebar-brand relative z-10 min-h-[4.5rem] py-2.5 px-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0" aria-label="瑞智核芯 • 智核比对">
                 <img
                   src="/assets/rui-insurance-logo.jpg"
                   alt="瑞智核芯"
-                  className="h-12 w-auto object-contain shrink-0 rounded-[2px]"
+                  className="wb-sidebar-logo h-10 w-auto object-contain shrink-0"
                 />
                 <span className="wb-sidebar-brand-stack min-w-0 overflow-hidden">
                   <span className="wb-sidebar-brand-title">瑞智核芯</span>
@@ -531,13 +733,21 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 ref={closeBtnRef}
                 type="button"
                 onClick={onCloseMobile}
-                className="p-1.5 rounded-[3px] text-ink-600 hover:text-ink-900 hover:bg-surface-3/70 shrink-0"
+                className="wb-sidebar-close-btn p-1.5 text-ink-600 hover:text-ink-900 shrink-0"
                 aria-label="关闭导航抽屉"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {renderNavigationBody(false)}
+            <SidebarNavRailBody
+              visibleItems={visibleItems}
+              showPrimaryCta={showPrimaryCta}
+              isCompact={false}
+              groupCollapsed={groupCollapsed}
+              isItemActive={isItemActive}
+              onToggleGroup={toggleGroup}
+              onSelectItem={handleSelectItem}
+            />
           </div>
         </div>
       )}

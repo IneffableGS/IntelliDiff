@@ -417,7 +417,7 @@ def create_record(session: Session, payload: dict) -> dict:
     last_err: Exception | None = None
     for _attempt in range(5):
         prev_stmt = (
-            select(VerificationRecordRow)
+            select(VerificationRecordRow.id, VerificationRecordRow.round_no)
             .where(
                 chain_cond,
                 VerificationRecordRow.deleted_at.is_(None),
@@ -431,9 +431,9 @@ def create_record(session: Session, payload: dict) -> dict:
         )
         if is_mysql:
             prev_stmt = prev_stmt.with_for_update()
-        prev_row = session.scalar(prev_stmt)
-        round_no = (int(getattr(prev_row, "round_no", None) or 1) + 1) if prev_row is not None else 1
-        previous_record_id = prev_row.id if prev_row is not None else None
+        prev_pair = session.execute(prev_stmt).first()
+        round_no = (int(prev_pair[1] or 1) + 1) if prev_pair is not None else 1
+        previous_record_id = str(prev_pair[0]) if prev_pair is not None else None
         row = VerificationRecordRow(
             id=_generate_unique_record_id(session, now),
             created_at=now,
@@ -669,9 +669,21 @@ def get_record_round_comparison(session: Session, record_id: str) -> dict | None
             (VerificationRecordRow.document_type == doc_type)
             & (VerificationRecordRow.document_key == doc_key)
         )
-    history_rows = list(
-        session.scalars(
-            select(VerificationRecordRow)
+    # Two-phase ID-first sort: avoids MySQL 8.0 errno 1038 (Out of sort memory)
+    # when sorting verification_records rows that contain multi-MB JSON snapshots.
+    history_meta = list(
+        session.execute(
+            select(
+                VerificationRecordRow.id,
+                VerificationRecordRow.round_no,
+                VerificationRecordRow.previous_record_id,
+                VerificationRecordRow.verdict,
+                VerificationRecordRow.source,
+                VerificationRecordRow.verify_engine,
+                VerificationRecordRow.reviewer,
+                VerificationRecordRow.created_at,
+                VerificationRecordRow.vision_models_used,
+            )
             .where(
                 chain_cond,
                 VerificationRecordRow.deleted_at.is_(None),
@@ -683,19 +695,32 @@ def get_record_round_comparison(session: Session, record_id: str) -> dict | None
             )
         ).all()
     )
+    history_ids = [str(m.id) for m in history_meta]
+    stats_by_id: dict[str, dict] = {}
+    if history_ids:
+        for rid, st in session.execute(
+            select(VerificationRecordRow.id, VerificationRecordRow.stats).where(
+                VerificationRecordRow.id.in_(history_ids)
+            )
+        ).all():
+            stats_by_id[str(rid)] = st if isinstance(st, dict) else {}
     history_rounds = [
         {
-            "id": item.id,
-            "roundNo": int(getattr(item, "round_no", None) or 1),
-            "previousRecordId": getattr(item, "previous_record_id", None),
-            "verdict": item.verdict,
-            "source": getattr(item, "source", None) or "MANUAL",
-            "verifyEngine": _resolved_verify_engine(item),
-            "reviewer": item.reviewer,
-            "createdAt": _iso(item.created_at),
-            "stats": item.stats,
+            "id": str(m.id),
+            "roundNo": int(m.round_no or 1),
+            "previousRecordId": m.previous_record_id,
+            "verdict": m.verdict,
+            "source": m.source or "MANUAL",
+            "verifyEngine": (
+                str(m.verify_engine).strip()
+                if str(m.verify_engine or "").strip()
+                else ("vision_model" if (m.vision_models_used or []) else "rule_fallback")
+            ),
+            "reviewer": m.reviewer,
+            "createdAt": _iso(m.created_at),
+            "stats": stats_by_id.get(str(m.id), {}),
         }
-        for item in history_rows
+        for m in history_meta
     ]
 
     prev_row: VerificationRecordRow | None = None
@@ -705,9 +730,9 @@ def get_record_round_comparison(session: Session, record_id: str) -> dict | None
         if candidate is not None and getattr(candidate, "deleted_at", None) is None:
             prev_row = candidate
     if prev_row is None:
-        idx = next((i for i, item in enumerate(history_rows) if item.id == row.id), -1)
+        idx = next((i for i, rid in enumerate(history_ids) if rid == row.id), -1)
         if idx > 0:
-            prev_row = history_rows[idx - 1]
+            prev_row = session.get(VerificationRecordRow, history_ids[idx - 1])
 
     curr_active, curr_exempted = _extract_defect_signatures(
         row.checks_snapshot, getattr(row, "compare_diffs_snapshot", None)

@@ -313,9 +313,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                 </span>
               </div>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-none bg-surface-3/90">
+            <div className="h-2 w-full overflow-hidden rounded-[2px] bg-surface-3/90">
               <div
-                className="wb-bar-fill h-full rounded-none"
+                className="wb-bar-fill h-full rounded-[2px]"
                 style={{
                   width:
                     hasData && track.passRate > 0
@@ -354,9 +354,8 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 wb-meta text-[13px] font-medium text-ink-700">
-                      <span className={`size-2 rounded-full ${b.dotCls}`} />
-                      <span>{b.label}</span>
+                    <span className="wb-meta text-[13px] font-medium text-ink-700">
+                      {b.label}
                     </span>
                     <ArrowUpRight className="w-3.5 h-3.5 text-ink-400 opacity-70 group-hover:text-brand-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
                   </div>
@@ -454,9 +453,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
               {overall.totalCount}
               <span className="wb-meta font-normal ml-1.5">{scopeUnit}</span>
             </div>
-            <div className="wb-meta wb-num text-[13px] flex items-center justify-between">
+            <div className="wb-meta wb-num text-[13px] flex items-center gap-2">
               <span>手工 {manualTrack.totalCount}</span>
-              <span>·</span>
+              <span className="text-ink-400">·</span>
               <span>批量 {batchTrack.totalCount}</span>
             </div>
           </button>
@@ -483,9 +482,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
             <div className="wb-kpi-value text-success">
               {formatRate(overall.totalCount, overall.passRate)}
             </div>
-            <div className="wb-meta wb-num text-[13px] flex items-center justify-between">
+            <div className="wb-meta wb-num text-[13px] flex items-center gap-2">
               <span>手工 {formatRate(manualTrack.totalCount, manualTrack.passRate)}</span>
-              <span>·</span>
+              <span className="text-ink-400">·</span>
               <span>批量 {formatRate(batchTrack.totalCount, batchTrack.passRate)}</span>
             </div>
           </button>
@@ -515,9 +514,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
               {overall.blockerCount}
               <span className="wb-meta font-normal ml-1.5">{scopeUnit}</span>
             </div>
-            <div className="wb-meta wb-num text-[13px] flex items-center justify-between">
+            <div className="wb-meta wb-num text-[13px] flex items-center gap-2">
               <span>手工 {manualTrack.blockerCount}</span>
-              <span>·</span>
+              <span className="text-ink-400">·</span>
               <span>批量 {batchTrack.blockerCount}</span>
             </div>
           </button>
@@ -588,9 +587,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                 </span>
               </button>
             </div>
-            <div className="wb-meta wb-num text-[13px] flex items-center justify-between">
+            <div className="wb-meta wb-num text-[13px] flex items-center gap-2">
               <span>严重差异 {overall.defectItems?.major ?? 0}</span>
-              <span>·</span>
+              <span className="text-ink-400">·</span>
               <span>轻微 {overall.defectItems?.minor ?? 0}</span>
             </div>
           </div>
@@ -613,7 +612,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                   : { source: 'MANUAL', resetOthers: true }
               )
             }
-            className={`text-left rounded-none px-3.5 py-2.5 transition-colors backdrop-blur-sm outline-none focus-visible:shadow-[var(--wb-focus)] ${
+            className={`text-left rounded-[3px] px-3.5 py-2.5 transition-colors backdrop-blur-sm outline-none focus-visible:shadow-[var(--wb-focus)] ${
               activeFilter.source === 'MANUAL'
                 ? 'bg-brand-50/52 ring-1 ring-brand-600/35'
                 : 'bg-surface-0/32 hover:bg-surface-0/48'
@@ -646,9 +645,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                 </strong>
               </span>
             </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-none bg-surface-3/90">
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-[2px] bg-surface-3/90">
               <div
-                className="wb-bar-fill h-full rounded-none"
+                className="wb-bar-fill h-full rounded-[2px]"
                 style={{
                   width:
                     manualTrack.totalCount > 0 && manualTrack.passRate > 0
@@ -673,7 +672,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                   : { source: 'BATCH_S3', resetOthers: true }
               )
             }
-            className={`text-left rounded-none px-3.5 py-2.5 transition-colors backdrop-blur-sm outline-none focus-visible:shadow-[var(--wb-focus)] ${
+            className={`text-left rounded-[3px] px-3.5 py-2.5 transition-colors backdrop-blur-sm outline-none focus-visible:shadow-[var(--wb-focus)] ${
               activeFilter.source === 'BATCH_S3'
                 ? 'bg-brand-50/52 ring-1 ring-brand-600/35'
                 : 'bg-surface-0/32 hover:bg-surface-0/48'
@@ -711,9 +710,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                 </strong>
               </span>
             </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-none bg-surface-3/90">
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-[2px] bg-surface-3/90">
               <div
-                className="wb-bar-fill h-full rounded-none"
+                className="wb-bar-fill h-full rounded-[2px]"
                 style={{
                   width:
                     batchTrack.totalCount > 0 && batchTrack.passRate > 0
@@ -810,7 +809,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
               </div>
 
               {topDefects.length === 0 ? (
-                <div className="flex-1 min-h-[200px] flex flex-col items-center justify-center rounded-none border border-dashed border-border-strong bg-surface-1/55 px-5 py-9 text-center gap-2">
+                <div className="flex-1 min-h-[200px] flex flex-col items-center justify-center rounded-[3px] border border-dashed border-border-strong bg-surface-1/55 px-5 py-9 text-center gap-2">
                   <Layers className="w-5 h-5 text-ink-400" />
                   <span className="wb-meta font-medium text-ink-700">
                     当前统计范围暂无未豁免缺陷字段记录（0 项）
@@ -828,7 +827,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                     return (
                       <div
                         key={item.fieldLabel}
-                        className={`rounded-none border px-3.5 py-3 space-y-2 transition-colors backdrop-blur-sm ${
+                        className={`rounded-[3px] border px-3.5 py-3 space-y-2 transition-colors backdrop-blur-sm ${
                           fieldActive
                             ? 'border-brand-600 bg-brand-50/50'
                             : 'border-border-subtle/80 bg-surface-0/32'
@@ -930,7 +929,7 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
                           </div>
                         </div>
 
-                        <div className="h-2 w-full overflow-hidden rounded-none bg-surface-3/90 flex">
+                        <div className="h-2 w-full overflow-hidden rounded-[2px] bg-surface-3/90 flex">
                           {item.manualCount > 0 && (
                             <div
                               className="h-full bg-brand-600 transition-all duration-300"

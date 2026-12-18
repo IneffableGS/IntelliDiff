@@ -398,7 +398,7 @@ export const StudioDualTrendChart: React.FC<DualTrendChartProps> = ({
           )}
         </div>
       ) : (
-        <div className="h-[176px] max-[820px]:h-[140px] flex items-center justify-center rounded-none border border-dashed border-border-strong bg-surface-1/50 px-4 text-center wb-meta">
+        <div className="h-[176px] max-[820px]:h-[140px] flex items-center justify-center rounded-[3px] border border-dashed border-border-strong bg-surface-1/50 px-4 text-center wb-meta">
           {emptyText}
         </div>
       )}
@@ -444,9 +444,9 @@ export const StudioDistributionBars: React.FC<{
                   <span className="text-ink-500 font-normal ml-1.5">({item.pct}%)</span>
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-none bg-surface-3/90">
+              <div className="h-2 w-full overflow-hidden rounded-[2px] bg-surface-3/90">
                 <div
-                  className="wb-bar-fill h-full rounded-none"
+                  className="wb-bar-fill h-full rounded-[2px]"
                   style={{
                     width: ready ? `${relativeWidth}%` : '0%',
                     background: `linear-gradient(90deg, ${stroke}, color-mix(in srgb, ${stroke} 68%, #ffffff))`,

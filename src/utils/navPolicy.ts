@@ -1,6 +1,18 @@
 export type NavRole = 'viewer' | 'reviewer' | 'admin';
 
-export type SidebarNavGroupId = 'compare' | 'verify' | 'tasks' | 'system' | 'help';
+/** Active sidebar navigation groups currently backed by real implemented capabilities. */
+export type SidebarNavGroupId = 'compare' | 'verify' | 'tasks' | 'quality' | 'system' | 'help';
+
+/** Full enterprise 7-domain + auxiliary Help taxonomy (ADR-0003). */
+export type TargetCapabilityDomainId =
+  | 'overview'
+  | 'compare'
+  | 'verify'
+  | 'tasks'
+  | 'review'
+  | 'quality'
+  | 'system'
+  | 'help';
 
 export interface RoleGatedNavItem {
   id: string;

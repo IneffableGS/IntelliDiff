@@ -23,7 +23,9 @@ for req in \
   "dist/tesseract/lang-data/chi_sim.traineddata.gz" \
   "backend/pyproject.toml" \
   "docs/mysql-schema.sql" \
-  "docs/mysql-migration-v2.sql"
+  "docs/mysql-migration-v2.sql" \
+  "docs/mysql-migration-v3.sql" \
+  "scripts/verify_manual_batch_rerun.py"
 do
   if [ ! -e "$ROOT/$req" ]; then
     echo "错误：离线包缺少必需文件 $req"

@@ -20,6 +20,7 @@ import { GlassRadioGroup } from './GlassRadioGroup';
 import { CtaArrowButton } from './CtaArrowButton';
 import { SystemDiagnosticsSection } from './SystemDiagnosticsSection';
 import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
+import type { SettingsRouteSection } from '../workbenchRoutes';
 
 type SettingsTabId = 'all' | 'fields' | 'batch' | 'whitelist' | 'alerts' | 'llm' | 'diagnostics';
 
@@ -91,9 +92,11 @@ interface WorkbenchSettingsPanelProps {
   onSaved?: (settings: WorkbenchSettings) => void;
   onAdminTokenStatus?: (required: boolean) => void;
   onOpenAuditLogs?: () => void;
+  onGoToBatchJobs?: () => void;
   onIgnoreRulesChanged?: () => void;
   capabilities?: PlatformCapabilitiesResponse;
   capabilitiesStatus?: 'loading' | 'live' | 'fallback_offline' | 'denied';
+  routeSection?: SettingsRouteSection | null;
 }
 
 interface SettingsSnapshot {
@@ -278,9 +281,11 @@ export function WorkbenchSettingsPanel({
   onSaved,
   onAdminTokenStatus,
   onOpenAuditLogs,
+  onGoToBatchJobs,
   onIgnoreRulesChanged,
   capabilities,
   capabilitiesStatus,
+  routeSection = null,
 }: WorkbenchSettingsPanelProps) {
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('all');
   const [focusFields, setFocusFields] = useState<string[]>(() => defaultCoreFieldKeys());
@@ -913,6 +918,67 @@ export function WorkbenchSettingsPanel({
 
   const normalizedQuery = fieldQuery.trim().toLowerCase();
 
+  const isFocusedRoute = Boolean(routeSection && routeSection !== 'all');
+  const effectiveShowDiagnostics = isFocusedRoute
+    ? routeSection === 'diagnostics'
+    : settingsTab === 'diagnostics';
+  const effectiveShowFields = isFocusedRoute
+    ? routeSection === 'rules'
+    : settingsTab === 'all' || settingsTab === 'fields';
+  const effectiveShowBatch = isFocusedRoute
+    ? routeSection === 'schedules' || routeSection === 'datasources'
+    : settingsTab === 'all' || settingsTab === 'batch';
+  const effectiveShowWhitelist = isFocusedRoute
+    ? routeSection === 'rules'
+    : settingsTab === 'all' || settingsTab === 'whitelist';
+  const effectiveShowAlerts = isFocusedRoute
+    ? routeSection === 'alerts'
+    : settingsTab === 'all' || settingsTab === 'alerts';
+  const effectiveShowLlm = isFocusedRoute
+    ? false
+    : settingsTab === 'all' || settingsTab === 'llm';
+  const hasEditableSection =
+    effectiveShowFields ||
+    effectiveShowBatch ||
+    effectiveShowWhitelist ||
+    effectiveShowAlerts ||
+    effectiveShowLlm;
+
+  const routeHeaderMeta: { title: string; subtitle?: string } = (() => {
+    switch (routeSection) {
+      case 'rules':
+        return {
+          title: '核验规则',
+          subtitle: '集中治理默认关注的核心业务字段与字段/坐标区域忽略白名单，变更实时写入操作审计。',
+        };
+      case 'schedules':
+        return {
+          title: '调度管理',
+          subtitle: '管理批量核验定时扫描开关、首次执行时间与执行间隔；支持前往批量任务查看运行队列与历史。',
+        };
+      case 'datasources':
+        return {
+          title: '数据源管理',
+          subtitle: '维护新旧平台对象存储（S3/OBS）与本地基准目录扫描前缀配置；不回显任何明文凭证。',
+        };
+      case 'alerts':
+        return {
+          title: '告警与通知',
+          subtitle: '配置 SMTP 邮件通道、收件人白名单、配对等待预警阈值与批量源 JSON 附件策略。',
+        };
+      case 'diagnostics':
+        return {
+          title: '系统诊断',
+          subtitle: '实时探测 6 大活跃对比引擎能力契约与 AI 矩阵模型连通性状态。',
+        };
+      default:
+        return {
+          title: '系统设置',
+          subtitle: undefined,
+        };
+    }
+  })();
+
   if (loading) {
     return <p className="wb-meta">正在读取设置…</p>;
   }
@@ -922,28 +988,46 @@ export function WorkbenchSettingsPanel({
       {/* Frameless Page Header directly on optical canvas */}
       <header className="space-y-3 pt-1">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <h2 className="wb-title">系统设置</h2>
-          <CtaArrowButton label="查看操作审计日志" onClick={openAudit} />
+          <div className="space-y-1 min-w-0">
+            <h2 className="wb-title">{routeHeaderMeta.title}</h2>
+            {routeHeaderMeta.subtitle && (
+              <p className="wb-body text-ink-600">{routeHeaderMeta.subtitle}</p>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {(routeSection === 'schedules' || routeSection === 'datasources') && onGoToBatchJobs && (
+              <button
+                type="button"
+                onClick={onGoToBatchJobs}
+                className="wb-btn-secondary"
+              >
+                <span>前往批量任务</span>
+              </button>
+            )}
+            <CtaArrowButton label="查看操作审计日志" onClick={openAudit} />
+          </div>
         </div>
-        <div className="overflow-x-auto pb-1">
-          <GlassRadioGroup
-            ariaLabel="系统设置分区切换"
-            value={settingsTab}
-            onChange={(v) => setSettingsTab(v as SettingsTabId)}
-            options={[
-              { value: 'all', label: '全部配置' },
-              { value: 'fields', label: '核验字段' },
-              { value: 'batch', label: '批量调度' },
-              { value: 'whitelist', label: '忽略白名单' },
-              { value: 'alerts', label: '告警与推送' },
-              { value: 'llm', label: 'AI 辅助' },
-              { value: 'diagnostics', label: '系统诊断' },
-            ]}
-          />
-        </div>
+        {!isFocusedRoute && (
+          <div className="overflow-x-auto pb-1">
+            <GlassRadioGroup
+              ariaLabel="系统设置分区切换"
+              value={settingsTab}
+              onChange={(v) => setSettingsTab(v as SettingsTabId)}
+              options={[
+                { value: 'all', label: '全部配置' },
+                { value: 'fields', label: '核验字段' },
+                { value: 'batch', label: '批量调度' },
+                { value: 'whitelist', label: '忽略白名单' },
+                { value: 'alerts', label: '告警与推送' },
+                { value: 'llm', label: 'AI 辅助' },
+                { value: 'diagnostics', label: '系统诊断' },
+              ]}
+            />
+          </div>
+        )}
       </header>
 
-      {settingsTab === 'diagnostics' && (
+      {effectiveShowDiagnostics && (
         <SystemDiagnosticsSection
           initialCapabilities={capabilities}
           capabilitiesStatus={capabilitiesStatus}
@@ -951,7 +1035,7 @@ export function WorkbenchSettingsPanel({
       )}
 
       {/* Section 1: Default Focus Fields (2x2 Hairline Semantic Grid, Zero Checkmarks) */}
-      {(settingsTab === 'all' || settingsTab === 'fields') && (
+      {effectiveShowFields && (
       <section
         id="settings-fields"
         className="glass-panel scroll-mt-32"
@@ -1094,7 +1178,7 @@ export function WorkbenchSettingsPanel({
       )}
 
       {/* Section 2: Batch Jobs (Linked Schedule State) */}
-      {(settingsTab === 'all' || settingsTab === 'batch') && (
+      {effectiveShowBatch && (
       <section
         id="settings-batch"
         className="glass-panel scroll-mt-32"
@@ -1203,7 +1287,7 @@ export function WorkbenchSettingsPanel({
       )}
 
       {/* Section 3: Tolerance & Ignore Whitelist (Rules First + Collapsible Add Form + 2-Step Delete) */}
-      {(settingsTab === 'all' || settingsTab === 'whitelist') && (
+      {effectiveShowWhitelist && (
       <section
         id="settings-whitelist"
         className="glass-panel wb-sheet-pad space-y-5 scroll-mt-32"
@@ -1468,7 +1552,7 @@ export function WorkbenchSettingsPanel({
       )}
 
       {/* Section 4: Alerts & Push (Default Expanded Smooth Accordion + Smart Validation) */}
-      {(settingsTab === 'all' || settingsTab === 'alerts') && (
+      {effectiveShowAlerts && (
       <section
         id="settings-alerts"
         className="glass-panel wb-sheet-pad scroll-mt-32"
@@ -1803,7 +1887,7 @@ export function WorkbenchSettingsPanel({
       )}
 
       {/* Section 5: Default-On Guardrailed Batch LLM Assist */}
-      {(settingsTab === 'all' || settingsTab === 'llm') && (
+      {effectiveShowLlm && (
       <section
         id="settings-llm-assist"
         className="glass-panel scroll-mt-32"
@@ -1891,11 +1975,12 @@ export function WorkbenchSettingsPanel({
         />
       )}
 
-      {/* Global Sticky Bottom Dirty-State Save Bar */}
+      {/* Global Sticky Bottom Dirty-State Save Bar (hidden on read-only diagnostics view) */}
+      {hasEditableSection && (
       <div
         role="region"
         aria-label="设置保存状态条"
-        className={`glass-panel wb-settings-savebar px-5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 ${
+        className={`wb-settings-savebar px-5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 ${
           dirtyCount > 0 ? 'is-dirty' : ''
         }`}
       >
@@ -1943,6 +2028,7 @@ export function WorkbenchSettingsPanel({
           </button>
         </div>
       </div>
+      )}
 
       {!onOpenAuditLogs && (
         <AuditLogsModal open={localAuditOpen} onClose={() => setLocalAuditOpen(false)} />

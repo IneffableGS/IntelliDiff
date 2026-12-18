@@ -42,21 +42,31 @@ import {
   COMPARE_NEW_PATH,
   COMPARE_PDF_PATH,
   CONTRACTS_ALIAS_PATH,
+  EVIDENCE_PATH,
   LOGIN_PATH,
+  REPORTS_PATH,
+  SETTINGS_AUDIT_PATH,
   TAB_PATH,
-  VERIFY_POLICY_PATH,
+  TASKS_BATCH_PATH,
   WorkbenchTab,
   initialWorkbenchPath,
-  isAnalyticsAliasPath,
   isCompareNewPath,
   isContractsAliasPath,
+  isEvidencePath,
+  isManualVerifyPath,
   isPolicyVerifyPath,
+  isQualityAnalyticsPath,
   isTasksHistoryPath,
   multiFormatRouteFromPath,
   normalizePath,
   routeForFormatFamily,
+  settingsSectionFromPath,
   tabFromPath,
 } from './workbenchRoutes';
+import {
+  checkRouteAccess,
+  getRouteBreadcrumb,
+} from './config/navigationRegistry';
 import {
   AiInvocationRecord,
   AiTimelineEvent,
@@ -89,16 +99,19 @@ import { AiPageAuditState } from './components/PageElementsInspector';
 import { MethodologyGuide } from './components/MethodologyGuide';
 import { RoadmapPanel } from './components/RoadmapPanel';
 import { VerificationRecordsPanel } from './components/VerificationRecordsPanel';
+import { ArchivedEvidenceReportPreview } from './components/ArchivedEvidenceReportPreview';
 import { BatchJobsPanel } from './components/BatchJobsPanel';
 import { WorkbenchSettings, WorkbenchSettingsPanel } from './components/WorkbenchSettingsPanel';
 import { defaultCoreFieldKeys } from './utils/coreFields';
 import { LoginPage } from './components/LoginPage';
 import { OperatorIdentityBar } from './components/OperatorIdentityBar';
 import { AuditLogsModal } from './components/AuditLogsModal';
+import { AuditLogsView } from './components/AuditLogsView';
 import { AppShell, AppShellStatusBarInfo } from './components/AppShell';
 import type { SidebarNavItem } from './components/SidebarNav';
 import { Loader2, ScrollText, Terminal } from 'lucide-react';
 import {
+  OpticalDepthBackdrop,
   ScrollReveal,
   WorkbenchStepsStrip,
 } from './components/DirectoryPrimitives';
@@ -161,9 +174,9 @@ export default function App() {
   const [auditModalOpen, setAuditModalOpen] = useState<boolean>(false);
   const activeTab: WorkbenchTab = tabFromPath(routePath) ?? 'visual';
   const setActiveTab = (tab: WorkbenchTab) => go(TAB_PATH[tab]);
-  const openLedger = (view: 'batchReports' | 'records' | 'files' = 'batchReports') => {
+  const openLedger = (view: 'records' | 'files' = 'records') => {
     setLedgerView(view);
-    setActiveTab('reconciliation');
+    go(view === 'files' ? EVIDENCE_PATH : TAB_PATH.reconciliation);
   };
 
   useEffect(() => {
@@ -184,23 +197,30 @@ export default function App() {
   useEffect(() => {
     const path = normalizePath(routePath);
     if (!authSession) {
-      if (path !== LOGIN_PATH) go(LOGIN_PATH, 'replace');
+      if (path !== LOGIN_PATH) {
+        go(LOGIN_PATH, 'replace');
+      }
       return;
     }
     if (path === CONTRACTS_ALIAS_PATH) {
       setLedgerView('files');
-      go(TAB_PATH.reconciliation, 'replace');
+      go(EVIDENCE_PATH, 'replace');
       return;
+    }
+    if (path === EVIDENCE_PATH) {
+      setLedgerView('files');
+    } else if (path === TAB_PATH.reconciliation) {
+      setLedgerView('records');
     }
     if (path === LOGIN_PATH || tabFromPath(path) === null) go('/', 'replace');
   }, [authSession, routePath, go]);
   const [recordFocusId, setRecordFocusId] = useState<string | null>(null);
-  const [ledgerView, setLedgerView] = useState<'batchReports' | 'records' | 'files'>(() =>
+  const [ledgerView, setLedgerView] = useState<'records' | 'files'>(() =>
     isContractsAliasPath(
       typeof window !== 'undefined' ? window.location.pathname : '/'
     )
       ? 'files'
-      : 'batchReports'
+      : 'records'
   );
   const [analyticsRefreshTrigger, setAnalyticsRefreshTrigger] = useState<number>(0);
   const [defaultFocusKeys, setDefaultFocusKeys] = useState<string[]>(() => defaultCoreFieldKeys());
@@ -1762,10 +1782,12 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
   const [restoreMultiTaskId, setRestoreMultiTaskId] = useState<string | null>(null);
 
-  // When navigating to 保单核验 (/verify/policy), lock documentType to policy_contract
+  // Lock domain strategy automatically on dedicated verification routes
   useEffect(() => {
     if (isPolicyVerifyPath(routePath)) {
       setSelectedDocumentType('policy_contract');
+    } else if (isManualVerifyPath(routePath)) {
+      setSelectedDocumentType('product_manual');
     }
   }, [routePath]);
 
@@ -1773,15 +1795,22 @@ export default function App() {
     if (item.tab !== 'visual' && focusMode) {
       setFocusMode(false);
     }
-    if (item.tab === 'reconciliation') {
-      openLedger('batchReports');
-      return;
+    if (item.path === EVIDENCE_PATH) {
+      setLedgerView('files');
+    } else if (item.path === TAB_PATH.reconciliation) {
+      setLedgerView('records');
     }
     go(item.path);
   };
 
   const activeMultiFormatMode = multiFormatRouteFromPath(routePath);
   const isPolicyVerifyMode = isPolicyVerifyPath(routePath);
+  const isManualVerifyMode = isManualVerifyPath(routePath);
+  const activeSettingsSection = settingsSectionFromPath(routePath);
+  const routeAccess = useMemo(
+    () => checkRouteAccess(routePath, authSession?.role),
+    [routePath, authSession?.role]
+  );
   const activePdfEngine =
     platformCapabilities.engines.find((e) => e.formatFamilies.includes('pdf')) ||
     platformCapabilities.engines[0];
@@ -1798,29 +1827,11 @@ export default function App() {
   );
 
   const routeBreadcrumb: { group: string; title: string } = (() => {
-    if (activeTab === 'visual') {
-      if (isPolicyVerifyMode) return { group: '业务核验', title: '保单核验' };
-      if (activeMultiFormatMode === 'auto') return { group: '内容对比', title: '新建对比' };
-      if (activeMultiFormatMode === 'image') return { group: '内容对比', title: '图片对比' };
-      if (activeMultiFormatMode === 'text') return { group: '内容对比', title: '文本对比' };
-      if (activeMultiFormatMode === 'markdown') return { group: '内容对比', title: 'Markdown 对比' };
-      if (activeMultiFormatMode === 'code') return { group: '内容对比', title: '代码对比' };
-      if (activeMultiFormatMode === 'structured_data') return { group: '内容对比', title: '结构化数据' };
-      return { group: '内容对比', title: activePdfViewer?.displayName || 'PDF 对比' };
+    const resolved = getRouteBreadcrumb(routePath);
+    if (normalizePath(routePath) === '/' && activePdfViewer?.displayName) {
+      return { group: resolved.domainLabel, title: activePdfViewer.displayName };
     }
-    if (activeTab === 'batch') return { group: '业务核验', title: '批量核验' };
-    if (activeTab === 'tasks') {
-      return {
-        group: '任务中心',
-        title: isTasksHistoryPath(routePath) ? '历史记录' : '任务管理',
-      };
-    }
-    if (activeTab === 'reconciliation') return { group: '任务中心', title: '验收台账' };
-    if (activeTab === 'settings') return { group: '系统管理', title: '系统设置' };
-    if (activeTab === 'help_guide') return { group: '帮助与文档', title: '使用指南' };
-    if (activeTab === 'methodology') return { group: '帮助与文档', title: '实施指南' };
-    if (activeTab === 'help_about') return { group: '帮助与文档', title: '关于系统' };
-    return { group: '帮助与文档', title: '更新日志' };
+    return { group: resolved.domainLabel, title: resolved.itemLabel };
   })();
 
   const multiFormatDurationMs =
@@ -1922,7 +1933,35 @@ export default function App() {
           />
         }
       >
-        {activeTab === 'visual' && activeMultiFormatMode !== null && (
+        {!routeAccess.allowed && (
+          <section
+            role="alert"
+            aria-label="路由权限守卫"
+            className="glass-panel p-6 sm:p-8 max-w-2xl space-y-4"
+          >
+            <div className="space-y-1.5">
+              <div className="text-[12px] font-medium tracking-[0.02em] text-brand-700">
+                访问权限受限
+              </div>
+              <h2 className="wb-title">当前账号无权访问此功能模块</h2>
+              <p className="wb-body text-ink-600">
+                {routeAccess.reason === 'planned_capability'
+                  ? '该能力属于已批准分阶段建设计划，当前版本特性开关处于关闭状态。'
+                  : `页面「${routeAccess.entry?.label ?? routePath}」要求角色达到 ${routeAccess.requiredRole} 及以上权限，当前账号角色为 ${authSession?.role ?? 'viewer'}。`}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button type="button" className="wb-btn-primary" onClick={() => go('/')}>
+                返回工作台首页
+              </button>
+              <button type="button" className="wb-btn-secondary" onClick={() => go('/tasks')}>
+                前往全部任务
+              </button>
+            </div>
+          </section>
+        )}
+
+        {routeAccess.allowed && activeTab === 'visual' && activeMultiFormatMode !== null && (
           <MultiFormatWorkbench
             initialFormat={activeMultiFormatMode}
             initialTaskId={restoreMultiTaskId}
@@ -1936,7 +1975,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'visual' && activeMultiFormatMode === null && (() => {
+        {routeAccess.allowed && activeTab === 'visual' && activeMultiFormatMode === null && (() => {
           const isDualReady = Boolean(oldPdf && newPdf);
           const compareEngineLabel = currentSnapshotPreview.hasLocalOcrPreview
             ? '本地 OCR 预览'
@@ -2005,9 +2044,18 @@ export default function App() {
             >
               <div className="space-y-0.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                  <h2 className="wb-title">{isPolicyVerifyMode ? '保单核验' : '双版文档对比'}</h2>
+                  <h2 className="wb-title">
+                    {isPolicyVerifyMode
+                      ? '保单核验'
+                      : isManualVerifyMode
+                        ? '产品说明书核验'
+                        : '双版文档对比'}
+                  </h2>
                   {isPolicyVerifyMode && (
                     <span className="wb-badge wb-badge-brand">电子保单专项核验</span>
+                  )}
+                  {isManualVerifyMode && (
+                    <span className="wb-badge wb-badge-brand">产品说明书专项核验</span>
                   )}
                 </div>
                 {isPolicyVerifyMode && (
@@ -2015,7 +2063,21 @@ export default function App() {
                     已自动锁定「电子保单」策略：聚焦 16 项核心字段、附险保障表、现金价值表、国密签章与 AI 只读终验。
                   </p>
                 )}
+                {isManualVerifyMode && (
+                  <p className="text-[12.5px] text-ink-500">
+                    已自动锁定「产品说明书」策略：聚焦 10 项核心字段、上下标、跨页条款与续表完整性校验（自动隐藏元信息与页几何噪音）。
+                  </p>
+                )}
               </div>
+              {isPolicyVerifyMode && (
+                <button
+                  type="button"
+                  onClick={() => go(TASKS_BATCH_PATH)}
+                  className="wb-btn-secondary shrink-0"
+                >
+                  <span>前往批量任务</span>
+                </button>
+              )}
             </section>
 
             {/* Module 2: Single-Layer Dual-Source Upload Panel */}
@@ -2265,7 +2327,7 @@ export default function App() {
           );
         })()}
 
-        {activeTab === 'tasks' && (
+        {routeAccess.allowed && activeTab === 'tasks' && (
           <ScrollReveal key="tasks">
             <TaskCenterPanel
               initialMode={isTasksHistoryPath(routePath) ? 'history' : 'all'}
@@ -2282,12 +2344,13 @@ export default function App() {
                 go(routeForFormatFamily(formatFamily));
               }}
               onOpenLedger={() => openLedger('records')}
+              onOpenBatchJobs={() => go(TASKS_BATCH_PATH)}
             />
           </ScrollReveal>
         )}
 
-        {activeTab === 'reconciliation' && (
-          <ScrollReveal key="reconciliation">
+        {routeAccess.allowed && activeTab === 'reconciliation' && (
+          <ScrollReveal key={`reconciliation-${isQualityAnalyticsPath(routePath) ? 'analytics' : isEvidencePath(routePath) ? 'evidence' : 'ledger'}`}>
             <VerificationRecordsPanel
               initialRecordId={recordFocusId}
               onClearInitialRecord={() => setRecordFocusId(null)}
@@ -2307,23 +2370,45 @@ export default function App() {
               selectedExportIds={selectedExportIds}
               onChangeSelectedExportIds={setSelectedExportIds}
               onExportSelected={exportSelectedVerificationRecords}
+              onPreviewHtmlReport={() => go(REPORTS_PATH)}
               onQuickExempt={handleQuickExempt}
               onCreateRecord={handleCreateVerificationRecord}
               onUpdateRecord={handleUpdateVerificationRecord}
               onDeleteRecord={handleDeleteVerificationRecord}
               onRestoreRecord={handleRestoreVerificationRecord}
-              onOpenAuditLogs={() => setAuditModalOpen(true)}
-              onGoToBatchJobs={() => setActiveTab('batch')}
+              onOpenAuditLogs={() =>
+                authSession?.role === 'admin' ? go(SETTINGS_AUDIT_PATH) : setAuditModalOpen(true)
+              }
+              onGoToBatchJobs={() => go(TASKS_BATCH_PATH)}
               onRefresh={() => void fetchVerificationRecords(recordsScope)}
               analyticsRefreshTrigger={analyticsRefreshTrigger}
-              defaultAnalyticsExpanded={isAnalyticsAliasPath(routePath)}
-              ledgerView={ledgerView}
+              defaultAnalyticsExpanded={isQualityAnalyticsPath(routePath)}
+              ledgerView={isEvidencePath(routePath) ? 'files' : ledgerView}
               onLedgerViewChange={setLedgerView}
+              viewFocus={
+                isQualityAnalyticsPath(routePath)
+                  ? 'analytics'
+                  : isEvidencePath(routePath)
+                    ? 'evidence'
+                    : 'ledger'
+              }
             />
           </ScrollReveal>
         )}
 
-        {activeTab === 'batch' && (
+        {routeAccess.allowed && activeTab === 'report_preview' && (
+          <ScrollReveal key="report_preview">
+            <ArchivedEvidenceReportPreview
+              records={verificationRecords}
+              selectedRecordIds={selectedExportIds}
+              onBack={() => openLedger('records')}
+              backLabel="返回验收台账"
+              onGoToBatchJobs={() => go(TASKS_BATCH_PATH)}
+            />
+          </ScrollReveal>
+        )}
+
+        {routeAccess.allowed && activeTab === 'batch' && (
           <ScrollReveal key="batch">
             <BatchJobsPanel
               onOpenRecord={(recordId) => {
@@ -2334,14 +2419,15 @@ export default function App() {
                 setRecordFocusId(recordId);
                 openLedger('records');
               }}
-              onGoToSettings={() => setActiveTab('settings')}
+              onGoToSettings={() => go('/tasks/schedules')}
             />
           </ScrollReveal>
         )}
 
-        {activeTab === 'settings' && (
-          <ScrollReveal key="settings">
+        {routeAccess.allowed && activeTab === 'settings' && (
+          <ScrollReveal key={`settings-${activeSettingsSection ?? 'all'}`}>
             <WorkbenchSettingsPanel
+              routeSection={activeSettingsSection}
               onSaved={(settings) => {
                 setDefaultFocusKeys(settings.focusFields);
                 if (settings.llmAssist) {
@@ -2349,7 +2435,8 @@ export default function App() {
                 }
               }}
               onAdminTokenStatus={setAdminTokenRequired}
-              onOpenAuditLogs={() => setAuditModalOpen(true)}
+              onOpenAuditLogs={() => go(SETTINGS_AUDIT_PATH)}
+              onGoToBatchJobs={() => go(TASKS_BATCH_PATH)}
               onIgnoreRulesChanged={() => void fetchIgnoreRules()}
               capabilities={platformCapabilities}
               capabilitiesStatus={capabilitiesStatus}
@@ -2357,7 +2444,13 @@ export default function App() {
           </ScrollReveal>
         )}
 
-        {(activeTab === 'help_guide' || activeTab === 'help_about') && (
+        {routeAccess.allowed && activeTab === 'audit' && (
+          <ScrollReveal key="audit">
+            <AuditLogsView variant="page" />
+          </ScrollReveal>
+        )}
+
+        {routeAccess.allowed && (activeTab === 'help_guide' || activeTab === 'help_about') && (
           <ScrollReveal key={activeTab}>
             <HelpCenterPanel
               view={activeTab === 'help_about' ? 'about' : 'guide'}
@@ -2368,7 +2461,7 @@ export default function App() {
           </ScrollReveal>
         )}
 
-        {activeTab === 'methodology' && (
+        {routeAccess.allowed && activeTab === 'methodology' && (
           <ScrollReveal key="methodology">
             <div className="dir-sheet wb-studio-frame wb-sheet-pad">
               <MethodologyGuide />
@@ -2376,7 +2469,7 @@ export default function App() {
           </ScrollReveal>
         )}
 
-        {activeTab === 'roadmap' && (
+        {routeAccess.allowed && activeTab === 'roadmap' && (
           <ScrollReveal key="roadmap">
             <RoadmapPanel defaultAuthor={formatOperatorDisplay(operatorIdentity)} />
           </ScrollReveal>

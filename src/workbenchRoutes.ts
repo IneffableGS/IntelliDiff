@@ -1,6 +1,8 @@
 import type { FormatFamily } from './types/unifiedCompare';
 
 export const LOGIN_PATH = '/login';
+
+// 02 内容对比
 export const COMPARE_NEW_PATH = '/compare/new';
 export const COMPARE_PDF_PATH = '/compare/pdf';
 export const COMPARE_IMAGE_PATH = '/compare/image';
@@ -8,35 +10,75 @@ export const COMPARE_TEXT_PATH = '/compare/text';
 export const COMPARE_MARKDOWN_PATH = '/compare/markdown';
 export const COMPARE_CODE_PATH = '/compare/code';
 export const COMPARE_STRUCTURED_PATH = '/compare/structured';
+
+// 03 业务核验
 export const VERIFY_POLICY_PATH = '/verify/policy';
+export const VERIFY_MANUAL_PATH = '/verify/manual';
+
+// 04 任务中心
 export const TASKS_PATH = '/tasks';
 export const TASKS_HISTORY_PATH = '/tasks/history';
-export const HELP_GUIDE_PATH = '/help/guide';
-export const HELP_ABOUT_PATH = '/help/about';
+export const TASKS_BATCH_PATH = '/tasks/batch';
+export const BATCH_JOBS_PATH = '/batch-jobs';
+export const TASKS_SCHEDULES_PATH = '/tasks/schedules';
+
+// 06 质量与证据
+export const QUALITY_ANALYTICS_PATH = '/quality/analytics';
 export const ANALYTICS_ALIAS_PATH = '/analytics';
-/** Legacy「合同文件」入口；重定向到验收台账归档文件视图。 */
+export const VERIFICATION_RECORDS_PATH = '/verification-records';
+export const REPORTS_PATH = '/reports';
+/** 多份归档证据导出报告前端 HTML 预览页（兼容旧路径）。 */
+export const REPORT_PREVIEW_PATH = '/report-preview';
+export const EVIDENCE_PATH = '/evidence';
+/** Legacy「合同文件」入口；兼容映射到证据与归档文件视图。 */
 export const CONTRACTS_ALIAS_PATH = '/contracts';
+
+// 07 系统管理
+export const SETTINGS_PATH = '/settings';
+export const SETTINGS_RULES_PATH = '/settings/rules';
+export const SETTINGS_DATASOURCES_PATH = '/settings/datasources';
+export const SETTINGS_ALERTS_PATH = '/settings/alerts';
+export const SETTINGS_AUDIT_PATH = '/settings/audit';
+export const SETTINGS_DIAGNOSTICS_PATH = '/settings/diagnostics';
+
+// 底部辅助：帮助与文档
+export const HELP_GUIDE_PATH = '/help/guide';
+export const HELP_GUIDES_PATH = '/guides';
+export const ROADMAP_PATH = '/roadmap';
+export const HELP_ABOUT_PATH = '/help/about';
 
 export type WorkbenchTab =
   | 'visual'
   | 'tasks'
   | 'reconciliation'
+  | 'report_preview'
   | 'batch'
   | 'settings'
+  | 'audit'
   | 'methodology'
   | 'roadmap'
   | 'help_guide'
   | 'help_about';
 
-/** Resource paths for workbench views. `/` is the PDF comparison workspace. */
+export type SettingsRouteSection =
+  | 'all'
+  | 'rules'
+  | 'datasources'
+  | 'alerts'
+  | 'diagnostics'
+  | 'schedules';
+
+/** Canonical resource paths for workbench views. `/` remains the default PDF comparison workspace. */
 export const TAB_PATH: Record<WorkbenchTab, string> = {
   visual: '/',
   tasks: TASKS_PATH,
-  reconciliation: '/verification-records',
-  batch: '/batch-jobs',
-  settings: '/settings',
-  methodology: '/guides',
-  roadmap: '/roadmap',
+  reconciliation: VERIFICATION_RECORDS_PATH,
+  report_preview: REPORTS_PATH,
+  batch: TASKS_BATCH_PATH,
+  settings: SETTINGS_PATH,
+  audit: SETTINGS_AUDIT_PATH,
+  methodology: HELP_GUIDES_PATH,
+  roadmap: ROADMAP_PATH,
   help_guide: HELP_GUIDE_PATH,
   help_about: HELP_ABOUT_PATH,
 };
@@ -45,6 +87,7 @@ const PATH_TAB = new Map<string, WorkbenchTab>([
   ...(Object.entries(TAB_PATH) as [WorkbenchTab, string][]).map(
     ([tab, path]): [string, WorkbenchTab] => [path, tab]
   ),
+  // 02 内容对比
   [COMPARE_NEW_PATH, 'visual'],
   [COMPARE_PDF_PATH, 'visual'],
   [COMPARE_IMAGE_PATH, 'visual'],
@@ -52,13 +95,35 @@ const PATH_TAB = new Map<string, WorkbenchTab>([
   [COMPARE_MARKDOWN_PATH, 'visual'],
   [COMPARE_CODE_PATH, 'visual'],
   [COMPARE_STRUCTURED_PATH, 'visual'],
+  // 03 业务核验
   [VERIFY_POLICY_PATH, 'visual'],
+  [VERIFY_MANUAL_PATH, 'visual'],
+  // 04 任务中心（含旧路径兼容）
   [TASKS_PATH, 'tasks'],
   [TASKS_HISTORY_PATH, 'tasks'],
-  [HELP_GUIDE_PATH, 'help_guide'],
-  [HELP_ABOUT_PATH, 'help_about'],
+  [TASKS_BATCH_PATH, 'batch'],
+  [BATCH_JOBS_PATH, 'batch'],
+  [TASKS_SCHEDULES_PATH, 'settings'],
+  // 06 质量与证据（含旧路径兼容）
+  [QUALITY_ANALYTICS_PATH, 'reconciliation'],
   [ANALYTICS_ALIAS_PATH, 'reconciliation'],
+  [VERIFICATION_RECORDS_PATH, 'reconciliation'],
+  [REPORTS_PATH, 'report_preview'],
+  [REPORT_PREVIEW_PATH, 'report_preview'],
+  [EVIDENCE_PATH, 'reconciliation'],
   [CONTRACTS_ALIAS_PATH, 'reconciliation'],
+  // 07 系统管理
+  [SETTINGS_PATH, 'settings'],
+  [SETTINGS_RULES_PATH, 'settings'],
+  [SETTINGS_DATASOURCES_PATH, 'settings'],
+  [SETTINGS_ALERTS_PATH, 'settings'],
+  [SETTINGS_AUDIT_PATH, 'audit'],
+  [SETTINGS_DIAGNOSTICS_PATH, 'settings'],
+  // 帮助与文档
+  [HELP_GUIDE_PATH, 'help_guide'],
+  [HELP_GUIDES_PATH, 'methodology'],
+  [ROADMAP_PATH, 'roadmap'],
+  [HELP_ABOUT_PATH, 'help_about'],
 ]);
 
 const MULTI_FORMAT_ROUTE_MAP = new Map<string, FormatFamily | 'auto'>([
@@ -68,6 +133,15 @@ const MULTI_FORMAT_ROUTE_MAP = new Map<string, FormatFamily | 'auto'>([
   [COMPARE_MARKDOWN_PATH, 'markdown'],
   [COMPARE_CODE_PATH, 'code'],
   [COMPARE_STRUCTURED_PATH, 'structured_data'],
+]);
+
+const SETTINGS_SECTION_MAP = new Map<string, SettingsRouteSection>([
+  [SETTINGS_PATH, 'all'],
+  [SETTINGS_RULES_PATH, 'rules'],
+  [SETTINGS_DATASOURCES_PATH, 'datasources'],
+  [SETTINGS_ALERTS_PATH, 'alerts'],
+  [SETTINGS_DIAGNOSTICS_PATH, 'diagnostics'],
+  [TASKS_SCHEDULES_PATH, 'schedules'],
 ]);
 
 export function normalizePath(pathname: string): string {
@@ -88,24 +162,42 @@ export function isPolicyVerifyPath(pathname: string): boolean {
   return normalizePath(pathname) === VERIFY_POLICY_PATH;
 }
 
+export function isManualVerifyPath(pathname: string): boolean {
+  return normalizePath(pathname) === VERIFY_MANUAL_PATH;
+}
+
 export function isTasksHistoryPath(pathname: string): boolean {
   return normalizePath(pathname) === TASKS_HISTORY_PATH;
 }
 
 /**
  * Returns the active multi-format workbench mode for `/compare/new` and the 5 non-PDF format routes.
- * Returns `null` for `/`, `/compare/pdf`, and `/verify/policy`, which render the dedicated PDF dual workbench.
+ * Returns `null` for `/`, `/compare/pdf`, `/verify/policy`, and `/verify/manual`, which render the dedicated PDF dual workbench.
  */
 export function multiFormatRouteFromPath(pathname: string): FormatFamily | 'auto' | null {
   return MULTI_FORMAT_ROUTE_MAP.get(normalizePath(pathname)) ?? null;
 }
 
+export function settingsSectionFromPath(pathname: string): SettingsRouteSection | null {
+  return SETTINGS_SECTION_MAP.get(normalizePath(pathname)) ?? null;
+}
+
+export function isQualityAnalyticsPath(pathname: string): boolean {
+  const p = normalizePath(pathname);
+  return p === QUALITY_ANALYTICS_PATH || p === ANALYTICS_ALIAS_PATH;
+}
+
 export function isAnalyticsAliasPath(pathname: string): boolean {
-  return normalizePath(pathname) === ANALYTICS_ALIAS_PATH;
+  return isQualityAnalyticsPath(pathname);
+}
+
+export function isEvidencePath(pathname: string): boolean {
+  const p = normalizePath(pathname);
+  return p === EVIDENCE_PATH || p === CONTRACTS_ALIAS_PATH;
 }
 
 export function isContractsAliasPath(pathname: string): boolean {
-  return normalizePath(pathname) === CONTRACTS_ALIAS_PATH;
+  return isEvidencePath(pathname);
 }
 
 export function routeForFormatFamily(formatFamily: FormatFamily): string {
@@ -127,11 +219,14 @@ export function routeForFormatFamily(formatFamily: FormatFamily): string {
   }
 }
 
-/** Unauthenticated entry is always `/login`. Unknown paths fall back to `/` after login. */
+/** Unauthenticated entry is `/login` (with `/report-preview` & `/reports` allowed for client-side HTML report preview). */
 export function initialWorkbenchPath(hasSession: boolean): string {
   if (typeof window === 'undefined') return hasSession ? '/' : LOGIN_PATH;
   const path = normalizePath(window.location.pathname);
   if (!hasSession) {
+    if (path === REPORT_PREVIEW_PATH || path === REPORTS_PATH) {
+      return path;
+    }
     if (path !== LOGIN_PATH) {
       window.history.replaceState({ path: LOGIN_PATH }, '', LOGIN_PATH);
     }

@@ -90,6 +90,7 @@ idiff-linux-x86_64-offline-full/
 │   ├── doctor.py                  # 启动前/后离线环境诊断脚本（输出脱敏报告）
 │   ├── doctor_diagnose.py          # 本机、应用、AI 与内网集成分组探针
 │   ├── ocr_smoke_test.py          # OCR 冒烟测试（屏蔽用户缓存与网络，验证仅靠包内模型识别）
+│   ├── verify_manual_batch_rerun.py  # 零依赖内网手动跑批连续 3 次同窗口全量重跑验收脚本
 │   └── migrate_sqlite_to_mysql.py # 历史 SQLite 数据幂等迁入 MySQL 工具
 ├── deploy/
 │   ├── offline-install.sh         # 一键离线安装脚本（含 glibc 检查、venv、依赖、OCR 栈安装与冒烟测试）
@@ -256,7 +257,7 @@ S3_UPLOAD_RESULT_JSON="true"
 # === 6. 打印商电子保单来源（本地只读目录；原 Oracle 查询已注释停用） ===
 # 打印平台 PDF 保持青云对象存储获取不变；打印商 PDF 直接从部署服务器本地目录读取 {保单号}.pdf
 BATCH_PIPELINE_MODE="qingcloud_local"
-# 部署服务器 10.154.0.73 默认目录 /home/ruiapp/rzpdf，请确保服务运行用户对该目录及文件具有读权限
+# 部署服务器 10.154.0.73 默认目录 /home/ruiapp/rzpdf（支持根目录平铺及任意日期/业务子目录递归检索、.pdf/.PDF 与标准化保单号精确配对），请确保服务运行用户对该目录及全部子目录具有读权限；如实际落地目录不同（如 /home/ruiapp/rzapp），请以实际目录为准修改此处
 VENDOR_PDF_DIR="/home/ruiapp/rzpdf"
 # [已注释停用 - 2026-12-16] 原 Oracle 查询配置保留以便后续恢复：
 # BATCH_PIPELINE_MODE="qingcloud_oracle"
@@ -727,12 +728,14 @@ tar -xzf idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/idiff-upgrade -
 cd /tmp/idiff-upgrade
 bash deploy/offline-upgrade.sh /idiff
 
-# 3) 如需 MySQL 迁移（含 20261214_0008 新增 compare_tasks 表），先由 DBA 按第六节 B-2 审批执行 Alembic 升级
+# 3) 如需 MySQL 迁移（含 20261214_0008 新增 compare_tasks 表及 20261217_0009 台账排序索引），先由 DBA 按第六节 B-2 备份并执行 docs/mysql-migration-v3.sql（或 alembic upgrade head）
 #    注意：Oracle 业务源严格只读，绝不在 Oracle 上执行 IntelliDiff Alembic 迁移
 # 4) 重启服务并验收
 cd /idiff
 bash deploy/offline-service.sh start    # 或非 root: bash deploy/offline-nohup.sh start
 ./deploy/offline-verify.sh http://127.0.0.1:8011
+# 可选：手动跑批连续 3 次同窗口全量重跑专项验收（需替换实际业务日期、时间段与管理员账号）
+# python3 scripts/verify_manual_batch_rerun.py --base-url http://127.0.0.1:8011 --username admin --password '<ADMIN_PASSWORD>' --business-date 2026-12-17 --start-time 00:00 --end-time 20:00 --runs 3
 
 # 5) 若验收失败，一键回滚运行文件（保留 .env 与 .data；注意：运行文件回滚不会自动回退 DB 迁移，
 #    且 alembic downgrade 20261213_0007 会 DROP TABLE compare_tasks 属于破坏性操作，如需回退须 DBA 先保全数据并审批）

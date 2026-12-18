@@ -88,7 +88,7 @@ export const CodeDiffViewer: React.FC<CodeDiffViewerProps> = ({ result, highligh
   return (
     <div className="flex flex-col h-full bg-white rounded-none">
       {/* Code Header Strip */}
-      <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between flex-wrap gap-2 text-[11px]">
+      <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between flex-wrap gap-2 text-[12px]">
         <div className="flex items-center gap-2.5 flex-wrap">
           <span className="inline-flex items-center gap-1 font-mono font-semibold uppercase text-slate-800">
             <Code2 className="w-3.5 h-3.5 text-[#2563eb]" />
@@ -105,7 +105,7 @@ export const CodeDiffViewer: React.FC<CodeDiffViewerProps> = ({ result, highligh
         <button
           type="button"
           onClick={() => setShowOutline((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 rounded-[2px]"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 rounded-[3px] transition-colors"
         >
           <GitBranch className="w-3.5 h-3.5" />
           符号大纲 ({changedOutlineCount}/{payload.astOutline.length})
@@ -113,7 +113,7 @@ export const CodeDiffViewer: React.FC<CodeDiffViewerProps> = ({ result, highligh
       </div>
 
       {payload.syntaxDegraded && (
-        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-center gap-1.5">
+        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[12px] text-amber-900 flex items-center gap-1.5">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           源码存在语法错误，AST 结构比对已按 Fail-Closed 策略降级为行/Token 比对（静态只读分析，不会执行上传代码）。
         </div>
@@ -123,7 +123,7 @@ export const CodeDiffViewer: React.FC<CodeDiffViewerProps> = ({ result, highligh
       <div className="flex-1 min-h-0 flex">
         {showOutline && payload.astOutline.length > 0 && (
           <div className="w-64 shrink-0 border-r border-slate-200 bg-slate-50/40 overflow-y-auto">
-            <div className="px-3 py-2 border-b border-slate-200 text-[11px] font-semibold text-slate-700">
+            <div className="px-3 py-2 border-b border-slate-200 text-[12px] font-semibold text-slate-700">
               AST / 结构符号变更
             </div>
             <div className="divide-y divide-slate-100">
@@ -143,13 +143,13 @@ export const CodeDiffViewer: React.FC<CodeDiffViewerProps> = ({ result, highligh
                     onClick={() => setFocusedLine(sym.targetLine ?? sym.baselineLine ?? null)}
                     className={`w-full text-left px-2.5 py-2 hover:bg-slate-100/70 transition-colors ${statusColor}`}
                   >
-                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <div className="flex items-center justify-between gap-1 text-[12px]">
                       <span className="font-mono font-medium truncate">{sym.name}</span>
-                      <span className="font-mono text-[10px] opacity-75 shrink-0">
+                      <span className="font-mono text-[12px] opacity-75 shrink-0">
                         L{sym.targetLine ?? sym.baselineLine ?? '-'}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between text-[10px] opacity-80">
+                    <div className="mt-0.5 flex items-center justify-between text-[12px] opacity-80">
                       <span>{sym.kind} · {sym.status}</span>
                       {sym.logicChanged ? (
                         <span className="text-amber-800 font-semibold">逻辑变更</span>

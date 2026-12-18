@@ -1279,6 +1279,7 @@ def collect_qingcloud_date_pdfs(
 
     unreadable_keys: list[str] = []
     grouped: dict[str, list[HourlyArtifact]] = {}
+    window_filtered_out = 0
 
     for obj in objects:
         if _is_excluded(obj.key):
@@ -1310,8 +1311,13 @@ def collect_qingcloud_date_pdfs(
 
         if has_window:
             assert window_start is not None and window_end is not None and win_tz is not None
-            policy_no = obj.key.rsplit("/", 1)[-1][:-4]
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", policy_no):
+            raw_stem = obj.key.rsplit("/", 1)[-1][:-4]
+            extracted = (parsed.policy_no or "").strip()
+            if extracted and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", extracted):
+                policy_no = extracted
+            elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", raw_stem):
+                policy_no = raw_stem
+            else:
                 unreadable_keys.append(obj.key)
                 continue
 
@@ -1331,6 +1337,7 @@ def collect_qingcloud_date_pdfs(
                 if modified_local is None:
                     raise ValueError("按月/小时保存的青云对象缺少 LastModified，无法确定所属日期与时间范围")
                 if not (window_start <= modified_local < window_end):
+                    window_filtered_out += 1
                     continue
                 parsed = replace(
                     parsed,
@@ -1343,9 +1350,31 @@ def collect_qingcloud_date_pdfs(
             else:
                 if "/".join(parsed.date_parts) != full_date:
                     continue
+                full_day_start = datetime(
+                    int(eff_yyyy), int(eff_mm), int(eff_dd), 0, 0, tzinfo=win_tz
+                )
+                full_day_end = full_day_start + timedelta(days=1)
+                is_full_day_window = window_start <= full_day_start and window_end >= full_day_end
                 if modified_local is not None:
-                    if not (window_start <= modified_local < window_end):
-                        continue
+                    if is_full_day_window:
+                        # For a full-day scan on a date-partitioned directory ({mm}/{dd}/ or
+                        # {yyyy}/{mm}/{dd}/), the directory path is the authoritative business-date
+                        # bucket. Objects uploaded/synced into that date folder after midnight or
+                        # on a subsequent day (e.g. 12/16/ files uploaded on 12/17) must still be
+                        # included, while stale objects from a previous year (for mm/dd paths
+                        # without an explicit year) remain excluded.
+                        relative_key = obj.key.removeprefix(parse_root)
+                        has_explicit_year = bool(re.match(r"\d{4}/", relative_key))
+                        if not has_explicit_year:
+                            same_year = modified_local.year == int(eff_yyyy)
+                            near_year_rollover = 0 <= (modified_local - full_day_start).days <= 7
+                            if not (same_year or near_year_rollover):
+                                window_filtered_out += 1
+                                continue
+                    else:
+                        if not (window_start <= modified_local < window_end):
+                            window_filtered_out += 1
+                            continue
                 else:
                     # Fail-Closed fallback when storage omits LastModified: use explicit hour dir if present
                     relative_key = obj.key.removeprefix(parse_root)
@@ -1357,15 +1386,12 @@ def collect_qingcloud_date_pdfs(
                         )
                         bucket_end = bucket_start + timedelta(hours=1)
                         if not (bucket_start < window_end and bucket_end > window_start):
+                            window_filtered_out += 1
                             continue
                         if not (window_start <= bucket_start and bucket_end <= window_end):
                             raise ValueError("对象缺少 LastModified，无法确定其是否处于部分小时的时间范围内")
                     else:
-                        full_day_start = datetime(
-                            int(eff_yyyy), int(eff_mm), int(eff_dd), 0, 0, tzinfo=win_tz
-                        )
-                        full_day_end = full_day_start + timedelta(days=1)
-                        if not (window_start <= full_day_start and window_end >= full_day_end):
+                        if not is_full_day_window:
                             raise ValueError("对象缺少 LastModified，无法确定其是否处于指定时间范围内")
                 parsed = replace(parsed, policy_no=policy_no)
 
@@ -1411,5 +1437,18 @@ def collect_qingcloud_date_pdfs(
         latest.append(candidates[-1])
         if len(candidates) > 1:
             duplicates_by_policy[policy_no] = candidates
+
+    if window_filtered_out > 0 and not latest:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "qingcloud_scan_all_filtered_by_window prefix=%s layout=%s raw_objects=%d filtered_out=%d window=[%s, %s)",
+            scan_prefix,
+            date_layout,
+            len(objects),
+            window_filtered_out,
+            window_start.isoformat() if window_start else "-",
+            window_end.isoformat() if window_end else "-",
+        )
 
     return latest, unreadable_keys, duplicates_by_policy, scan_prefix

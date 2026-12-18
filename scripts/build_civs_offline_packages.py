@@ -85,6 +85,8 @@ DEPLOY_DOCS = (
     "mysql-schema.sql",
     "mysql-migration-v2.sql",
     "mysql-migration-v2-rollback.sql",
+    "mysql-migration-v3.sql",
+    "mysql-migration-v3-rollback.sql",
     "batch-s3-layout.md",
     "ai-base-scene-prompts.md",
     "ai-matrix-audit.md",
@@ -107,6 +109,7 @@ RUNTIME_SCRIPTS = (
     "pilot_v1_evaluator.py",
     "intranet_v2_drill.py",
     "target_v3_perf_acceptance.py",
+    "verify_manual_batch_rerun.py",
 )
 
 
@@ -418,7 +421,17 @@ def main(argv: list[str] | None = None) -> int:
             "notes": "Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
-            "alembicRevisions": ["20261213_0003", "20261213_0004", "20261213_0005", "20261213_0006", "20261213_0007", "20261214_0008"],
+            "alembicRevisions": [
+                "20261213_0003",
+                "20261213_0004",
+                "20261213_0005",
+                "20261213_0006",
+                "20261213_0007",
+                "20261214_0008",
+                "20261217_0009",
+            ],
+            "recommendedSql": "docs/mysql-migration-v3.sql",
+            "rollbackSql": "docs/mysql-migration-v3-rollback.sql",
             "gateRequired": "Gate B DBA readonly SQL + approval required before executing alembic upgrade on production MySQL.",
             "externalDatabases": "NEVER run IntelliDiff Alembic migrations against external Oracle or external MySQL business databases.",
         },

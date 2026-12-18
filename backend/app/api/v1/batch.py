@@ -23,6 +23,7 @@ from app.models.batch import (
 from app.services.audit_logs import record_audit_log
 from app.services.batch_audit import (
     add_event,
+    build_execution_summary,
     public_status,
     recover_stale_running_jobs,
     stored_statuses,
@@ -189,6 +190,7 @@ def _job_to_api(job: BatchJobRow, items: list[BatchJobItemRow] | None = None) ->
         "rulesVersion": job.rules_version or "",
         "execVersion": getattr(job, "exec_version", "") or "1.0.0",
         "configJson": job.config_json or {},
+        "executionSummary": build_execution_summary(job, items),
         "status": public_status(job.status),
     }
     if items is not None:
@@ -517,9 +519,9 @@ def _batch_run_admitted(
     if isinstance(payload, dict) and "force" in payload and payload.get("force") is not None:
         force = bool(payload.get("force"))
     else:
-        # 手动时间窗口跑批（「立即执行跑批」）默认全量强制重跑，不受历史对比记录、状态与去重机制限制；
-        # 定时跑批（trigger=SCHEDULE）及未传时间窗口的旧版 API 调用继续保持增量去重语义。
-        force = has_manual_time_window
+        # 手动跑批（「立即执行跑批」）默认全量强制重跑，不受历史对比记录、状态与去重机制限制；
+        # 定时跑批（trigger=SCHEDULE）继续保持增量去重语义。
+        force = True
     actor_body = payload.get("actor") if isinstance(payload, dict) and isinstance(payload.get("actor"), str) else ""
     operator = get_operator(request, fallback=actor_body.strip() or "manual")
     if idempotency_key is not None and len(idempotency_key) > 128:

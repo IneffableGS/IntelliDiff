@@ -6,6 +6,7 @@ import {
   type SidebarNavItem,
 } from './SidebarNav';
 import { canRoleCreateCompare, filterNavItemsByRole } from '../utils/navPolicy';
+import { SIDEBAR_GROUP_LABELS } from '../config/navigationRegistry';
 
 export interface CommandPaletteModalProps {
   open: boolean;
@@ -14,13 +15,7 @@ export interface CommandPaletteModalProps {
   onSelectItem: (item: SidebarNavItem) => void;
 }
 
-const GROUP_TAG: Record<string, string> = {
-  compare: '内容对比',
-  verify: '业务核验',
-  tasks: '任务中心',
-  system: '系统管理',
-  help: '帮助与文档',
-};
+const GROUP_TAG: Record<string, string> = SIDEBAR_GROUP_LABELS;
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   open,
@@ -45,7 +40,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         item.label.toLowerCase().includes(q) ||
         item.shortHint.toLowerCase().includes(q) ||
         item.path.toLowerCase().includes(q) ||
-        (GROUP_TAG[item.group] || '').includes(q)
+        (item.aliases || []).some((a) => a.toLowerCase().includes(q)) ||
+        (GROUP_TAG[item.group] || '').toLowerCase().includes(q)
     );
   }, [allItems, query]);
 

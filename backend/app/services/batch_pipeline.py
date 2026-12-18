@@ -661,6 +661,8 @@ def process_policy_bundle(
                 bundle.policy_no,
                 max_size_mb=int(getattr(settings, "pdf_download_max_size_mb", 100)),
                 validate_content=True,
+                target_date=(bundle.yyyy, bundle.mm, bundle.dd),
+                direct_path=bundle.new_pdf_key or None,
             )
             if vendor_res.status != "OK" or vendor_res.path is None:
                 with _sqlite_write_guard(session):

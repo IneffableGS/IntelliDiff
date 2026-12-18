@@ -79,7 +79,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
           <button
             type="button"
             onClick={() => setTab('structural')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border rounded-[3px] transition-colors ${
               tab === 'structural'
                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -91,7 +91,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
           <button
             type="button"
             onClick={() => setTab('rendered')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border rounded-[3px] transition-colors ${
               tab === 'rendered'
                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -103,7 +103,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
           <button
             type="button"
             onClick={() => setTab('source')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border rounded-[3px] transition-colors ${
               tab === 'source'
                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -114,7 +114,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
           </button>
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] text-slate-600">
+        <div className="flex items-center gap-3 text-[12px] text-slate-600">
           <span className="font-mono">
             源码: {payload.sourceIdentical ? '一致' : '有差异'} · 渲染文本: {payload.renderedIdentical ? '一致' : '有差异'}
           </span>
@@ -126,7 +126,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
       </div>
 
       {tab === 'structural' && (
-        <div className="px-3.5 py-1.5 border-b border-slate-200 bg-white flex items-center justify-between text-[11px] text-slate-600">
+        <div className="px-3.5 py-1.5 border-b border-slate-200 bg-white flex items-center justify-between text-[12px] text-slate-600">
           <span>
             已过滤危险脚本/事件: {payload.sanitization.baselineBlockedXss + payload.sanitization.targetBlockedXss} 处 · 外链图片默认不自动加载
           </span>
@@ -154,7 +154,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
         ) : tab === 'rendered' ? (
           <div className="grid grid-cols-1 xl:grid-cols-2 h-full divide-y xl:divide-y-0 xl:divide-x divide-slate-200">
             <div className="flex flex-col h-full min-h-[420px]">
-              <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 text-[11px] font-medium text-slate-700">
+              <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 text-[12px] font-medium text-slate-700">
                 基准安全渲染 · {String(result.baselineArtifact?.name || 'baseline.md')}
               </div>
               <iframe
@@ -165,7 +165,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
               />
             </div>
             <div className="flex flex-col h-full min-h-[420px]">
-              <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 text-[11px] font-medium text-slate-700">
+              <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 text-[12px] font-medium text-slate-700">
                 目标安全渲染 · {String(result.targetArtifact?.name || 'target.md')}
               </div>
               <iframe
@@ -178,7 +178,7 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
           </div>
         ) : (
           <table className="w-full border-collapse text-[12px]">
-            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[11px] text-slate-600">
+            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[12px] text-slate-600">
               <tr>
                 <th className="px-3 py-2 text-left border-r border-slate-200 w-28">状态</th>
                 <th className="px-3 py-2 text-left border-r border-slate-200 w-28">块类型</th>
@@ -199,15 +199,15 @@ export const MarkdownDiffViewer: React.FC<MarkdownDiffViewerProps> = ({ result, 
                     data-focused-node={isHl ? 'true' : undefined}
                     className={`${st.cls} ${isHl ? 'outline outline-2 outline-[#2563eb] -outline-offset-2' : ''}`}
                   >
-                    <td className="px-3 py-1.5 border-r border-slate-200 text-[11px] font-medium whitespace-nowrap">
+                    <td className="px-3 py-1.5 border-r border-slate-200 text-[12px] font-medium whitespace-nowrap">
                       {st.label}
                     </td>
-                    <td className="px-3 py-1.5 border-r border-slate-200 font-mono text-[11px] whitespace-nowrap">
+                    <td className="px-3 py-1.5 border-r border-slate-200 font-mono text-[12px] whitespace-nowrap">
                       {node.nodeType}
                     </td>
-                    <td className="px-3 py-1.5 border-r border-slate-200 text-[11px]">
+                    <td className="px-3 py-1.5 border-r border-slate-200 text-[12px]">
                       <div className="font-medium text-slate-800">{node.sectionPath}</div>
-                      <div className="font-mono text-[10px] text-slate-500 tabular-nums">
+                      <div className="font-mono text-[12px] text-slate-500 tabular-nums">
                         L{node.baselineLine ?? '-'} → L{node.targetLine ?? '-'}
                       </div>
                     </td>

@@ -206,9 +206,9 @@
 5. 站点页脚（`DirectoryPrimitives.tsx` `DirectoryFooter`）：「查阅实施指南」
 6. 验收台账详情弹窗底栏（`VerificationRecordsPanel.tsx`）：「导出离线报告」
 
-### 登录页 `LoginPage.tsx`（`.wb-login-stage` + `.wb-login-topbar` + `.wb-login-card`）
-- 默认入口 `/login`，全屏瑞众山水主题壁纸叠加轻柔冰蓝透景面纱；顶栏右侧仅保留 `Contact support`（`.wb-btn-secondary`）与 `.wb-glass-modal` 技术支持浮层。
-- 居中切割玻璃登录卡 `.wb-login-card`：最大宽度 `448px`，**严格直角 `0px` + 四角 `8×8px` 建筑刻度线**，内边距 `p-7 sm:p-9`；仅保留「统一认证平台登录」、正体 `or` 分割线、「工号」与「密码」两个 `h-12` 输入框（`3px` 微倒角）及 `h-12` 品牌蓝主登录按钮，认证 API 契约不变。
+### 登录页 `LoginPage.tsx`（`.wb-login-stage` + `.wb-login-topbar` + `.wb-login-card` + `LoginSceneCanvas`）
+- 默认入口 `/login`，挂载全视口实时渲染画布 `LoginSceneCanvas.tsx`（`LandscapeLiquidGlassRenderer.ts` + `sceneMath.ts` + `craneSprites.ts`），基于纯本地静态素材（`/assets/RUI_wallpaper_clean.jpg`、`/assets/RUI_wallpaper_masks.png`、`/assets/RUI_wallpaper_brand_mask.png`，缺失品牌遮罩时自动降级 1×1 黑色画布，零 404、零外网 CDN）提供 WebGL 双 Pass 硬件加速（自动降级 Canvas 2D 与 `static-clear`，响应 `prefers-reduced-motion`）的动态东方山水云雾/水纹/飞鹤背景与登录卡片边缘 Clear Liquid Glass 光学折射效果。顶栏右侧仅保留 `Contact support`（`.wb-btn-secondary`）与 `.wb-glass-modal` 技术支持浮层。
+- 居中切割玻璃登录卡 `.wb-login-card`：最大宽度 `448px`，**严格直角 `0px` + 四角 `8×8px` 建筑刻度线**，内边距 `p-7 sm:p-9`；仅保留「统一认证平台登录」、正体 `or` 分割线、「工号」与「密码」两个 `h-12` 输入框（`3px` 微倒角）及 `h-12` 品牌蓝主登录按钮，认证 API 契约（`POST /api/v1/sessions`、`/api/v1/auth/bootstrap`）不变。
 
 ### 对比验证主页面（`/`）纵向 6 大模块（`App.tsx`、`ThreeWayUploadPanel.tsx`、`RealPdfDualViewer.tsx`、`QuickExemptControl.tsx`）
 主内容柱 `1280px`，纵向模块间距 `28px–36px`（`space-y-8 sm:space-y-9`）。工作态不挂载首屏扇形卡。严格自上而下：
@@ -244,7 +244,11 @@
   - 模块 2：单层直角 `.glass-panel` 4 枚运行 KPI 摘要带（带 `StudioSparkline`，`1px` 发丝切分）+ 下方 `1.75fr / 1fr` `.glass-panel` `StudioDualTrendChart` 与 `StudioDistributionBars`（`≤ 820px` 自动折叠单列；批次层仅展示 `执行中`，文档队列展示 `排队中`）。
   - 模块 3：独立直角 `.glass-panel` 定时调度与执行底座信息井（定时状态、下次自动触发徽章、独立子进程池隔离、`QINGCLOUD_ORACLE` 模式下仅展示「基准文档（青云）/ 目标文档（Oracle）」配置态徽章如「已配置」，**不展示**对象路径、Oracle 地址与下载落盘目录），右侧配置 `CtaArrowButton`（「配置调度策略」）。
   - 模块 4：独立直角 `.glass-panel` 任务筛选条与批次/文档队列列表，保留方案 03 状态筛选、「断点续跑 / 重试失败项」、「仅看异常/差异」、配对状态标识与 `CtaArrowButton`（「下钻验收台账」）；任务概览头栏提供次级玻璃按钮 `.wb-btn-secondary`「批量报告 JSON」（展开态 `.is-active`）与「导出报告 JSON」，按需展开直角 `.wb-glass-panel`「批量处理报告（JSON）」面板（含「统一最终裁决 · FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS」徽章、4 格 `.wb-hairline-grid` 最终一致率摘要、方案 03 `GlassRadioGroup` 保单筛选、复制/下载 JSON 按钮与 Geist Mono `.wb-code` 预览区），单份合同速览同步标注核心字段口径一致状态徽章；当邮件「源 JSON 附件」开启时，批量任务详情同步展示 `BatchEmailAttachmentSummaryCard` 发送前附件摘要校验卡并支持校验后发送邮件通知。
-- **操作审计弹窗（`AuditLogsModal.tsx`）**：`z-50` `4px` 微倒角 `.wb-glass-modal`，筛选区接入方案 03 无外框准星 `GlassRadioGroup`。
+- **报告中心（`/reports`，兼容 `/report-preview`，`ArchivedEvidenceReportPreview.tsx`）**：
+  - 顶栏通过方案 03 `GlassRadioGroup` 在「批次验收报告」与「单案归档 HTML 报告」双模式间切换，并提供返回验收台账快捷入口。
+  - 「批次验收报告」直接挂载 `BatchLedgerReportsSection.tsx`，以批次为最小归档与展示单位（`GET /api/v1/batch/ledger-reports`），支持单日/日期范围（含今日/近 7 天/近 30 天快捷芯片）、状态及关键词检索、6 格 `.wb-hairline-grid` 汇总与 `z-50` `.wb-glass-modal` 在线 HTML 预览及 HTML/JSON 导出。
+  - 「单案归档 HTML 报告」左侧按核验记录勾选目标归档单，右侧调用后端权威接口 `POST /api/v1/verification-records/exports`（`format: "html"`）生成实时 HTML 报告并在 `<iframe sandbox="allow-same-origin" srcDoc={...} />` 内嵌预览，同时支持新窗口打开及下载 HTML / Markdown / ZIP 证据包。
+- **操作审计独立页与弹窗（`/settings/audit`，`AuditLogsView.tsx` + `AuditLogsModal.tsx`）**：管理员可通过左侧导航进入独立全页操作审计视图（`variant="page"`），其余角色与快捷入口仍兼容 `z-50` `4px` 微倒角 `.wb-glass-modal`，筛选区统一使用方案 03 无外框准星 `GlassRadioGroup`。
 - **系统设置（`/settings`，`WorkbenchSettingsPanel.tsx`）**：
   - **顶部与全局交互**：极简无外框中文主标题（无副标题长段与编号英文眉标），右侧 `CtaArrowButton`（「查看操作审计日志」）；不设分区快捷导航栏；底部常驻直角切割玻璃脏状态保存条 `.wb-settings-savebar`（静息态低干扰显示「当前配置已同步」，有变更时高亮显示 `有 N 项未保存更改`、提供「放弃更改」一键还原与纯蓝「保存设置」按钮，支持 `Ctrl+S / ⌘+S` 快捷键）。
   - **分区 1 · 默认关注字段**：顶部内置纯文本关键词搜索框（无内嵌图标与冗余符号）、已选计数与「全选 / 仅选核心 (6) / 恢复默认」，主体采用 2×2 `1px` 发丝线语义网格（基础单证 / 人名与证件 / 险种与保费 / 银行与受益人，每组配单组全选/取消与至少保留 1 项保护）；字段芯片 `.wb-field-chip` **严禁展示任何对勾图标（`✓` / Check SVG）**，已选态以 `1px solid rgba(37,99,235,0.45)` 实线蓝框 + `rgba(239,246,255,0.55)` 浅蓝玻璃底 + 顶部 `1px` 镜面高光 + `brand-700 (500)` 表达，未选态以 `1px dashed rgba(15,23,42,0.16)` 虚线浅框 + `rgba(255,255,255,0.16)` 通透底 + `ink-600 (400)` 表达。
@@ -281,7 +285,7 @@
 | 壳层、景深背景与原语 | `src/App.tsx` + `src/components/DirectoryPrimitives.tsx`（含 `OpticalDepthBackdrop`、`GlassIconBadge`、`ScrollReveal`、`DirectoryEdgeScrims`、`DirectoryFloatingPillNav`、`DirectoryCollage`、`WorkbenchStepsStrip`、`DirectoryFooter`）+ `src/components/CtaArrowButton.tsx` + `src/components/OperatorIdentityBar.tsx` + `src/components/ErrorBoundary.tsx` |
 | 图表组件 | `src/components/StudioAnalytics.tsx`（`StudioSparkline` / `StudioDualTrendChart` / `StudioDistributionBars`） |
 | 核验、上传与可观测 | `src/components/ThreeWayUploadPanel.tsx` + `src/components/RealPdfDualViewer.tsx` + `src/components/PageElementsInspector.tsx` + `src/components/QuickExemptControl.tsx` + `src/components/ComparisonJsonPanel.tsx` + `src/components/AiObservabilityPanel.tsx` |
-| 台账、批量、设置与文档 | `src/components/VerificationRecordsPanel.tsx` + `src/components/AcceptanceAnalyticsSection.tsx` + `src/components/GlassRadioGroup.tsx` + `src/components/BatchJobsPanel.tsx` + `src/components/BatchEmailAttachmentSummaryCard.tsx` + `src/components/WorkbenchSettingsPanel.tsx` + `src/components/AuditLogsModal.tsx` + `src/components/LoginPage.tsx` + `src/components/MethodologyGuide.tsx` + `src/components/RoadmapPanel.tsx` + `src/components/RoadmapFileTree.tsx` |
+| 台账、报告、批量、设置与文档 | `src/components/VerificationRecordsPanel.tsx` + `src/components/ArchivedEvidenceReportPreview.tsx` + `src/components/BatchLedgerReportsSection.tsx` + `src/components/AcceptanceAnalyticsSection.tsx` + `src/components/GlassRadioGroup.tsx` + `src/components/BatchJobsPanel.tsx` + `src/components/BatchEmailAttachmentSummaryCard.tsx` + `src/components/WorkbenchSettingsPanel.tsx` + `src/components/AuditLogsView.tsx` + `src/components/AuditLogsModal.tsx` + `src/components/LoginPage.tsx` + `src/components/login/LoginSceneCanvas.tsx` + `src/components/login/LandscapeLiquidGlassRenderer.ts` + `src/components/MethodologyGuide.tsx` + `src/components/RoadmapPanel.tsx` + `src/components/RoadmapFileTree.tsx` + `src/config/navigationRegistry.ts` |
 | 景深、玻璃与导航类 | `.wb-optical-backdrop` `.wb-optical-glows` `.wb-optical-grid-sharp` `.wb-optical-grid-bokeh` `.wb-optical-noise` `.glass-panel` `.dir-sheet` `.wb-glass-panel` `.wb-cut-ticks` `.wb-hairline-grid` `.wb-hairline-cell*` `.wb-nav-rail` `.wb-nav-tab` `.wb-nav-glider` `.glass-subcard` `.wb-glass-card` `.wb-glass-kpi` `.wb-glass-well` `.wb-glass-modal` `.wb-glass-backdrop` `.wb-glass-icon*` `.wb-account-chip` |
 | 字体与控件类 | `.wb-display` `.wb-tagline` `.wb-serif-en` `.wb-title` `.wb-subtitle` `.wb-emphasis` `.wb-card-title` `.wb-body` `.wb-meta` `.wb-eyebrow` `.wb-kpi-value` `.wb-num` `.wb-data` `.wb-mono` `.wb-btn-*` `.wb-cta-arrow` `.wb-radio-group` `.wb-radio-group-vertical` `.wb-glider` `.wb-chip*` `.wb-seg` `.wb-collapse-panel` `.wb-input` `.wb-badge*` `.wb-code` `.wb-table` `.wb-matrix` `.wb-drop` `.wb-filetree*` |
 
@@ -294,6 +298,15 @@
 - 详情弹窗的 `z-50` 层次（高于 `z-30` scrim 与 `z-40` 导航）与放大灯箱的 `z-[60]` 层次
 
 ## Change Log
+
+### 2026-12-18 (Enterprise 7-Domain Navigation IA, Dynamic Liquid Glass Login & Report Center Integration)
+
+- **企业级 7 域导航治理与单一权威注册表（`docs/adr/ADR-0003-enterprise-ia-and-navigation-governance.md`、`src/config/navigationRegistry.ts`、`src/workbenchRoutes.ts`、`src/components/SidebarNav.tsx`、`src/utils/sidebarRailMath.ts`）**：
+  - 将左侧可折叠导航重构为统一权威注册表，覆盖激活域（`内容对比`、`业务核验` [含保单核验 `/verify/policy` 与产品说明书核验 `/verify/manual`]、`任务中心` [含全部任务 `/tasks`、批量任务 `/tasks/batch`、调度管理 `/tasks/schedules`]、`质量与证据` [含质量分析 `/quality/analytics`、验收台账 `/verification-records`、报告中心 `/reports`、证据与归档 `/evidence`]、`系统管理` [含核验规则/数据源/告警通知/操作审计/系统诊断/通用配置]）与底部默认折叠的「帮助与文档」，并为直达 URL 提供统一 RBAC 路由守卫与侧栏滑轨精确对齐。
+- **登录页动态山水与 Clear Liquid Glass 光学折射引擎（`src/components/LoginPage.tsx`、`src/components/login/*`、`public/assets/RUI_wallpaper_*.{jpg,png}`）**：
+  - 保留并整合 WebGL / Canvas 2D 动态东方山水与卡片边缘透明液态玻璃折射效果；补齐 `/assets/RUI_wallpaper_brand_mask.png` 静态资源与运行时画布兜底降级，彻底消除 404 静默退化，全程零外网 CDN 依赖。
+- **报告中心整合与前端构建启动修复（`src/components/ArchivedEvidenceReportPreview.tsx`、`src/utils/api.ts`、`src/App.tsx`、`package.json`、`vite.config.ts`）**：
+  - 新增并对接 `ArchivedEvidenceReportPreview.tsx` 承接 `/reports`（兼容 `/report-preview`），将原有按批次「批次验收报告」（`BatchLedgerReportsSection.tsx`）与多选「单案归档 HTML 报告」后端实时预览（`POST /api/v1/verification-records/exports`）及 HTML/Markdown/ZIP 导出有机整合；同步修复 `package.json` 开发脚本与 `vite.config.ts` Vite 8 `import.meta.dirname` 配置。
 
 ### 2026-12-16 (Comparison Report Core-Matrix Evidence, Unified Chinese Conclusions, DESIGN.md Styling & Per-Batch Ledger View)
 

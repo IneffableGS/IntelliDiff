@@ -164,3 +164,120 @@ def test_qingcloud_local_batch_e2e_without_oracle(tmp_path: Path) -> None:
 
         # Source file in vendor_dir must remain untouched (read-only guarantee)
         assert (vendor_dir / "POL10001.pdf").is_file()
+
+
+def test_vendor_recursive_subdirs_normalized_pairing_conflicts_and_scan_errors(tmp_path: Path) -> None:
+    """Verify recursive subdirectory lookup, normalized policy-no pairing, date disambiguation,
+    conflict rejection, substring collision immunity, and scan-error honesty."""
+    from app.services.vendor_pdf_loader import scan_vendor_pdf_index
+
+    vdir = tmp_path / "rzpdf"
+    (vdir / "2026" / "12" / "17").mkdir(parents=True)
+    (vdir / "12" / "17").mkdir(parents=True)
+    (vdir / "20261217").mkdir(parents=True)
+    (vdir / "12" / "16").mkdir(parents=True)
+    (vdir / "ambig_a").mkdir(parents=True)
+    (vdir / "ambig_b").mkdir(parents=True)
+
+    pdf_ok = _make_pdf_bytes("Policy PDF valid")
+    # 1. Nested yyyy/mm/dd exact match
+    p1 = vdir / "2026" / "12" / "17" / "2026550001012588.pdf"
+    p1.write_bytes(pdf_ok)
+    # 2. Nested mm/dd normalized filename with suffix
+    p2 = vdir / "12" / "17" / "2026550001012589_print.pdf"
+    p2.write_bytes(pdf_ok)
+    # 3. Compact yyyymmdd subdir
+    p3 = vdir / "20261217" / "2026550001012590.PDF"
+    p3.write_bytes(pdf_ok)
+    # 4. Same policy in 12/16 and 12/17 -> date disambiguation picks 12/17
+    (vdir / "12" / "16" / "2026550001012591.pdf").write_bytes(pdf_ok)
+    p4_17 = vdir / "12" / "17" / "2026550001012591.pdf"
+    p4_17.write_bytes(pdf_ok)
+    # 5. Ambiguous non-date conflict -> MATCH_CONFLICT
+    (vdir / "ambig_a" / "2026550001012592.pdf").write_bytes(pdf_ok)
+    (vdir / "ambig_b" / "2026550001012592.pdf").write_bytes(pdf_ok)
+
+    idx = scan_vendor_pdf_index(str(vdir))
+    assert idx.total_pdf_files == 7
+    assert idx.scanned_dirs >= 7
+
+    r1 = lookup_vendor_local_pdf(str(vdir), "2026550001012588", index=idx, validate_content=True)
+    assert r1.status == "OK" and r1.path == p1.resolve()
+
+    r2 = lookup_vendor_local_pdf(str(vdir), "2026550001012589", index=idx, validate_content=True)
+    assert r2.status == "OK" and r2.path == p2.resolve()
+
+    r3 = lookup_vendor_local_pdf(str(vdir), "2026550001012590", index=idx, validate_content=True)
+    assert r3.status == "OK" and r3.path == p3.resolve()
+
+    r4 = lookup_vendor_local_pdf(
+        str(vdir), "2026550001012591", index=idx, target_date=("2026", "12", "17"), validate_content=True
+    )
+    assert r4.status == "OK" and r4.path == p4_17.resolve()
+
+    r5 = lookup_vendor_local_pdf(str(vdir), "2026550001012592", index=idx, validate_content=True)
+    assert r5.status == "MATCH_CONFLICT"
+
+    # Substring collision immunity: shorter prefix must NEVER match 2026550001012588.pdf
+    r_sub = lookup_vendor_local_pdf(str(vdir), "2026550001", index=idx, validate_content=False)
+    assert r_sub.status == "NOT_FOUND"
+
+    # Unreadable subdirectory error must NOT be misclassified as NOT_FOUND
+    idx.scan_errors.append((str(vdir / "locked_sub"), "PermissionError: denied"))
+    r_scan_err = lookup_vendor_local_pdf(str(vdir), "2026550009999999", index=idx, validate_content=False)
+    assert r_scan_err.status == "DIR_PERMISSION_DENIED"
+
+
+def test_qingcloud_local_e2e_pairs_nested_vendor_subdirs_and_normalized_names(tmp_path: Path) -> None:
+    """E2E manual batch on 2026-12-17 pairs QingCloud normalized filenames with nested VENDOR_PDF_DIR files."""
+    vendor_dir = tmp_path / "rzpdf"
+    (vendor_dir / "2026" / "12" / "17").mkdir(parents=True)
+    (vendor_dir / "batch_a").mkdir(parents=True)
+
+    pdf_1 = _make_pdf_bytes("PolicyNo: 2026550001012588\nContNo: 2026550001012588\nAmnt: 100000")
+    pdf_2 = _make_pdf_bytes("PolicyNo: 2026550001012589\nContNo: 2026550001012589\nAmnt: 200000")
+    (vendor_dir / "2026" / "12" / "17" / "2026550001012588.pdf").write_bytes(pdf_1)
+    (vendor_dir / "batch_a" / "2026550001012589_print.pdf").write_bytes(pdf_2)
+
+    lm = datetime(2026, 12, 17, 2, 0, 0, tzinfo=timezone.utc)  # 10:00 Asia/Shanghai
+    storage = FakeS3Storage()
+    storage.put("print-verify/inbound/new-pdf/12/17/2026550001012588_signed.pdf", pdf_1, last_modified=lm)
+    storage.put("print-verify/inbound/new-pdf/12/17/保单_2026550001012589.pdf", pdf_2, last_modified=lm)
+
+    settings = Settings(
+        database_url=f"sqlite+pysqlite:///{(tmp_path / 'nested_e2e.db').as_posix()}",
+        batch_pipeline_mode="qingcloud_local",
+        vendor_pdf_dir=str(vendor_dir),
+        batch_executor_mode="thread",
+        compare_use_subprocess=False,
+        downloaded_qingcloud_pdf_dir=str(tmp_path / "qc-cache"),
+        downloaded_new_pdf_dir=str(tmp_path / "new-cache"),
+        pdf_compare_dir=str(tmp_path / "compare"),
+        evidence_dir=str(tmp_path / "evidence"),
+        s3_qingcloud_scan_root="print-verify/inbound/new-pdf/",
+        batch_timezone="Asia/Shanghai",
+    )
+    app = create_app(settings)
+    app.state.s3_storage = storage
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/batch/jobs",
+            json={
+                "async": False,
+                "force": True,
+                "businessDate": "2026-12-17",
+                "startTime": "00:00",
+                "endTime": "24:00",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        job = resp.json()["data"]["job"]
+        assert job["status"] == "COMPLETED"
+        assert job["successItems"] == 2
+        assert job["skippedItems"] == 0
+        assert job["configJson"]["vendorScannedDirs"] >= 5
+        assert job["configJson"]["vendorTotalPdfFiles"] == 2
+        by_pol = {it["policyNo"]: it for it in job["items"]}
+        assert by_pol["2026550001012588"]["status"] == "SUCCESS"
+        assert by_pol["2026550001012589"]["status"] == "SUCCESS"
