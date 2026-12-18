@@ -8,11 +8,11 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "vite",
     "build": "vite build",
-    "start": "node server.ts",
+    "start": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start.ps1",
     "start:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start.ps1",
-    "preview": "npm run build && NODE_ENV=production node server.ts",
+    "preview": "npm run build && vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",

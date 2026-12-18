@@ -76,7 +76,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
           <button
             type="button"
             onClick={() => setTab('structured')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border rounded-[3px] transition-colors ${
               tab === 'structured'
                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -88,7 +88,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
           <button
             type="button"
             onClick={() => setTab('raw')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border rounded-[3px] transition-colors ${
               tab === 'raw'
                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -99,7 +99,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] text-slate-600">
+        <div className="flex items-center gap-3 text-[12px] text-slate-600">
           {sub === 'csv' && (
             <span className="font-mono">
               匹配策略: {payload.matchStrategy === 'primary_key' ? `主键 (${(payload.primaryKey || []).join(',')})` : '行位置'}
@@ -131,14 +131,14 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
       </div>
 
       {dupCount > 0 && (
-        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-center gap-1.5">
+        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[12px] text-amber-900 flex items-center gap-1.5">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           检测到 {dupCount} 处重复键风险（Fail-Closed 告警），请在右侧差异面板核查详情。
         </div>
       )}
 
       {sub === 'csv' && formulaCellCount > 0 && (
-        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-center gap-1.5">
+        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[12px] text-amber-900 flex items-center gap-1.5">
           <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
           检测到 {formulaCellCount} 个包含电子表格公式前缀（= / + / - / @）的单元格，已在界面按纯文本展示，导出并在电子表格软件打开前请核查。
         </div>
@@ -156,7 +156,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
           <div className="flex flex-col h-full">
             <div className="flex-1 overflow-auto">
               <table className="w-full border-collapse text-[12px] font-mono">
-                <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[11px] font-sans text-slate-700">
+                <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[12px] font-sans text-slate-700">
                   <tr>
                     <th className="px-2.5 py-2 text-left border-r border-slate-200 w-16">状态</th>
                     <th className="px-2.5 py-2 text-left border-r border-slate-200 w-24">行 / 主键</th>
@@ -166,8 +166,8 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
                       return (
                         <th key={col} className="px-2.5 py-2 text-left border-r border-slate-200 whitespace-nowrap">
                           <span>{col}</span>
-                          {!inA && <span className="ml-1 text-[10px] text-emerald-700">[+列]</span>}
-                          {!inB && <span className="ml-1 text-[10px] text-red-700">[-列]</span>}
+                          {!inA && <span className="ml-1 text-[12px] text-emerald-700">[+列]</span>}
+                          {!inB && <span className="ml-1 text-[12px] text-red-700">[-列]</span>}
                         </th>
                       );
                     })}
@@ -187,11 +187,11 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
                       return (
                         <tr key={rIdx} className={st.rowCls}>
                           <td className="px-2.5 py-1.5 border-r border-slate-200 font-sans">
-                            <span className={`text-[10px] px-1.5 py-0.5 border rounded-[2px] ${st.badgeCls}`}>
+                            <span className={`text-[12px] px-1.5 py-0.5 border rounded-[2px] ${st.badgeCls}`}>
                               {st.label}
                             </span>
                           </td>
-                          <td className="px-2.5 py-1.5 border-r border-slate-200 text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
+                          <td className="px-2.5 py-1.5 border-r border-slate-200 text-[12px] text-slate-600 tabular-nums whitespace-nowrap">
                             {row.recordKey}
                           </td>
                           {(payload.columns || []).map((col) => {
@@ -228,7 +228,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
               </table>
             </div>
             {totalCsvPages > 1 && (
-              <div className="px-3 py-1.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-[11px] font-mono">
+              <div className="px-3 py-1.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-[12px] font-mono">
                 <span>
                   第 {csvPage + 1} / {totalCsvPages} 页（共 {visibleCsvRows.length} 行）
                 </span>
@@ -237,7 +237,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
                     type="button"
                     disabled={csvPage === 0}
                     onClick={() => setCsvPage((p) => Math.max(0, p - 1))}
-                    className="px-2 py-0.5 border border-slate-200 bg-white rounded-[2px] disabled:opacity-40"
+                    className="px-2 py-0.5 border border-slate-200 bg-white rounded-[3px] hover:border-[#2563eb] hover:text-[#2563eb] disabled:opacity-40 transition-colors"
                   >
                     上一页
                   </button>
@@ -245,7 +245,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
                     type="button"
                     disabled={csvPage + 1 >= totalCsvPages}
                     onClick={() => setCsvPage((p) => Math.min(totalCsvPages - 1, p + 1))}
-                    className="px-2 py-0.5 border border-slate-200 bg-white rounded-[2px] disabled:opacity-40"
+                    className="px-2 py-0.5 border border-slate-200 bg-white rounded-[3px] hover:border-[#2563eb] hover:text-[#2563eb] disabled:opacity-40 transition-colors"
                   >
                     下一页
                   </button>
@@ -256,7 +256,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
         ) : (
           /* JSON / XML / YAML Tree Table */
           <table className="w-full border-collapse text-[12px]">
-            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[11px] text-slate-600">
+            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[12px] text-slate-600">
               <tr>
                 <th className="px-3 py-2 text-left border-r border-slate-200 w-20">状态</th>
                 <th className="px-3 py-2 text-left border-r border-slate-200 w-1/3">
@@ -284,7 +284,7 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
                       className={`${st.rowCls} ${isHl ? 'outline outline-2 outline-[#2563eb] -outline-offset-2' : ''}`}
                     >
                       <td className="px-3 py-1.5 border-r border-slate-200 font-sans">
-                        <span className={`text-[10px] px-1.5 py-0.5 border rounded-[2px] ${st.badgeCls}`}>
+                        <span className={`text-[12px] px-1.5 py-0.5 border rounded-[2px] ${st.badgeCls}`}>
                           {st.label}
                         </span>
                       </td>
@@ -292,19 +292,19 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
                         <div style={{ paddingLeft: `${Math.min(node.depth, 6) * 10}px` }}>
                           {node.path}
                           {node.namespaceUri && (
-                            <span className="ml-1.5 text-[10px] text-slate-500">[{node.namespaceUri}]</span>
+                            <span className="ml-1.5 text-[12px] text-slate-500">[{node.namespaceUri}]</span>
                           )}
                         </div>
                       </td>
                       <td className="px-3 py-1.5 border-r border-slate-200 text-slate-800 break-all">
                         {node.baselineType && node.baselineType !== 'missing' && (
-                          <span className="mr-1.5 text-[10px] text-slate-500">({node.baselineType})</span>
+                          <span className="mr-1.5 text-[12px] text-slate-500">({node.baselineType})</span>
                         )}
                         {node.baselineValue || '—'}
                       </td>
                       <td className="px-3 py-1.5 text-slate-800 break-all">
                         {node.targetType && node.targetType !== 'missing' && (
-                          <span className="mr-1.5 text-[10px] text-slate-500">({node.targetType})</span>
+                          <span className="mr-1.5 text-[12px] text-slate-500">({node.targetType})</span>
                         )}
                         {node.targetValue || '—'}
                       </td>
@@ -316,14 +316,14 @@ export const StructuredDataViewer: React.FC<StructuredDataViewerProps> = ({
           </table>
         )}
         {tab === 'structured' && sub !== 'csv' && visibleTreeNodes.length > treeLimit && (
-          <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-[11px] text-slate-600">
+          <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-[12px] text-slate-600">
             <span>
               已渐进渲染前 {treeLimit} / {visibleTreeNodes.length} 个结构节点
             </span>
             <button
               type="button"
               onClick={() => setTreeLimit((n) => Math.min(visibleTreeNodes.length, n + 300))}
-              className="px-2.5 py-1 border border-slate-300 bg-white hover:border-[#2563eb] hover:text-[#2563eb] rounded-[2px] font-medium"
+              className="px-2.5 py-1 border border-slate-300 bg-white hover:border-[#2563eb] hover:text-[#2563eb] rounded-[3px] font-medium transition-colors"
             >
               加载更多 (+{Math.min(300, visibleTreeNodes.length - treeLimit)} 节点)
             </button>

@@ -196,13 +196,14 @@ def _execute_compare_job_files(
 ) -> None:
     progress_path = Path(progress_json_path_str)
     progress_seq = 0
+    observed_ocr_pages_total = 0
     job_started_mono = time.monotonic()
     job_started_iso = datetime.now(timezone.utc).isoformat()
     steps: list[dict[str, Any]] = []
     step_start_mono: dict[str, float] = {}
 
     def _write_progress(stage: str, message: str, percent: int) -> None:
-        nonlocal progress_seq
+        nonlocal progress_seq, observed_ocr_pages_total
         progress_seq += 1
         now_mono = time.monotonic()
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -248,21 +249,28 @@ def _execute_compare_job_files(
             )
 
         try:
-            payload = json.dumps(
-                {
-                    "stage": canon,
-                    "label": label,
-                    "message": clean_msg,
-                    "percent": pct,
-                    "progressSeq": progress_seq,
-                    "pid": os.getpid(),
-                    "startedAt": job_started_iso,
-                    "updatedAt": now_iso,
-                    "elapsedMs": int(round(max(0.0, (now_mono - job_started_mono) * 1000.0))),
-                    "steps": steps,
-                },
-                ensure_ascii=False,
-            )
+            from app.services.execution_governance import parse_ocr_progress_counts
+
+            ocr_done, ocr_total = parse_ocr_progress_counts(canon, clean_msg)
+            if ocr_total > observed_ocr_pages_total:
+                observed_ocr_pages_total = ocr_total
+            payload_obj: dict[str, Any] = {
+                "stage": canon,
+                "label": label,
+                "message": clean_msg,
+                "percent": pct,
+                "progressSeq": progress_seq,
+                "pid": os.getpid(),
+                "startedAt": job_started_iso,
+                "updatedAt": now_iso,
+                "elapsedMs": int(round(max(0.0, (now_mono - job_started_mono) * 1000.0))),
+                "steps": steps,
+            }
+            if ocr_total > 0:
+                payload_obj["completedPages"] = ocr_done
+            if observed_ocr_pages_total > 0:
+                payload_obj["ocrPagesTotal"] = observed_ocr_pages_total
+            payload = json.dumps(payload_obj, ensure_ascii=False)
             tmp = progress_path.with_name(f".{progress_path.name}.{os.getpid()}.tmp")
             tmp.write_text(payload, encoding="utf-8")
             os.replace(tmp, progress_path)
@@ -353,6 +361,10 @@ def _warm_compare_worker_loop(conn: Any, ai_gateway: Any = None) -> None:
 
     model_scene.use_worker_gateway(ai_gateway)
     try:
+        try:
+            conn.send({"ready": True, "pid": os.getpid()})
+        except OSError:
+            return
         while True:
             try:
                 msg = conn.recv()
@@ -437,7 +449,13 @@ class _WarmCompareSlot:
     def is_alive(self) -> bool:
         return self.proc is not None and self.proc.is_alive() and self.conn is not None
 
-    def ensure_started(self) -> None:
+    def ensure_started(
+        self,
+        *,
+        startup_timeout: float = 30.0,
+        cancel_check: Any = None,
+        on_wait: Any = None,
+    ) -> None:
         if self.is_alive():
             return
         self.close(graceful=False)
@@ -454,6 +472,39 @@ class _WarmCompareSlot:
         self.proc = proc
         self.conn = parent_conn
         self.tasks_completed = 0
+
+        # Wait for explicit startup readiness handshake so broken/hung spawns fail fast
+        # instead of occupying a concurrency slot until the full comparison stall timeout.
+        deadline = time.monotonic() + max(5.0, float(startup_timeout))
+        while True:
+            if callable(cancel_check) and cancel_check():
+                self.kill_and_reset()
+                raise InterruptedError("任务已取消")
+            if parent_conn.poll(0.15):
+                try:
+                    hello = parent_conn.recv()
+                except (EOFError, OSError) as exc:
+                    exitcode = proc.exitcode
+                    self.kill_and_reset()
+                    raise RuntimeError(f"比对隔离子进程启动握手失败（exitcode={exitcode}）") from exc
+                if isinstance(hello, dict) and hello.get("ready"):
+                    return
+                self.kill_and_reset()
+                raise RuntimeError("比对隔离子进程启动握手协议异常")
+            if callable(on_wait):
+                try:
+                    on_wait()
+                except Exception:
+                    pass
+            if not proc.is_alive():
+                exitcode = proc.exitcode
+                self.kill_and_reset()
+                raise RuntimeError(f"比对隔离子进程启动失败（exitcode={exitcode}）")
+            if time.monotonic() >= deadline:
+                self.kill_and_reset()
+                raise TimeoutError(
+                    f"比对隔离子进程初始化超时（超过 {int(startup_timeout)} 秒），已强制终止"
+                )
 
     def kill_and_reset(self) -> None:
         from app.services.execution_governance import terminate_process_tree
@@ -511,8 +562,18 @@ class _WarmComparePool:
         self._lock = threading.Lock()
         self._slots: list[_WarmCompareSlot] = []
         self._avail: queue.Queue[_WarmCompareSlot] = queue.Queue()
+        self._prewarm_abort = threading.Event()
+        self._prewarming = False
 
-    def acquire(self, max_slots: int | None = None) -> _WarmCompareSlot:
+    def acquire(
+        self,
+        max_slots: int | None = None,
+        *,
+        timeout: float | None = None,
+        cancel_check: Any = None,
+        on_wait: Any = None,
+        is_prewarm: bool = False,
+    ) -> _WarmCompareSlot:
         effective_max = self._max_slots if max_slots is None else max(1, int(max_slots))
         try:
             return self._avail.get_nowait()
@@ -523,7 +584,30 @@ class _WarmComparePool:
                 slot = _WarmCompareSlot(len(self._slots))
                 self._slots.append(slot)
                 return slot
-        return self._avail.get()
+            if not is_prewarm and self._prewarming:
+                # Yield immediately to real user comparison tasks instead of blocking behind prewarm.
+                self._prewarm_abort.set()
+
+        deadline = (time.monotonic() + max(1.0, float(timeout))) if timeout is not None else None
+        while True:
+            if callable(cancel_check) and cancel_check():
+                raise InterruptedError("任务已取消")
+            if not is_prewarm and self._prewarming:
+                self._prewarm_abort.set()
+            wait_step = 0.25
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("等待比对隔离子进程槽位超时，已释放排队资源")
+                wait_step = min(wait_step, rem)
+            try:
+                return self._avail.get(timeout=wait_step)
+            except queue.Empty:
+                if callable(on_wait):
+                    try:
+                        on_wait()
+                    except Exception:
+                        pass
 
     def release(self, slot: _WarmCompareSlot) -> None:
         self._avail.put(slot)
@@ -537,8 +621,16 @@ class _WarmComparePool:
     ) -> None:
         slot: _WarmCompareSlot | None = None
         try:
-            slot = self.acquire(max_slots=max_slots)
-            slot.ensure_started()
+            self._prewarm_abort.clear()
+            with self._lock:
+                self._prewarming = True
+            slot = self.acquire(max_slots=max_slots, timeout=2.0, is_prewarm=True)
+            if self._prewarm_abort.is_set():
+                return
+            slot.ensure_started(
+                startup_timeout=25.0,
+                cancel_check=self._prewarm_abort.is_set,
+            )
             assert slot.conn is not None
             slot.conn.send(
                 {
@@ -547,14 +639,24 @@ class _WarmComparePool:
                     "runtime_env": dict(runtime_env or {}),
                 }
             )
-            if slot.conn.poll(60.0):
-                slot.conn.recv()
-            else:
-                slot.kill_and_reset()
+            warmup_deadline = time.monotonic() + 30.0
+            while time.monotonic() < warmup_deadline:
+                if self._prewarm_abort.is_set():
+                    slot.kill_and_reset()
+                    return
+                if slot.conn.poll(0.25):
+                    slot.conn.recv()
+                    return
+                if slot.proc is None or not slot.proc.is_alive():
+                    slot.kill_and_reset()
+                    return
+            slot.kill_and_reset()
         except Exception:
             if slot is not None:
                 slot.kill_and_reset()
         finally:
+            with self._lock:
+                self._prewarming = False
             if slot is not None:
                 self.release(slot)
 
@@ -672,16 +774,29 @@ def _run_compare_in_warm_worker(
         large_doc_page_threshold=int(getattr(settings, "compare_large_doc_page_threshold", 60) or 60),
         queue_timeout_seconds=timeout_policy.queue_timeout_seconds,
     )
-    slot = _WARM_POOL.acquire(max_slots=max_slots)
-    started = time.monotonic()
-    tracker = ProgressStallTracker(started_mono=started)
-    tracker.max_pages = est_pages
+    slot: _WarmCompareSlot | None = None
     try:
+        if _is_cancelled(task_id):
+            raise InterruptedError("任务已取消")
+        slot_wait_timeout = min(30.0, float(timeout_policy.queue_timeout_seconds))
+        slot = _WARM_POOL.acquire(
+            max_slots=max_slots,
+            timeout=slot_wait_timeout,
+            cancel_check=lambda: _is_cancelled(task_id),
+            on_wait=lambda: GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease),
+        )
+        started = time.monotonic()
+        tracker = ProgressStallTracker(started_mono=started)
+        tracker.max_pages = est_pages
         if _is_cancelled(task_id):
             raise InterruptedError("任务已取消")
         if slot.tasks_completed >= max_tasks:
             slot.close(graceful=True)
-        slot.ensure_started()
+        slot.ensure_started(
+            startup_timeout=min(30.0, float(timeout_sec)),
+            cancel_check=lambda: _is_cancelled(task_id),
+            on_wait=lambda: GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease),
+        )
         with _CANCEL_LOCK:
             if task_id in _CANCELLED:
                 raise InterruptedError("任务已取消")
@@ -788,7 +903,7 @@ def _run_compare_in_warm_worker(
             slot.close(graceful=True)
         return parsed
     except BaseException:
-        if not slot.is_alive():
+        if slot is not None and not slot.is_alive():
             slot.kill_and_reset()
         raise
     finally:
@@ -799,7 +914,8 @@ def _run_compare_in_warm_worker(
                 tmp_file.unlink(missing_ok=True)
             except Exception:
                 pass
-        _WARM_POOL.release(slot)
+        if slot is not None:
+            _WARM_POOL.release(slot)
         GLOBAL_RESOURCE_GOVERNOR.release(lease)
 
 

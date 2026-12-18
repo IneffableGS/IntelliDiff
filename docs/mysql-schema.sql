@@ -52,7 +52,9 @@ CREATE TABLE IF NOT EXISTS verification_records (
   vision_models_used  JSON          NOT NULL,
   checks_snapshot     JSON          NOT NULL COMMENT '字段核对快照',
   top_diffs_summary   JSON          NOT NULL,
+  v31_contract_json   JSON          NULL COMMENT 'Engine v3.1 三层归档契约与覆盖度账本（ADR-04）',
   PRIMARY KEY (id),
+  KEY ix_verification_records_created_at (created_at),
   KEY ix_verification_records_policy_no (policy_no),
   KEY ix_verification_records_document_type (document_type),
   KEY ix_verification_records_document_key (document_key),
@@ -60,7 +62,9 @@ CREATE TABLE IF NOT EXISTS verification_records (
   KEY ix_verification_records_source (source),
   KEY ix_verification_records_batch_item_id (batch_item_id),
   KEY ix_verification_records_deleted_at (deleted_at),
-  KEY ix_verification_records_previous_record_id (previous_record_id)
+  KEY ix_verification_records_deleted_created (deleted_at, created_at),
+  KEY ix_verification_records_previous_record_id (previous_record_id),
+  KEY ix_verification_records_doc_round (document_type, document_key, round_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='验证台账';
 
@@ -113,12 +117,19 @@ CREATE TABLE IF NOT EXISTS batch_jobs (
   duration_ms       INT           NOT NULL DEFAULT 0,
   rules_version     VARCHAR(64)   NOT NULL DEFAULT 'batch-audit-2',
   exec_version      VARCHAR(64)   NOT NULL DEFAULT '1.0.0',
-  config_json       JSON          NOT NULL,
-  idempotency_key   VARCHAR(128)  NULL,
+  config_json         JSON          NOT NULL,
+  idempotency_key     VARCHAR(128)  NULL,
+  worker_instance_id  VARCHAR(128)  NULL,
+  lease_expires_at    DATETIME(6)   NULL,
+  heartbeat_at        DATETIME(6)   NULL,
+  fencing_token       INT           NOT NULL DEFAULT 0,
+  cancel_requested_at DATETIME(6)   NULL,
   PRIMARY KEY (id),
   UNIQUE KEY ux_batch_jobs_idempotency (idempotency_key),
   KEY ix_batch_jobs_status (status),
-  KEY ix_batch_jobs_created_at (created_at)
+  KEY ix_batch_jobs_created_at (created_at),
+  KEY ix_batch_jobs_worker_instance_id (worker_instance_id),
+  KEY ix_batch_jobs_lease_expires_at (lease_expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='批量任务';
 
@@ -280,10 +291,18 @@ CREATE TABLE IF NOT EXISTS pdf_compare_tasks (
   old_path       VARCHAR(1024)  NOT NULL DEFAULT '',
   new_path       VARCHAR(1024)  NOT NULL DEFAULT '',
   error_message  TEXT           NOT NULL,
-  result_json    JSON           NULL,
-  reviews_json   JSON           NOT NULL,
+  result_json         JSON           NULL,
+  reviews_json        JSON           NOT NULL,
+  worker_instance_id  VARCHAR(128)   NULL,
+  lease_expires_at    DATETIME(6)    NULL,
+  heartbeat_at        DATETIME(6)    NULL,
+  fencing_token       INT            NOT NULL DEFAULT 0,
+  cancel_requested_at DATETIME(6)    NULL,
+  active_artifact_ref VARCHAR(512)   NULL,
   PRIMARY KEY (id),
-  KEY ix_pdf_compare_tasks_status (status)
+  KEY ix_pdf_compare_tasks_status (status),
+  KEY ix_pdf_compare_tasks_worker_instance_id (worker_instance_id),
+  KEY ix_pdf_compare_tasks_lease_expires_at (lease_expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='打印服务商与打印平台 PDF 比对任务';
 
@@ -401,7 +420,121 @@ CREATE TABLE IF NOT EXISTS roadmap_entries (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='更新日志与路线图条目';
 
--- Schema 版本元数据（与 ensure_schema SCHEMA_RELEASE / mysql-migration-v2.sql 对齐；非业务 ORM 表）
+-- 服务账号表（Track S1 / ADR-01）。
+CREATE TABLE IF NOT EXISTS service_accounts (
+  id           VARCHAR(32)   NOT NULL,
+  name         VARCHAR(80)   NOT NULL,
+  token_hash   VARCHAR(128)  NOT NULL,
+  scopes       JSON          NOT NULL,
+  enabled      TINYINT(1)    NOT NULL DEFAULT 1,
+  expires_at   DATETIME(6)   NULL,
+  created_by   VARCHAR(200)  NOT NULL DEFAULT 'admin',
+  created_at   DATETIME(6)   NOT NULL,
+  revoked_at   DATETIME(6)   NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY ux_service_accounts_name (name),
+  UNIQUE KEY ux_service_accounts_token_hash (token_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='独立服务账号与作用域授权';
+
+-- 多副本调度分布式锁（Track R1 / ADR-05）。
+CREATE TABLE IF NOT EXISTS distributed_locks (
+  lock_name          VARCHAR(128)  NOT NULL,
+  owner_instance_id  VARCHAR(128)  NOT NULL,
+  fencing_token      INT           NOT NULL DEFAULT 1,
+  lease_expires_at   DATETIME(6)   NOT NULL,
+  updated_at         DATETIME(6)   NOT NULL,
+  PRIMARY KEY (lock_name),
+  KEY ix_distributed_locks_lease_expires_at (lease_expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='多副本调度分布式锁';
+
+-- 告警通知发件箱（Track L1）。
+CREATE TABLE IF NOT EXISTS notification_outbox (
+  id                        VARCHAR(40)   NOT NULL,
+  idempotency_key           VARCHAR(160)  NOT NULL,
+  event_type                VARCHAR(64)   NOT NULL,
+  target_type               VARCHAR(64)   NOT NULL DEFAULT '',
+  target_id                 VARCHAR(128)  NOT NULL DEFAULT '',
+  message_id                VARCHAR(200)  NOT NULL,
+  payload_json              JSON          NOT NULL,
+  status                    VARCHAR(32)   NOT NULL DEFAULT 'PENDING',
+  attempt_count             INT           NOT NULL DEFAULT 0,
+  max_attempts              INT           NOT NULL DEFAULT 5,
+  next_retry_at             DATETIME(6)   NULL,
+  lease_owner               VARCHAR(128)  NULL,
+  lease_expires_at          DATETIME(6)   NULL,
+  delivery_uncertain_risk   TINYINT(1)    NOT NULL DEFAULT 0,
+  last_error                TEXT          NOT NULL,
+  created_by                VARCHAR(200)  NOT NULL DEFAULT 'system',
+  created_at                DATETIME(6)   NOT NULL,
+  sent_at                   DATETIME(6)   NULL,
+  updated_at                DATETIME(6)   NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY ux_notification_outbox_idempotency_key (idempotency_key),
+  KEY ix_notification_outbox_status_retry (status, next_retry_at),
+  KEY ix_notification_outbox_target_id (target_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='异步通知发件箱';
+
+-- AI 调用可观测性日志（Track L1）。
+CREATE TABLE IF NOT EXISTS ai_invocation_logs (
+  id                 VARCHAR(40)   NOT NULL,
+  trace_id           VARCHAR(64)   NOT NULL,
+  task_id            VARCHAR(64)   NULL,
+  stage              VARCHAR(64)   NOT NULL,
+  model              VARCHAR(128)  NOT NULL DEFAULT '',
+  status             VARCHAR(32)   NOT NULL,
+  elapsed_ms         INT           NOT NULL DEFAULT 0,
+  prompt_tokens      INT           NULL,
+  completion_tokens  INT           NULL,
+  total_tokens       INT           NULL,
+  summary_json       JSON          NOT NULL,
+  operator           VARCHAR(200)  NOT NULL DEFAULT 'system',
+  created_at         DATETIME(6)   NOT NULL,
+  PRIMARY KEY (id),
+  KEY ix_ai_invocation_logs_trace_id (trace_id),
+  KEY ix_ai_invocation_logs_task_id (task_id),
+  KEY ix_ai_invocation_logs_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='AI 基座调用可观测性台账';
+
+-- 法律保全锁（Track L1）。
+CREATE TABLE IF NOT EXISTS legal_holds (
+  id           VARCHAR(40)   NOT NULL,
+  target_type  VARCHAR(64)   NOT NULL,
+  target_id    VARCHAR(128)  NOT NULL,
+  active       TINYINT(1)    NOT NULL DEFAULT 1,
+  reason       TEXT          NOT NULL,
+  created_by   VARCHAR(200)  NOT NULL,
+  released_by  VARCHAR(200)  NULL,
+  created_at   DATETIME(6)   NOT NULL,
+  released_at  DATETIME(6)   NULL,
+  PRIMARY KEY (id),
+  KEY ix_legal_holds_target_active (target_type, target_id, active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='文件与台账法律保全锁';
+
+-- 文件清理审计记录（Track L1）。
+CREATE TABLE IF NOT EXISTS file_cleanup_audits (
+  id                      VARCHAR(40)   NOT NULL,
+  dry_run                 TINYINT(1)    NOT NULL DEFAULT 1,
+  operator                VARCHAR(200)  NOT NULL,
+  category                VARCHAR(64)   NOT NULL DEFAULT 'all',
+  retention_days          INT           NULL,
+  candidate_count         INT           NOT NULL DEFAULT 0,
+  deleted_count           INT           NOT NULL DEFAULT 0,
+  blocked_by_hold_count   INT           NOT NULL DEFAULT 0,
+  blocked_by_ref_count    INT           NOT NULL DEFAULT 0,
+  blocked_by_active_count INT           NOT NULL DEFAULT 0,
+  detail_json             JSON          NOT NULL,
+  created_at              DATETIME(6)   NOT NULL,
+  PRIMARY KEY (id),
+  KEY ix_file_cleanup_audits_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='本地文件清理审计记录';
+
+-- Schema 版本元数据（与 ensure_schema SCHEMA_RELEASE / mysql-migration-v3.sql 对齐；非业务 ORM 表）
 CREATE TABLE IF NOT EXISTS pp_schema_meta (
   meta_key    VARCHAR(64)   NOT NULL,
   meta_value  VARCHAR(255)  NOT NULL,

@@ -512,7 +512,12 @@ def _seal_open_items(
 def summarize_job(job: BatchJobRow, items: list[BatchJobItemRow]) -> None:
     """Close leftover contracts before publishing a terminal job status.
 
-    COMPLETED is only valid when every contract is already SUCCESS or SKIPPED.
+    Terminal status rules:
+    - CANCELLING -> CANCELLED
+    - All executed items failed/interrupted (success_items == 0 and failed/interrupted > 0) -> FAILED
+    - Partial success (success_items > 0 and failed/interrupted > 0) -> COMPLETED_WITH_ERRORS
+    - Queried policies > 0 but 0 compared (all skipped / unmatched) -> COMPLETED_WITH_ERRORS (never silent COMPLETED)
+    - Otherwise -> COMPLETED (with executionSummary distinguishing genuine EMPTY_NO_POLICIES)
     """
     now = _now()
     current_pub = public_status(job.status)
@@ -536,11 +541,178 @@ def summarize_job(job: BatchJobRow, items: list[BatchJobItemRow]) -> None:
     summarize_counts_only(job, items)
     if current_pub == "CANCELLING":
         transition_job_status(job, "CANCELLED")
+    elif (job.failed_items or job.interrupted_items) and job.success_items == 0:
+        transition_job_status(job, "FAILED")
     elif job.failed_items or job.interrupted_items:
         transition_job_status(job, "COMPLETED_WITH_ERRORS")
+    elif job.total_items > 0 and job.success_items == 0 and job.skipped_items > 0:
+        transition_job_status(job, "COMPLETED_WITH_ERRORS")
+        if not job.error_summary:
+            job.error_summary = (
+                f"青云查到 {job.total_items} 份保单，但均未匹配到可对比 PDF（跳过 {job.skipped_items} 份，实际对比 0 份）"
+            )
     else:
         transition_job_status(job, "COMPLETED")
     _touch_duration(job, now)
+
+
+_STAGE_LABELS: dict[str, str] = {
+    "QUEUED": "等待执行",
+    "QUERYING_QINGCLOUD": "正在查询青云",
+    "MATCHING_PDF": "正在获取及匹配 PDF",
+    "COMPARING": "正在执行 PDF 对比",
+    "COMPLETED": "执行成功",
+    "PARTIAL_SUCCESS": "部分成功",
+    "FAILED": "执行失败",
+    "EMPTY_NO_POLICIES": "所选时间范围内无符合条件的保单",
+    "NO_MATCHED_POLICIES": "青云有保单但未匹配到可对比 PDF",
+    "CANCELLED": "已取消",
+    "INTERRUPTED": "已中断",
+}
+
+_MISSING_OR_MISMATCH_SKIP_REASONS = {
+    "VENDOR_PDF_NOT_FOUND",
+    "MISSING_OLD",
+    "MISSING_NEW",
+    "ORACLE_NOT_FOUND",
+    "EMPTY_EDOR_URL",
+    "PUB_EMAIL_NOT_FOUND",
+    "PUB_EMAIL_EMPTY_URL",
+    "UNREADABLE_NAME",
+}
+
+
+def build_execution_summary(
+    job: BatchJobRow,
+    items: list[BatchJobItemRow] | None = None,
+) -> dict[str, Any]:
+    """Derive authoritative stage & execution metrics from persisted job + item records."""
+    cfg = job.config_json if isinstance(job.config_json, dict) else {}
+    pub = public_status(job.status)
+    force_flag = bool(cfg.get("force", False))
+    exec_mode = str(
+        cfg.get("executionMode")
+        or ("MANUAL_FULL" if (job.trigger == "MANUAL" and force_flag) else "SCHEDULE_INCREMENTAL")
+    )
+    unchanged_skipped = int(cfg.get("unchangedSkippedCount") or 0)
+    queried_cfg = cfg.get("qingcloudQueriedCount")
+    matched_cfg = cfg.get("pdfMatchedCount")
+
+    if items is not None:
+        total_items = len(items)
+        success_items = sum(1 for it in items if it.status == "SUCCESS")
+        failed_items = sum(1 for it in items if it.status == "FAILED")
+        skipped_items = sum(1 for it in items if it.status == "SKIPPED")
+        interrupted_items = sum(1 for it in items if it.status == "INTERRUPTED")
+        running_items = sum(1 for it in items if it.status == "RUNNING")
+        pending_items = sum(1 for it in items if it.status == "PENDING")
+
+        consistent_cnt = sum(
+            1
+            for it in items
+            if it.status == "SUCCESS"
+            and (str(it.outcome or "").upper() == "PASS")
+            and int(it.diff_count or 0) == 0
+            and int(it.issue_count or 0) == 0
+        )
+        diff_policy_cnt = max(0, success_items - consistent_cnt)
+
+        missing_or_mismatch = sum(
+            1
+            for it in items
+            if (it.status == "SKIPPED" and str(it.skip_reason or "") in _MISSING_OR_MISMATCH_SKIP_REASONS)
+            or (it.status == "FAILED" and it.started_at is None)
+        )
+        compare_started = sum(
+            1
+            for it in items
+            if it.status in {"RUNNING", "SUCCESS"}
+            or (it.status in {"FAILED", "INTERRUPTED"} and it.started_at is not None)
+        )
+        compare_failed = sum(
+            1
+            for it in items
+            if it.status == "FAILED" and it.started_at is not None
+        )
+    else:
+        total_items = int(job.total_items or 0)
+        success_items = int(job.success_items or 0)
+        failed_items = int(job.failed_items or 0)
+        skipped_items = int(job.skipped_items or 0)
+        interrupted_items = int(job.interrupted_items or 0)
+        running_items = int(job.running_items or 0)
+        pending_items = int(job.pending_items or 0)
+        consistent_cnt = int(cfg.get("consistentCount") or 0)
+        diff_policy_cnt = int(cfg.get("diffPolicyCount") or 0)
+        if consistent_cnt == 0 and diff_policy_cnt == 0 and success_items > 0:
+            consistent_cnt = success_items if int(job.diff_count or 0) == 0 else 0
+            diff_policy_cnt = max(0, success_items - consistent_cnt)
+        missing_or_mismatch = int(cfg.get("missingOrMismatchCount") or skipped_items)
+        compare_started = int(cfg.get("compareStartedCount") or (success_items + failed_items + running_items + interrupted_items))
+        compare_failed = int(cfg.get("compareFailedCount") or failed_items)
+
+    qingcloud_queried = (
+        int(queried_cfg)
+        if isinstance(queried_cfg, (int, float))
+        else (total_items + unchanged_skipped)
+    )
+    pdf_matched = (
+        int(matched_cfg)
+        if isinstance(matched_cfg, (int, float))
+        else max(0, total_items - missing_or_mismatch)
+    )
+    live_stage = str(cfg.get("currentStage") or "").strip().upper()
+    no_policies_found = False
+
+    if pub == "PENDING":
+        stage = "QUEUED"
+    elif pub == "RUNNING":
+        if live_stage in {"QUERYING_QINGCLOUD", "MATCHING_PDF", "COMPARING"}:
+            stage = live_stage
+        elif running_items > 0 or success_items > 0 or pending_items > 0:
+            stage = "COMPARING"
+        else:
+            stage = "QUERYING_QINGCLOUD"
+    elif pub == "CANCELLING":
+        stage = "CANCELLED"
+    elif pub == "CANCELLED":
+        stage = "CANCELLED"
+    elif pub == "INTERRUPTED":
+        stage = "INTERRUPTED"
+    elif pub == "FAILED":
+        stage = "FAILED"
+    elif pub == "COMPLETED_WITH_ERRORS":
+        if qingcloud_queried > 0 and success_items == 0 and failed_items == 0 and skipped_items > 0:
+            stage = "NO_MATCHED_POLICIES"
+        elif success_items > 0:
+            stage = "PARTIAL_SUCCESS"
+        else:
+            stage = "FAILED"
+    else:
+        # pub == "COMPLETED"
+        if qingcloud_queried == 0 and unchanged_skipped == 0:
+            stage = "EMPTY_NO_POLICIES"
+            no_policies_found = True
+        elif total_items > 0 and success_items == 0 and skipped_items > 0:
+            stage = "NO_MATCHED_POLICIES"
+        else:
+            stage = "COMPLETED"
+
+    return {
+        "executionMode": exec_mode,
+        "currentStage": stage,
+        "stageLabel": _STAGE_LABELS.get(stage, stage),
+        "qingcloudQueriedCount": qingcloud_queried,
+        "pdfMatchedCount": pdf_matched,
+        "compareStartedCount": compare_started,
+        "compareCompletedCount": success_items,
+        "consistentCount": consistent_cnt,
+        "diffPolicyCount": diff_policy_cnt,
+        "missingOrMismatchCount": missing_or_mismatch,
+        "compareFailedCount": compare_failed,
+        "unchangedSkippedCount": unchanged_skipped,
+        "noPoliciesFound": no_policies_found,
+    }
 
 
 def _finalize_open_job(
@@ -628,17 +800,44 @@ def recover_interrupted_jobs(session: Session, *, settings: Any | None = None) -
 
 
 def recover_stale_running_jobs(session: Session, stale_minutes: int) -> int:
-    """Close open jobs that have not updated past stale_minutes."""
+    """Close open jobs that have not updated past stale_minutes.
+
+    Uses a two-phase pattern:
+    1. Lock-free read of candidate stale job IDs so frequent GET /batch/jobs polls
+       never acquire InnoDB FOR UPDATE next-key/gap locks on active RUNNING jobs.
+    2. Only when stale candidates actually exist, lock those specific primary keys
+       (with SKIP LOCKED on dialects that support it) and finalize them.
+    """
     if stale_minutes <= 0:
         return 0
     now = _now()
     cutoff = now - timedelta(minutes=stale_minutes)
-    jobs = list(session.scalars(
+    candidate_ids = list(
+        session.scalars(
+            select(BatchJobRow.id).where(
+                BatchJobRow.status.in_(_OPEN_STATUSES),
+                BatchJobRow.updated_at < cutoff,
+            )
+        ).all()
+    )
+    if not candidate_ids:
+        return 0
+
+    bind = session.get_bind()
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+    lock_stmt = (
         select(BatchJobRow)
-        .where(BatchJobRow.status.in_(_OPEN_STATUSES), BatchJobRow.updated_at < cutoff)
-        .with_for_update()
+        .where(
+            BatchJobRow.id.in_(candidate_ids),
+            BatchJobRow.status.in_(_OPEN_STATUSES),
+            BatchJobRow.updated_at < cutoff,
+        )
         .execution_options(populate_existing=True)
-    ))
+    )
+    if dialect_name != "sqlite":
+        lock_stmt = lock_stmt.with_for_update(skip_locked=True)
+
+    jobs = list(session.scalars(lock_stmt).all())
     recovered = 0
     for job in jobs:
         last_touch = _as_utc(job.updated_at or job.created_at)

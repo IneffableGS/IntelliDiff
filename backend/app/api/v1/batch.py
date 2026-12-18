@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, time, timezone
 import json
+import logging
 from pathlib import Path
 import time as time_mod
 
@@ -22,6 +23,7 @@ from app.models.batch import (
 from app.services.audit_logs import record_audit_log
 from app.services.batch_audit import (
     add_event,
+    build_execution_summary,
     public_status,
     recover_stale_running_jobs,
     stored_statuses,
@@ -30,6 +32,7 @@ from app.services.batch_audit import (
     transition_item_status,
     transition_job_status,
 )
+from app.services.batch_pipeline import _commit_with_retry, _sqlite_write_guard
 from app.services.batch_report import build_batch_report
 from app.services.batch_runner import resolve_batch_concurrency, resume_batch_job, run_batch
 from app.services.oracle_client import (
@@ -56,7 +59,21 @@ from app.services.s3_client import (
     s3_config_gaps,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/batch")
+
+
+def _safe_recover_stale_running_jobs(session: Session, stale_minutes: int) -> int:
+    """Best-effort stale-job recovery on read endpoints; never turn transient lock contention into 503."""
+    try:
+        return recover_stale_running_jobs(session, stale_minutes)
+    except SQLAlchemyError as exc:
+        logger.warning("opportunistic recover_stale_running_jobs skipped due to transient DB error: %s", exc)
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
 
 
 def get_settings(request: Request) -> Settings:
@@ -173,6 +190,7 @@ def _job_to_api(job: BatchJobRow, items: list[BatchJobItemRow] | None = None) ->
         "rulesVersion": job.rules_version or "",
         "execVersion": getattr(job, "exec_version", "") or "1.0.0",
         "configJson": job.config_json or {},
+        "executionSummary": build_execution_summary(job, items),
         "status": public_status(job.status),
     }
     if items is not None:
@@ -191,13 +209,14 @@ def batch_health(
 ) -> dict:
     from app.services.batch_scheduler import get_next_scheduled_at
     from app.services.s3_layout import _normalize_prefix
+    from app.services.vendor_pdf_loader import check_vendor_pdf_dir
     from app.services.workbench_settings import public_settings
 
     stored = public_settings(session, settings)
     s3_ok = storage.configured()
     s3_gaps = s3_config_gaps(settings)
     pipeline_mode = (
-        str(getattr(settings, "batch_pipeline_mode", "qingcloud_mysql") or "qingcloud_mysql")
+        str(getattr(settings, "batch_pipeline_mode", "qingcloud_local") or "qingcloud_local")
         .strip()
         .upper()
     )
@@ -207,10 +226,13 @@ def batch_health(
     oracle_ok = oracle_provider.configured()
     oracle_drv_ok = oracle_provider.driver_available()
     oracle_gaps = oracle_config_gaps(settings) if not oracle_ok else []
+    vendor_dir_status = check_vendor_pdf_dir(settings.vendor_pdf_dir)
     old_mode = str(stored.get("oldSourceMode") or "LOCAL_DIR").strip().upper()
     old_dir = Path(settings.old_contract_dir)
     old_dir_ok = old_mode != "LOCAL_DIR" or (old_dir.exists() and old_dir.is_dir())
-    if pipeline_mode == "QINGCLOUD_MYSQL":
+    if pipeline_mode == "QINGCLOUD_LOCAL":
+        batch_ready = s3_ok and vendor_dir_status.ok
+    elif pipeline_mode == "QINGCLOUD_MYSQL":
         batch_ready = s3_ok and pub_email_ok and pub_email_drv_ok
     elif pipeline_mode == "QINGCLOUD_ORACLE":
         batch_ready = s3_ok and oracle_ok and oracle_drv_ok
@@ -238,7 +260,7 @@ def batch_health(
             "s3MissingFields": s3_gaps,
             "s3EndpointConfigured": bool((settings.s3_endpoint_url or "").strip()),
             "s3BucketConfigured": bool((settings.s3_bucket or "").strip()),
-            "s3QingcloudScanRoot": _normalize_prefix(settings.s3_qingcloud_scan_root) or "ppf/new/",
+            "s3QingcloudScanRoot": _normalize_prefix(settings.s3_qingcloud_scan_root) or "print-verify/inbound/new-pdf/",
             "s3QingcloudDateLayout": str(getattr(settings, "s3_qingcloud_date_layout", "day") or "day"),
             "batchTimezone": str(getattr(settings, "batch_timezone", "Asia/Shanghai") or "Asia/Shanghai"),
             "s3NewPdfRoot": settings.s3_new_pdf_root,
@@ -260,6 +282,9 @@ def batch_health(
             "oracleDriverAvailable": oracle_drv_ok,
             "oracleMissingFields": oracle_gaps,
             "oracleTarget": oracle_target_summary(settings),
+            "vendorPdfDir": settings.vendor_pdf_dir,
+            "vendorPdfDirReady": vendor_dir_status.ok,
+            "vendorPdfDirError": vendor_dir_status.message,
             "downloadedQingcloudPdfDir": settings.downloaded_qingcloud_pdf_dir,
             "downloadedNewPdfDir": settings.downloaded_new_pdf_dir,
             "batchReady": batch_ready,
@@ -298,13 +323,13 @@ def batch_check_connections(
 ) -> dict:
     operator = get_operator(request)
     pipeline_mode = (
-        str(getattr(settings, "batch_pipeline_mode", "qingcloud_mysql") or "qingcloud_mysql")
+        str(getattr(settings, "batch_pipeline_mode", "qingcloud_local") or "qingcloud_local")
         .strip()
         .lower()
     )
     probe_root = (
         settings.s3_qingcloud_scan_root
-        if pipeline_mode in {"qingcloud_mysql", "qingcloud_oracle"}
+        if pipeline_mode in {"qingcloud_local", "qingcloud_mysql", "qingcloud_oracle"}
         else settings.resolved_old_s3_root
     )
     s3_result: dict
@@ -343,7 +368,28 @@ def batch_check_connections(
                 "error": diag_msg[:500],
             }
 
-    if pipeline_mode == "qingcloud_mysql":
+    vendor_dir_result = None
+    if pipeline_mode == "qingcloud_local":
+        from app.services.vendor_pdf_loader import check_vendor_pdf_dir
+
+        pub_email_result = None
+        oracle_result = None
+        vst = check_vendor_pdf_dir(settings.vendor_pdf_dir)
+        vendor_dir_result = {
+            "ok": vst.ok,
+            "code": vst.code,
+            "directory": vst.directory,
+            "error": vst.message,
+        }
+        ready = bool(s3_result["ok"] and vst.ok)
+        audit_detail = {
+            "pipelineMode": pipeline_mode,
+            "s3Ok": bool(s3_result["ok"]),
+            "s3ErrorCode": s3_result.get("errorCode", ""),
+            "vendorPdfDirOk": vst.ok,
+            "vendorPdfDirCode": vst.code,
+        }
+    elif pipeline_mode == "qingcloud_mysql":
         pub_email_result = pub_email_provider.test_connection()
         oracle_result = None
         ready = bool(s3_result["ok"] and pub_email_result.get("ok"))
@@ -390,6 +436,7 @@ def batch_check_connections(
             "s3": s3_result,
             "pubEmail": pub_email_result,
             "oracle": oracle_result,
+            "vendorPdfDir": vendor_dir_result,
             "ready": ready,
         }
     }
@@ -465,7 +512,16 @@ def _batch_run_admitted(
         if len(policy_nos_raw) > 500:
             raise ApiError(400, "validation_error", "单次指定保单号数量不能超过 500")
         policy_nos = [item.strip() for item in policy_nos_raw if item.strip()]
-    force = bool(payload.get("force", False)) if isinstance(payload, dict) else False
+    has_manual_time_window = any(
+        val is not None and str(val).strip() != ""
+        for val in (business_date, start_time, end_time)
+    )
+    if isinstance(payload, dict) and "force" in payload and payload.get("force") is not None:
+        force = bool(payload.get("force"))
+    else:
+        # 手动跑批（「立即执行跑批」）默认全量强制重跑，不受历史对比记录、状态与去重机制限制；
+        # 定时跑批（trigger=SCHEDULE）继续保持增量去重语义。
+        force = True
     actor_body = payload.get("actor") if isinstance(payload, dict) and isinstance(payload.get("actor"), str) else ""
     operator = get_operator(request, fallback=actor_body.strip() or "manual")
     if idempotency_key is not None and len(idempotency_key) > 128:
@@ -499,31 +555,47 @@ def _batch_run_admitted(
     except SQLAlchemyError as exc:
         raise ApiError(503, "batch_persistence_failed", "数据库暂时无法保存跑批任务，请稍后重试") from exc
     cfg = job.config_json if isinstance(job.config_json, dict) else {}
-    record_audit_log(
-        session,
-        operator=operator,
-        action="TRIGGER_BATCH",
-        target_type="batch_job",
-        target_id=job.id,
-        detail={
-            "trigger": "MANUAL",
-            "status": public_status(job.status),
-            "totalItems": job.total_items,
-            "prefix": prefix or "",
-            "businessDate": cfg.get("businessDate") or "",
-            "startTime": cfg.get("startTime") or "",
-            "endTime": cfg.get("endTime") or "",
-            "batchTimezone": cfg.get("batchTimezone") or settings.batch_timezone,
-        },
-    )
+    # run_batch() has already persisted the job and (when async) spawned the background worker.
+    # Commit the audit log under the SQLite write guard + retry, and never turn a transient
+    # post-spawn audit DB error into a false 503 while the batch job is already running.
+    try:
+        with _sqlite_write_guard(session):
+            record_audit_log(
+                session,
+                operator=operator,
+                action="TRIGGER_BATCH",
+                target_type="batch_job",
+                target_id=job.id,
+                detail={
+                    "trigger": "MANUAL",
+                    "status": public_status(job.status),
+                    "totalItems": job.total_items,
+                    "prefix": prefix or "",
+                    "businessDate": cfg.get("businessDate") or "",
+                    "startTime": cfg.get("startTime") or "",
+                    "endTime": cfg.get("endTime") or "",
+                    "batchTimezone": cfg.get("batchTimezone") or settings.batch_timezone,
+                },
+            )
+            _commit_with_retry(session)
+    except SQLAlchemyError as exc:
+        logger.warning("post-trigger audit log commit failed for job=%s: %s", job.id, exc)
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
     request.app.state.last_job_id = job.id
-    items = list(
-        session.scalars(
-            select(BatchJobItemRow)
-            .where(BatchJobItemRow.job_id == job.id)
-            .order_by(BatchJobItemRow.policy_no)
-        ).all()
-    )
+    try:
+        items = list(
+            session.scalars(
+                select(BatchJobItemRow)
+                .where(BatchJobItemRow.job_id == job.id)
+                .order_by(BatchJobItemRow.policy_no)
+            ).all()
+        )
+    except SQLAlchemyError as exc:
+        logger.warning("post-trigger item list query failed for job=%s: %s", job.id, exc)
+        items = []
     return {"data": {"job": _job_to_api(job, items)}}
 
 
@@ -531,14 +603,46 @@ def _clamp_limit(limit: int, max_limit: int = 100) -> int:
     return max(1, min(limit, max_limit))
 
 
-def _parse_date(raw: str | None, *, end_of_day: bool = False) -> datetime | None:
+def _parse_date(
+    raw: str | None,
+    *,
+    end_of_day: bool = False,
+    tz_name: str | None = None,
+) -> datetime | None:
     if not raw or not raw.strip():
         return None
     try:
         parsed = datetime.strptime(raw.strip(), "%Y-%m-%d").date()
     except ValueError as exc:
         raise ApiError(400, "validation_error", f"日期格式须为 YYYY-MM-DD：{raw}") from exc
-    return datetime.combine(parsed, time.max if end_of_day else time.min, tzinfo=timezone.utc)
+    tz = timezone.utc
+    if tz_name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz = timezone.utc
+    local_dt = datetime.combine(parsed, time.max if end_of_day else time.min, tzinfo=tz)
+    return local_dt.astimezone(timezone.utc)
+
+
+def _business_date_str(job: BatchJobRow, tz_name: str) -> str:
+    cfg = job.config_json if isinstance(job.config_json, dict) else {}
+    raw_biz = str(cfg.get("businessDate") or "").strip()
+    if len(raw_biz) == 10 and raw_biz[4] == "-" and raw_biz[7] == "-":
+        return raw_biz
+    dt = job.started_at or job.created_at
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+
+        return dt.astimezone(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+    except Exception:
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
 
 
 @router.get("/jobs")
@@ -557,7 +661,7 @@ def batch_jobs(
     limit: int = Query(default=20),
     offset: int = Query(default=0),
 ) -> dict:
-    recover_stale_running_jobs(session, settings.batch_item_stale_minutes)
+    _safe_recover_stale_running_jobs(session, settings.batch_item_stale_minutes)
     stmt = select(BatchJobRow)
     aliases = stored_statuses(status)
     if aliases:
@@ -654,42 +758,205 @@ def batch_job_report(
     return {"data": {"report": report}}
 
 
+@router.get("/ledger-reports")
+def batch_ledger_reports(
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    date: str | None = Query(default=None),
+    date_from: str | None = Query(default=None, alias="dateFrom"),
+    date_to: str | None = Query(default=None, alias="dateTo"),
+    status: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=30),
+    offset: int = Query(default=0),
+) -> dict:
+    """List per-batch comparison reports for the Acceptance Ledger.
+
+    Each batch job corresponds to exactly one unified comparison report with
+    authoritative counts derived from `build_batch_report` (zero double-counting).
+    Supports single-date (`date`) and date-range (`dateFrom`/`dateTo`) filtering.
+    """
+    _safe_recover_stale_running_jobs(session, settings.batch_item_stale_minutes)
+    tz_name = str(getattr(settings, "batch_timezone", "Asia/Shanghai") or "Asia/Shanghai")
+
+    effective_from = date.strip() if (date and date.strip()) else (date_from.strip() if date_from else None)
+    effective_to = date.strip() if (date and date.strip()) else (date_to.strip() if date_to else None)
+    start_dt = _parse_date(effective_from, end_of_day=False, tz_name=tz_name)
+    end_dt = _parse_date(effective_to, end_of_day=True, tz_name=tz_name)
+    if start_dt is not None and end_dt is not None and start_dt > end_dt:
+        raise ApiError(400, "validation_error", "开始日期不能晚于结束日期")
+
+    stmt = select(BatchJobRow)
+    aliases = stored_statuses(status)
+    if aliases:
+        stmt = stmt.where(BatchJobRow.status.in_(aliases))
+    if start_dt is not None:
+        stmt = stmt.where(BatchJobRow.created_at >= start_dt)
+    if end_dt is not None:
+        stmt = stmt.where(BatchJobRow.created_at <= end_dt)
+    if q and q.strip():
+        needle = f"%{q.strip()}%"
+        matching_job_ids = select(BatchJobItemRow.job_id).where(BatchJobItemRow.policy_no.like(needle))
+        stmt = stmt.where(
+            or_(
+                BatchJobRow.id.like(needle),
+                BatchJobRow.name.like(needle),
+                BatchJobRow.actor.like(needle),
+                BatchJobRow.s3_prefix.like(needle),
+                BatchJobRow.error_summary.like(needle),
+                BatchJobRow.id.in_(matching_job_ids),
+            )
+        )
+
+    total = int(session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    clamped = _clamp_limit(limit, 100)
+    safe_offset = max(0, offset)
+    jobs = list(
+        session.scalars(
+            stmt.order_by(BatchJobRow.created_at.desc()).limit(clamped).offset(safe_offset)
+        ).all()
+    )
+
+    entries: list[dict] = []
+    agg_policies = 0
+    agg_compared = 0
+    agg_consistent = 0
+    agg_diff = 0
+    agg_abnormal = 0
+
+    for job in jobs:
+        report = build_batch_report(session, job, settings=settings, core_matrix_only=True)
+        summary = report.get("summary") or {}
+        total_pol = int(summary.get("totalPolicies") or 0)
+        compared_pol = int(summary.get("comparedPolicies") or 0)
+        consistent_pol = int(summary.get("consistentPolicies") or summary.get("passPolicies") or 0)
+        diff_pol = int(summary.get("inconsistentPolicies") or summary.get("failPolicies") or 0)
+        abnormal_pol = int(summary.get("abnormalPolicies") or 0)
+        skipped_pol = int(summary.get("skippedPolicies") or 0)
+        pending_pol = int(summary.get("pendingPolicies") or 0)
+        pass_rate = float(summary.get("passRate") if summary.get("passRate") is not None else (summary.get("consistencyRate") or 0.0))
+
+        agg_policies += total_pol
+        agg_compared += compared_pol
+        agg_consistent += consistent_pol
+        agg_diff += diff_pol
+        agg_abnormal += abnormal_pol
+
+        entries.append(
+            {
+                "jobId": job.id,
+                "name": job.name or job.id,
+                "status": public_status(job.status),
+                "trigger": job.trigger,
+                "actor": job.actor or "",
+                "businessDate": _business_date_str(job, tz_name),
+                "createdAt": _iso(job.created_at),
+                "startedAt": _iso(job.started_at),
+                "finishedAt": _iso(job.finished_at),
+                "durationMs": int(job.duration_ms or 0),
+                "errorSummary": job.error_summary or "",
+                "summary": {
+                    "totalPolicies": total_pol,
+                    "comparedPolicies": compared_pol,
+                    "consistentPolicies": consistent_pol,
+                    "diffPolicies": diff_pol,
+                    "abnormalPolicies": abnormal_pol,
+                    "reviewRequiredPolicies": int(summary.get("reviewRequiredPolicies") or 0),
+                    "incompletePolicies": int(summary.get("incompletePolicies") or 0),
+                    "failedPolicies": int(summary.get("failedPolicies") or 0),
+                    "interruptedPolicies": int(summary.get("interruptedPolicies") or 0),
+                    "skippedPolicies": skipped_pol,
+                    "pendingPolicies": pending_pol,
+                    "passRate": pass_rate,
+                    "totalCoreFieldsChecked": int(summary.get("totalCoreFieldsChecked") or 0),
+                    "diffCoreFields": int(summary.get("diffCoreFields") or 0),
+                },
+                "reportUrl": f"/api/v1/batch/jobs/{job.id}/ledger-report",
+                "jsonReportUrl": f"/api/v1/batch/jobs/{job.id}/report",
+            }
+        )
+
+    agg_pass_rate = round((agg_consistent / agg_compared) * 100.0, 2) if agg_compared > 0 else 0.0
+    return {
+        "data": {
+            "reports": entries,
+            "total": total,
+            "limit": clamped,
+            "offset": safe_offset,
+            "overview": {
+                "batchCount": len(entries),
+                "totalPolicies": agg_policies,
+                "comparedPolicies": agg_compared,
+                "consistentPolicies": agg_consistent,
+                "diffPolicies": agg_diff,
+                "abnormalPolicies": agg_abnormal,
+                "passRate": agg_pass_rate,
+            },
+        }
+    }
+
+
 @router.get("/jobs/{job_id}/ledger-report")
 def batch_job_ledger_report(
     job_id: str,
     request: Request,
+    inline: bool = Query(default=False),
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ):
-    from app.services.records import get_record
+    from sqlalchemy.orm import defer
+
+    from app.models.records import VerificationRecordRow
+    from app.services.records import _resolved_verify_engine
     from app.services.report_export import build_batch_ledger_html
 
     job = session.get(BatchJobRow, job_id)
     if job is None:
         raise ApiError(404, "not_found", "未找到批量任务")
-    report = build_batch_report(session, job, settings=settings)
+    report = build_batch_report(session, job, settings=settings, core_matrix_only=True)
+    record_ids = sorted(
+        {
+            str(pol.get("verificationRecordId") or "").strip()
+            for pol in (report.get("policies") or [])
+            if str(pol.get("verificationRecordId") or "").strip()
+        }
+    )
     records_by_id: dict[str, dict] = {}
-    for pol in report.get("policies") or []:
-        rid = str(pol.get("verificationRecordId") or "").strip()
-        if rid and rid not in records_by_id:
-            rec = get_record(session, rid, include_deleted=True)
-            if rec is not None:
-                records_by_id[rid] = rec
+    if record_ids:
+        rec_rows = list(
+            session.scalars(
+                select(VerificationRecordRow)
+                .where(VerificationRecordRow.id.in_(record_ids))
+                .options(
+                    defer(VerificationRecordRow.compare_diffs_snapshot),
+                    defer(VerificationRecordRow.v31_contract_json),
+                )
+            ).all()
+        )
+        for row in rec_rows:
+            records_by_id[row.id] = {
+                "id": row.id,
+                "reviewer": row.reviewer,
+                "verifyEngine": _resolved_verify_engine(row),
+                "roundNo": int(getattr(row, "round_no", None) or 1),
+                "checksSnapshot": list(row.checks_snapshot or []),
+            }
     content = build_batch_ledger_html(settings, report, records_by_id=records_by_id)
     safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
     record_audit_log(
         session,
         operator=get_operator(request),
-        action="EXPORT_BATCH_LEDGER_REPORT",
+        action="VIEW_BATCH_LEDGER_REPORT" if inline else "EXPORT_BATCH_LEDGER_REPORT",
         target_type="batch_job",
         target_id=job.id,
-        detail={"policyCount": len(report.get("policies") or []), "format": "html"},
+        detail={"policyCount": len(report.get("policies") or []), "format": "html", "inline": inline},
     )
+    disposition = "inline" if inline else "attachment"
     return Response(
         content=content,
         media_type="text/html; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="batch_ledger_report_{safe_id}.html"'
+            "Content-Disposition": f'{disposition}; filename="batch_ledger_report_{safe_id}.html"'
         },
     )
 

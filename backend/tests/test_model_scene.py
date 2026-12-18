@@ -146,9 +146,9 @@ def assert_matrix_http(event):
     assert body["domainCode"] == "matrix-text"
     assert body["version"] == "1.0"
     assert body["userInfo"] == {"userId": 1, "appId": "fixture-app", "businessId": 1, "orgId": 1, "channelId": 1}
-    assert len(body["promptParams"]) == 4
+    assert len(body["promptParams"]) == 3
     params = {p["key"]: p["value"] for p in body["promptParams"]}
-    assert set(params) == {"taskType", "title", "articleContent", "articleRefineContentLength"}
+    assert set(params) == {"taskType", "title", "articleContent"}
     assert params["taskType"] == "audit"
     assert "NON_MATRIX_MARKER" not in json.dumps(body)
     parsed = json.loads(params["articleContent"].rsplit("\n", 1)[-1])
@@ -559,7 +559,7 @@ def test_http_401_captures_upstream_code_trace_and_probe_header_ab(monkeypatch):
             monkeypatch.setenv("MODEL_CLIENT_SEC", "s-test")
             monkeypatch.setenv("MODEL_DOMAIN_AUDIT", "dyptcj-test")
             monkeypatch.setenv("MODEL_VERSION", "1.0")
-            monkeypatch.delenv("MODEL_SEND_APP_ID_HEADER", raising=False)
+            monkeypatch.setenv("MODEL_SEND_APP_ID_HEADER", "true")
             model_scene.clear_token_cache()
 
             report = model_scene.diagnose_ai_base(include_live_probe=True)
@@ -628,3 +628,100 @@ def test_ai_invocations_persist_in_db_and_probe_endpoint_works(scene_server, tmp
         glogs = client.get("/api/v1/governance/ai-logs?limit=20")
         assert glogs.status_code == 200
         assert glogs.json()["data"]["total"] >= 2
+
+
+def test_scene_call_http_401_auto_falls_back_to_token_only_header(monkeypatch):
+    """When gateway rejects appId header with HTTP 401, production review_matrix auto-recovers with token-only header."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import re
+
+    seen_scene_app_id_headers: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length) if length else b"{}"
+            body = json.loads(raw_body.decode("utf-8"))
+            if self.path == "/api/getToken":
+                raw = json.dumps({"code": 1, "data": {"token": "tok-live-1", "appId": "aikb", "ttl": 3600}}).encode()
+                self.send_response(200)
+            else:
+                seen_scene_app_id_headers.append(self.headers.get("appId"))
+                if self.headers.get("appId"):
+                    raw = json.dumps({"code": 401, "message": "UNAUTHORIZED"}).encode()
+                    self.send_response(401)
+                else:
+                    article = next(p["value"] for p in body["promptParams"] if p["key"] == "articleContent")
+                    mref = re.search(r'"matrixRef":"([a-f0-9]{24})"', article).group(1)
+                    content = json.dumps({
+                        "matrixRef": mref,
+                        "verdict": "FAIL",
+                        "summary": "保额不一致",
+                        "fieldFindings": [{"fieldKey": "Amnt", "result": "NEW_PLATFORM_ERR", "note": "差异"}],
+                    })
+                    raw = json.dumps({"code": 1, "data": {"content": content}}).encode()
+                    self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setenv("MODEL_BASE_URL", f"http://127.0.0.1:{port}/api/domain/call/")
+        monkeypatch.delenv("MODEL_TOKEN_URL", raising=False)
+        monkeypatch.setenv("MODEL_APP_ID", "rizecore-aip")
+        monkeypatch.setenv("MODEL_CLIENT_KEY", "k1")
+        monkeypatch.setenv("MODEL_CLIENT_SEC", "s1")
+        monkeypatch.setenv("MODEL_DOMAIN_AUDIT", "dyptcj81796726753704")
+        monkeypatch.setenv("MODEL_VERSION", "1.0")
+        monkeypatch.setenv("MODEL_SEND_APP_ID_HEADER", "true")
+        model_scene.clear_token_cache()
+
+        # First call: tries appId header (401) -> refreshes token (401) -> falls back to token-only (200)
+        res1 = model_scene.review_matrix(matrix(), stage="matrix_review")
+        assert res1["verdict"] == "FAIL"
+        assert seen_scene_app_id_headers[-1] is None
+
+        # Second call: remembers token-only preference immediately without hitting 401
+        before = len(seen_scene_app_id_headers)
+        res2 = model_scene.review_matrix(matrix(), stage="final_verify")
+        assert res2["verdict"] == "FAIL"
+        assert seen_scene_app_id_headers[before:] == [None]
+    finally:
+        server.shutdown()
+        t.join()
+        model_scene.clear_token_cache()
+
+
+def test_prompt_params_strictly_match_scene_audit_template_placeholders(monkeypatch):
+    """Default promptParams keys must exactly match placeholders in backend/app/prompts/scenes/audit.txt."""
+    import pathlib
+    import re
+
+    monkeypatch.delenv("MODEL_INCLUDE_CONTENT_LENGTH_PARAM", raising=False)
+    scene_tpl = (
+        pathlib.Path(__file__).resolve().parents[1] / "app" / "prompts" / "scenes" / "audit.txt"
+    ).read_text(encoding="utf-8")
+    tpl_placeholders = set(re.findall(r"\{([A-Za-z0-9_]+)\}", scene_tpl))
+    params = model_scene._matrix_params(matrix(), "a" * 24)
+    sent_keys = {p["key"] for p in params}
+    assert sent_keys == tpl_placeholders == {"taskType", "title", "articleContent"}
+    assert len(params) == 3
+
+    # Optional legacy opt-in still appends articleRefineContentLength when explicitly enabled
+    monkeypatch.setenv("MODEL_INCLUDE_CONTENT_LENGTH_PARAM", "true")
+    monkeypatch.setenv("MODEL_CONTENT_LENGTH", "6000")
+    legacy_params = model_scene._matrix_params(matrix(), "a" * 24)
+    assert {p["key"] for p in legacy_params} == {
+        "taskType",
+        "title",
+        "articleContent",
+        "articleRefineContentLength",
+    }

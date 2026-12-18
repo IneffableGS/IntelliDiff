@@ -68,6 +68,7 @@ def _oracle_settings(tmp_path: Path, **overrides) -> Settings:
         "s3_secret_access_key": "sk",
         "s3_bucket": "policy-bucket",
         "s3_prefix": "pdf-verify/",
+        "s3_qingcloud_scan_root": "ppf/new/",
         "s3_old_pdf_root": "pdf/old/",
         "oracle_host": "10.0.15.115",
         "oracle_port": 1521,
@@ -484,7 +485,7 @@ def test_qingcloud_oracle_e2e_api_healing_and_resume(tmp_path: Path, monkeypatch
         # Now add P202611002 in Oracle -> Run 2 skips unchanged P202611001 & P202611003, heals P202611002
         fake_oracle.add_record("P202611002", "https://edor.example.com/P202611002.pdf")
         target_downloads.clear()
-        r2 = client.post("/api/v1/batch/jobs", json={})
+        r2 = client.post("/api/v1/batch/jobs", json={"force": False})
         assert r2.status_code == 200, r2.text
         job2 = r2.json()["data"]["job"]
         assert job2["status"] == "COMPLETED"
@@ -516,7 +517,7 @@ def test_qingcloud_oracle_e2e_api_healing_and_resume(tmp_path: Path, monkeypatch
         fake_s3.put(f"{day_prefix}/b/P202611001.pdf", new_pdf_1)
         fake_oracle.add_record("P202611003", "https://edor.example.com/P202611003.pdf", row_id="R4")
         target_downloads.clear()
-        r4 = client.post("/api/v1/batch/jobs", json={})
+        r4 = client.post("/api/v1/batch/jobs", json={"force": False})
         assert r4.status_code == 200, r4.text
         job4 = r4.json()["data"]["job"]
         assert job4["configJson"]["unchangedSkippedCount"] == 1
@@ -623,7 +624,7 @@ def test_process_pool_worker_downloads_via_http_and_compares(tmp_path: Path):
             )
             # ADR-02 / Track S2: loopback 127.0.0.1 is unoverridably blocked by SSRF hard blacklist
             # inside the spawned worker process (never weakened for tests).
-            assert job.status == "COMPLETED_WITH_ERRORS"
+            assert job.status == "FAILED"
             assert len(items) == 1
             assert items[0].status == "FAILED"
             assert any(k in (items[0].error_message or "") for k in ("SSRF", "环回", "禁止", "127.0.0.1"))

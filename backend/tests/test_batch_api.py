@@ -44,8 +44,8 @@ def test_batch_run_scans_hourly_ppf_paths(tmp_path):
         assert not fake.exists("pdf-verify/2026/11/18/PN1/new-platform.pdf")
         assert fake.exists("ppf/new/2026/11/18/10/PN2.pdf")
 
-        # Second run with unchanged files skips PN1 automatically (only unpaired PN2 remains)
-        ran2 = client.post("/api/v1/batch/run", json={"prefix": "ppf/new/2026/11/18/"})
+        # Incremental run (force=False) with unchanged files skips PN1 automatically (only unpaired PN2 remains)
+        ran2 = client.post("/api/v1/batch/run", json={"prefix": "ppf/new/2026/11/18/", "force": False})
         assert ran2.status_code == 200, ran2.text
         job2 = ran2.json()["data"]["job"]
         assert job2["configJson"]["unchangedSkippedCount"] == 1

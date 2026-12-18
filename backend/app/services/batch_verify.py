@@ -245,7 +245,18 @@ def build_verification_payload_from_files(
 
         doc_type = str(compare_result.get("documentType") or document_type or "policy_contract")
         doc_identity = compare_result.get("documentIdentity") if isinstance(compare_result.get("documentIdentity"), dict) else {}
-        doc_key = str(doc_identity.get("documentKey") or policy_no).strip() or policy_no
+        raw_doc_key = str(doc_identity.get("documentKey") or "").strip()
+        if doc_type == "policy_contract" and policy_no:
+            doc_key = policy_no
+        elif raw_doc_key and raw_doc_key.lower() not in {
+            "old-platform",
+            "old-platform.pdf",
+            "new-platform",
+            "new-platform.pdf",
+        }:
+            doc_key = raw_doc_key
+        else:
+            doc_key = policy_no
 
         checks = [c for c in (compare_result.get("coreChecks") or []) if isinstance(c, dict)]
         meta = compare_result.get("coreChecksMeta") or {}

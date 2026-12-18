@@ -17,7 +17,7 @@ import re
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.core.config import Settings
 from app.models.batch import BatchJobFindingRow, BatchJobItemRow, BatchJobRow
@@ -39,6 +39,11 @@ REPORT_SCOPE = "unified_final_verdict"
 REPORT_SCOPE_RULE = (
     "全局统一最终裁决口径（FAIL > INCOMPLETE > REVIEW_REQUIRED > PASS）："
     "核心字段、全文高风险差异与覆盖度完整性共同决定最终裁决与告警等级"
+)
+CORE_MATRIX_REPORT_SCOPE = "core_matrix_only"
+CORE_MATRIX_REPORT_SCOPE_RULE = (
+    "台账报告严格限定为核心核验矩阵中定义的字段及其对比结果，"
+    "不混入非核心字段、全文差异或其他核验通道结果"
 )
 
 _CONSISTENT_CHECK_STATUSES = frozenset(
@@ -232,6 +237,69 @@ def build_single_policy_result_payload(
     return enriched
 
 
+def _evaluate_core_matrix_fallback_from_findings(
+    findings: list[BatchJobFindingRow],
+    *,
+    focus_fields: list[str],
+) -> dict[str, Any]:
+    """Core-matrix-only fallback when VerificationRecordRow is missing."""
+    focus_set = set(focus_fields)
+    core_findings = [
+        f
+        for f in findings
+        if (f.section or "") == "核心保单字段"
+        or (isinstance(f.position_json, dict) and f.position_json.get("source") == "core_field_check")
+    ]
+    if focus_set and any((f.field_key or "") in focus_set for f in core_findings):
+        core_findings = [f for f in core_findings if (f.field_key or "") in focus_set]
+
+    synthetic_checks: list[dict[str, Any]] = []
+    for f in core_findings:
+        exempted = (f.status or "open") == "exempted"
+        raw_status = str(
+            (f.position_json or {}).get("status")
+            if isinstance(f.position_json, dict)
+            else ""
+        ) or "BOTH_DIFF"
+        synthetic_checks.append(
+            {
+                "fieldKey": f.field_key or "",
+                "fieldLabel": f.field_label or f.field_key or "",
+                "oldPdfValue": f.old_value or "",
+                "newPdfValue": f.new_value or "",
+                "status": raw_status,
+                "exempted": exempted,
+                "oldPage": f.old_page,
+                "newPage": f.new_page,
+                "note": f.basis or "",
+            }
+        )
+
+    core_eval = evaluate_core_field_verdict(
+        synthetic_checks,
+        focus_fields=focus_fields,
+        require_core_checks=True,
+    )
+    cfv = core_eval["coreFieldVerdict"]
+    return {
+        "reportScope": CORE_MATRIX_REPORT_SCOPE,
+        "scopeRule": CORE_MATRIX_REPORT_SCOPE_RULE,
+        "coreFieldVerdict": cfv,
+        "documentVerdict": cfv,
+        "finalVerdict": cfv,
+        "finalVerdictLabel": core_eval["verdictLabel"],
+        "alertLevel": alert_level_for_verdict(cfv),
+        "verdictReasons": list(core_eval["reasons"]),
+        "consistent": core_eval["consistent"],
+        "verdict": core_eval["verdict"],
+        "verdictLabel": core_eval["verdictLabel"],
+        "focusFields": core_eval["focusFields"],
+        "coreFieldSummary": core_eval["coreFieldSummary"],
+        "coreFields": core_eval["coreFields"],
+        "diffCoreFields": core_eval["diffCoreFields"],
+    }
+
+
 def build_batch_report(
     session: Session,
     job: BatchJobRow,
@@ -239,8 +307,15 @@ def build_batch_report(
     items: list[BatchJobItemRow] | None = None,
     settings: Settings | None = None,
     focus_fields: list[str] | None = None,
+    core_matrix_only: bool = False,
 ) -> dict[str, Any]:
-    """Build the standardized core-fields-only JSON report for a batch job."""
+    """Build the standardized JSON report for a batch job.
+
+    When `core_matrix_only=True` (used by Acceptance Ledger endpoints and HTML ledger
+    reports), output and verdicts are strictly restricted to the core comparison matrix
+    and heavy non-core JSON blobs (`pdf_compare_tasks.result_json`,
+    `verification_records.compare_diffs_snapshot`, `v31_contract_json`) are never loaded.
+    """
     resolved_items = (
         list(items)
         if items is not None
@@ -265,39 +340,51 @@ def build_batch_report(
     ]
     records_by_id: dict[str, VerificationRecordRow] = {}
     if record_ids:
-        rec_rows = list(
-            session.scalars(
-                select(VerificationRecordRow).where(VerificationRecordRow.id.in_(record_ids))
-            ).all()
-        )
+        rec_stmt = select(VerificationRecordRow).where(VerificationRecordRow.id.in_(record_ids))
+        if core_matrix_only:
+            rec_stmt = rec_stmt.options(
+                defer(VerificationRecordRow.compare_diffs_snapshot),
+                defer(VerificationRecordRow.v31_contract_json),
+            )
+        rec_rows = list(session.scalars(rec_stmt).all())
         records_by_id = {row.id: row for row in rec_rows}
 
-    task_ids = sorted(
-        {
-            tid
-            for tid in (
-                [getattr(item, "compare_task_id", None) for item in resolved_items]
-                + [getattr(rec, "compare_task_id", None) for rec in records_by_id.values()]
-            )
-            if tid
-        }
-    )
     tasks_by_id: dict[str, PdfCompareTaskRow] = {}
-    if task_ids:
-        task_rows = list(
-            session.scalars(
-                select(PdfCompareTaskRow).where(PdfCompareTaskRow.id.in_(task_ids))
-            ).all()
+    if not core_matrix_only:
+        task_ids = sorted(
+            {
+                tid
+                for tid in (
+                    [getattr(item, "compare_task_id", None) for item in resolved_items]
+                    + [getattr(rec, "compare_task_id", None) for rec in records_by_id.values()]
+                )
+                if tid
+            }
         )
-        tasks_by_id = {row.id: row for row in task_rows}
+        if task_ids:
+            task_rows = list(
+                session.scalars(
+                    select(PdfCompareTaskRow).where(PdfCompareTaskRow.id.in_(task_ids))
+                ).all()
+            )
+            tasks_by_id = {row.id: row for row in task_rows}
 
-    success_item_ids = [item.id for item in resolved_items if item.status == "SUCCESS"]
+    if core_matrix_only:
+        # Only need findings fallback for SUCCESS items missing a VerificationRecordRow
+        fallback_item_ids = [
+            item.id
+            for item in resolved_items
+            if item.status == "SUCCESS" and (item.verification_record_id or "") not in records_by_id
+        ]
+    else:
+        fallback_item_ids = [item.id for item in resolved_items if item.status == "SUCCESS"]
+
     findings_by_item: dict[str, list[BatchJobFindingRow]] = {}
-    if success_item_ids:
+    if fallback_item_ids:
         finding_rows = list(
             session.scalars(
                 select(BatchJobFindingRow).where(
-                    BatchJobFindingRow.item_id.in_(success_item_ids)
+                    BatchJobFindingRow.item_id.in_(fallback_item_ids)
                 )
             ).all()
         )
@@ -332,7 +419,34 @@ def build_batch_report(
             task_row = tasks_by_id.get(task_id) if task_id else None
             item_findings = findings_by_item.get(item.id, [])
 
-            if rec is not None and isinstance(rec.checks_snapshot, list):
+            if core_matrix_only:
+                if rec is not None and isinstance(rec.checks_snapshot, list):
+                    core_eval = evaluate_core_field_verdict(
+                        rec.checks_snapshot,
+                        focus_fields=resolved_focus,
+                        require_core_checks=True,
+                    )
+                    cfv = core_eval["coreFieldVerdict"]
+                    ev = {
+                        "coreFieldVerdict": cfv,
+                        "documentVerdict": cfv,
+                        "finalVerdict": cfv,
+                        "finalVerdictLabel": core_eval["verdictLabel"],
+                        "alertLevel": alert_level_for_verdict(cfv),
+                        "verdictReasons": list(core_eval["reasons"]),
+                        "consistent": core_eval["consistent"],
+                        "verdict": core_eval["verdict"],
+                        "verdictLabel": core_eval["verdictLabel"],
+                        "coreFieldSummary": core_eval["coreFieldSummary"],
+                        "coreFields": core_eval["coreFields"],
+                        "diffCoreFields": core_eval["diffCoreFields"],
+                    }
+                else:
+                    ev = _evaluate_core_matrix_fallback_from_findings(
+                        item_findings,
+                        focus_fields=resolved_focus,
+                    )
+            elif rec is not None and isinstance(rec.checks_snapshot, list):
                 compare_result = (
                     task_row.result_json
                     if task_row is not None and isinstance(task_row.result_json, dict)
@@ -500,6 +614,12 @@ def build_batch_report(
 
     non_pass_policies = fail_policies + incomplete_policies + review_required_policies
     compared_policies = pass_policies + non_pass_policies
+    abnormal_policies = (
+        review_required_policies
+        + incomplete_policies
+        + failed_policies
+        + interrupted_policies
+    )
     consistency_rate = (
         round((consistent_policies / compared_policies) * 100.0, 2)
         if compared_policies > 0
@@ -508,8 +628,8 @@ def build_batch_report(
 
     return {
         "reportVersion": REPORT_VERSION,
-        "reportScope": REPORT_SCOPE,
-        "scopeRule": REPORT_SCOPE_RULE,
+        "reportScope": CORE_MATRIX_REPORT_SCOPE if core_matrix_only else REPORT_SCOPE,
+        "scopeRule": CORE_MATRIX_REPORT_SCOPE_RULE if core_matrix_only else REPORT_SCOPE_RULE,
         "generatedAt": _iso(datetime.now(timezone.utc)),
         "job": {
             "id": job.id,
@@ -537,6 +657,7 @@ def build_batch_report(
             "failPolicies": fail_policies,
             "incompletePolicies": incomplete_policies,
             "reviewRequiredPolicies": review_required_policies,
+            "abnormalPolicies": abnormal_policies,
             "p1AlertPolicies": p1_alert_policies,
             "p2AlertPolicies": p2_alert_policies,
             "failedPolicies": failed_policies,
@@ -544,10 +665,12 @@ def build_batch_report(
             "skippedPolicies": skipped_policies,
             "pendingPolicies": pending_policies,
             "consistencyRate": consistency_rate,
+            "passRate": consistency_rate,
             "totalCoreFieldsChecked": total_core_checked,
             "matchedCoreFields": total_core_matched,
             "exemptedCoreFields": total_core_exempted,
             "diffCoreFields": total_core_diff,
+            "totalCoreFieldsDiff": total_core_diff,
         },
         "policies": policies,
     }

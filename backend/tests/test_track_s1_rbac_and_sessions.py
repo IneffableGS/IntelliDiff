@@ -67,8 +67,8 @@ def test_every_registered_api_v1_route_is_covered_by_rbac_policy(tmp_path: Path,
     app = _build_s1_app(tmp_path, monkeypatch)
     discovered = _discover_api_v1_routes(app)
 
-    # Exact deduplicated route count: 79 baseline + 2 E0 + 5 S1 + 8 L1 governance + 8 P1A compare + 1 batch ledger report = 103
-    assert len(discovered) == 103
+    # Exact deduplicated route count: 79 baseline + 2 E0 + 5 S1 + 8 L1 governance + 8 P1A compare + 2 batch ledger report = 104
+    assert len(discovered) == 104
 
     unmatched: list[tuple[str, str]] = []
     public_routes: list[tuple[str, str]] = []

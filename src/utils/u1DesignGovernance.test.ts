@@ -56,6 +56,7 @@ test('Phase 2-3 governance: AppShell + SidebarNav expose all 6 active format rou
   assert.ok(sidebarSrc.includes('w-[248px]'), 'SidebarNav mobile drawer width must match DESIGN.md (248px)');
   assert.ok(!sidebarSrc.includes('PDF 引擎 v3.1 已就绪'), 'SidebarNav must not hardcode engine readiness without backend capability status');
   assert.ok(!sidebarSrc.includes('engineStatusText'), 'SidebarNav must not embed engine connection status in sidebar footer (belongs in System Diagnostics)');
+  assert.ok(!sidebarSrc.includes('wb-sidebar-landscape'), 'Business workbench SidebarNav must not mount login-style landscape wallpaper overlays');
   assert.ok(!appSrc.includes('<DirectoryFooter'), 'App.tsx must not mount retired website-style DirectoryFooter on workbench pages');
 
   const noHeadingBadgeFiles = [
@@ -64,6 +65,7 @@ test('Phase 2-3 governance: AppShell + SidebarNav expose all 6 active format rou
     'src/components/AiObservabilityPanel.tsx',
     'src/components/EngineV31AuditPanel.tsx',
     'src/components/AuditLogsModal.tsx',
+    'src/components/AuditLogsView.tsx',
     'src/components/MethodologyGuide.tsx',
     'src/components/TaskCenterPanel.tsx',
     'src/components/HelpCenterPanel.tsx',

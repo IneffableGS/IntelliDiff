@@ -97,7 +97,9 @@ _MYSQL_COLUMNS: list[tuple[str, str, str]] = [
 
 REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("batch_jobs", "ix_batch_jobs_created_at", "created_at"),
+    ("verification_records", "ix_verification_records_created_at", "created_at"),
     ("verification_records", "ix_verification_records_deleted_at", "deleted_at"),
+    ("verification_records", "ix_verification_records_deleted_created", "deleted_at, created_at"),
     ("verification_records", "ix_verification_records_previous_record_id", "previous_record_id"),
     ("verification_records", "ix_verification_records_document_type", "document_type"),
     ("verification_records", "ix_verification_records_document_key", "document_key"),
@@ -403,17 +405,8 @@ def _backfill_round_chains(conn) -> None:  # noqa: ANN001
 
 
 def ensure_schema(engine: Engine) -> None:
-    # 导入后表才注册到 Base.metadata。
-    from app.models.audit import AuditLogRow  # noqa: F401
-    from app.models.batch import (  # noqa: F401
-        BatchJobEventRow,
-        BatchJobFindingRow,
-        QingcloudPdfDownloadRow,
-    )
-    from app.models.governance import IgnoreRuleRow  # noqa: F401
-    from app.models.pdf_compare import PdfCompareTaskRow  # noqa: F401
-    from app.models.roadmap import RoadmapEntryRow  # noqa: F401
-    from app.models.workbench_settings import WorkbenchSettingsRow  # noqa: F401
+    # 导入后所有 ORM 表才注册到 Base.metadata。
+    register_all_models(Base)
 
     Base.metadata.create_all(bind=engine)
     dialect = engine.dialect.name

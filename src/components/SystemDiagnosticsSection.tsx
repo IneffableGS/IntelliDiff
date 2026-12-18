@@ -263,7 +263,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
 
       {/* 3-Column Live Health Summary */}
       <div className="wb-hairline-grid grid grid-cols-1 md:grid-cols-3">
-        <div className="wb-hairline-cell space-y-1.5">
+        <div className="wb-hairline-cell p-4 sm:p-5 space-y-1.5">
           <div className="wb-meta">后端 API 服务</div>
           <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink-900">
             {apiHealth.ok ? (
@@ -276,7 +276,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
           <div className="wb-meta text-[12.5px]">{apiHealth.detail}</div>
         </div>
 
-        <div className="wb-hairline-cell space-y-1.5">
+        <div className="wb-hairline-cell p-4 sm:p-5 space-y-1.5">
           <div className="wb-meta">多格式引擎注册表</div>
           <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink-900">
             {capState === 'live' ? (
@@ -299,7 +299,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
           </div>
         </div>
 
-        <div className="wb-hairline-cell space-y-1.5">
+        <div className="wb-hairline-cell p-4 sm:p-5 space-y-1.5">
           <div className="wb-meta">只读 AI 辅助基座</div>
           <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink-900">
             {visionHealth.configured && !visionHealth.circuitOpen ? (
@@ -343,7 +343,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
               {aiProbeReport.steps.map((step) => (
                 <div
                   key={step.id}
-                  className="bg-white/90 border border-border-subtle px-3.5 py-2.5 space-y-1"
+                  className="bg-white/90 border border-border-subtle rounded-[3px] px-3.5 py-2.5 space-y-1"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-900">
@@ -367,7 +367,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
                   </div>
                   <div className="text-[12.5px] text-ink-700 break-words">{step.detail}</div>
                   {step.hint && (
-                    <div className="text-[12.5px] text-ink-800 bg-surface-1 border border-border-subtle px-2.5 py-1.5 leading-relaxed">
+                    <div className="text-[12.5px] text-ink-800 bg-surface-1 border border-border-subtle rounded-[2px] px-2.5 py-1.5 leading-relaxed">
                       <span className="font-semibold text-brand-700">排查建议：</span>
                       {step.hint}
                     </div>
@@ -398,7 +398,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
                 key={key}
                 type="button"
                 onClick={() => setAiLogFilter(key)}
-                className={`h-7 px-2.5 text-[12px] rounded-[2px] border transition-colors ${
+                className={`h-7 px-2.5 text-[12px] rounded-[3px] border transition-colors ${
                   aiLogFilter === key
                     ? 'bg-brand-50 text-brand-700 border-brand-200 font-semibold'
                     : 'bg-white/70 text-ink-600 border-border-subtle hover:text-ink-900'
@@ -414,7 +414,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
             暂无符合条件的 AI 调用记录。点击上方「实测 AI 基座连通性」或执行一次双版对比/终验后，所有成功、失败与降级记录将持久化展示于此。
           </div>
         ) : (
-          <div className="overflow-x-auto border border-border-subtle">
+          <div className="overflow-x-auto border border-border-subtle rounded-[3px]">
             <table className="wb-table w-full text-left border-collapse text-[12.5px]">
               <thead>
                 <tr className="border-b border-border-strong bg-surface-2/70 text-ink-600">
@@ -496,7 +496,7 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
             暂未获取到引擎注册表数据，请确认后端服务已启动并点击「重新探测」。
           </div>
         ) : (
-          <div className="overflow-x-auto border border-border-subtle">
+          <div className="overflow-x-auto border border-border-subtle rounded-[3px]">
             <table className="wb-table w-full text-left border-collapse text-[13px]">
               <thead>
                 <tr className="border-b border-border-strong bg-surface-2/70 text-[12.5px] text-ink-600">

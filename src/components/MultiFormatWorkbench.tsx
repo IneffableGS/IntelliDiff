@@ -916,7 +916,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
                     type="button"
                     title={tpl.description}
                     onClick={() => applyPrefsPatch(tpl.apply)}
-                    className="px-2 py-0.5 text-[12px] border border-border-strong/80 bg-white/70 hover:border-brand-600 hover:text-brand-700 text-ink-700 rounded-[2px] transition-colors"
+                    className="px-2.5 py-1 text-[12px] border border-border-strong/80 bg-white/75 hover:border-brand-600 hover:text-brand-700 text-ink-700 rounded-[3px] transition-colors"
                   >
                     {tpl.label}
                   </button>

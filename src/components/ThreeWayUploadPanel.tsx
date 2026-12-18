@@ -56,7 +56,7 @@ function UploadProgress({
         <span className="wb-num text-[12px] font-medium text-ink-900">{percent}%</span>
       </div>
       <div
-        className="wb-upload-track h-2 overflow-hidden rounded-none"
+        className="wb-upload-track h-2 overflow-hidden rounded-[2px]"
         role="progressbar"
         aria-valuemin={0}
         aria-valuemax={100}
@@ -64,7 +64,7 @@ function UploadProgress({
         aria-label={label}
       >
         <span
-          className="wb-upload-fill block h-full rounded-none transition-[width] duration-200"
+          className="wb-upload-fill block h-full rounded-[2px] transition-[width] duration-200"
           style={{ width: `${percent}%` }}
         />
       </div>

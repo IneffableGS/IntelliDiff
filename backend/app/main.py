@@ -452,7 +452,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(SQLAlchemyError)
     async def database_error(_request: Request, exc: SQLAlchemyError) -> JSONResponse:
-        logger.error("database request failed exception=%s", type(exc).__name__)
+        orig = getattr(exc, "orig", None)
+        logger.error(
+            "database request failed path=%s exception=%s orig=%s",
+            _request.url.path,
+            type(exc).__name__,
+            f"{type(orig).__name__}{getattr(orig, 'args', '')}" if orig is not None else "-",
+        )
         return await api_error(
             _request, ApiError(503, "database_unavailable", "数据库暂不可用，请稍后重试或联系管理员")
         )

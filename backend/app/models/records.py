@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text
+from sqlalchemy import Index, JSON, DateTime, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -10,9 +10,12 @@ class Base(DeclarativeBase):
 
 class VerificationRecordRow(Base):
     __tablename__ = "verification_records"
+    __table_args__ = (
+        Index("ix_verification_records_deleted_created", "deleted_at", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     policy_no: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     document_type: Mapped[str] = mapped_column(

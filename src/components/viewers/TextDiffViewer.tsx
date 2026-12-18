@@ -107,7 +107,7 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('side-by-side')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border rounded-[3px] transition-colors ${
               viewMode === 'side-by-side'
                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -119,7 +119,7 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('unified')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium border rounded-[3px] transition-colors ${
               viewMode === 'unified'
                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -130,7 +130,7 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
           </button>
         </div>
 
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer select-none">
+        <label className="inline-flex items-center gap-1.5 text-[12px] text-slate-700 cursor-pointer select-none">
           <input
             type="checkbox"
             checked={onlyDiffs}
@@ -142,7 +142,7 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
       </div>
 
       {previewTruncated && (
-        <div className="px-3 py-1.5 text-[11px] bg-amber-50 border-b border-amber-200 text-amber-900">
+        <div className="px-3 py-1.5 text-[12px] bg-amber-50 border-b border-amber-200 text-amber-900">
           预览仅展示前 {rows.length} 行（总计 {totalRows ?? rows.length} 行），完整差异均已在右侧差异面板统计。
         </div>
       )}
@@ -151,7 +151,7 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
       <div ref={containerRef} className="flex-1 overflow-auto font-mono text-[12px] leading-[1.55]">
         {viewMode === 'side-by-side' ? (
           <table className="w-full border-collapse table-fixed">
-            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[11px] font-sans text-slate-600">
+            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[12px] font-sans text-slate-600">
               <tr>
                 <th className="w-12 px-2 py-1.5 text-right border-r border-slate-200 font-medium">#</th>
                 <th className="px-3 py-1.5 text-left border-r border-slate-300 font-medium truncate">
@@ -184,24 +184,24 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
                     data-focused-row={isFocused ? 'true' : undefined}
                     className={isFocused ? 'outline outline-2 outline-[#2563eb] -outline-offset-2' : ''}
                   >
-                    <td className={`w-12 px-2 py-0.5 text-right text-[11px] tabular-nums text-slate-400 select-none border-r border-slate-200 ${leftBg}`}>
+                    <td className={`w-12 px-2 py-0.5 text-right text-[12px] tabular-nums text-slate-400 select-none border-r border-slate-200 ${leftBg}`}>
                       {row.baselineLine ?? ''}
                     </td>
                     <td className={`px-3 py-0.5 whitespace-pre-wrap break-all border-r border-slate-300 text-slate-800 ${leftBg}`}>
                       {row.movedToLine && (
-                        <span className="inline-flex items-center gap-0.5 mr-1.5 px-1 text-[10px] font-sans bg-blue-50 text-blue-700 border border-blue-200 rounded-[2px]">
+                        <span className="inline-flex items-center gap-0.5 mr-1.5 px-1 text-[12px] font-sans bg-blue-50 text-blue-700 border border-blue-200 rounded-[2px]">
                           <ArrowRightLeft className="w-2.5 h-2.5" />
                           移至 L{row.movedToLine}
                         </span>
                       )}
                       {renderCell(row.baselineText, row.baselineSpans, 'baseline')}
                     </td>
-                    <td className={`w-12 px-2 py-0.5 text-right text-[11px] tabular-nums text-slate-400 select-none border-r border-slate-200 ${rightBg}`}>
+                    <td className={`w-12 px-2 py-0.5 text-right text-[12px] tabular-nums text-slate-400 select-none border-r border-slate-200 ${rightBg}`}>
                       {row.targetLine ?? ''}
                     </td>
                     <td className={`px-3 py-0.5 whitespace-pre-wrap break-all text-slate-800 ${rightBg}`}>
                       {row.movedFromLine && (
-                        <span className="inline-flex items-center gap-0.5 mr-1.5 px-1 text-[10px] font-sans bg-blue-50 text-blue-700 border border-blue-200 rounded-[2px]">
+                        <span className="inline-flex items-center gap-0.5 mr-1.5 px-1 text-[12px] font-sans bg-blue-50 text-blue-700 border border-blue-200 rounded-[2px]">
                           <ArrowRightLeft className="w-2.5 h-2.5" />
                           来自 L{row.movedFromLine}
                         </span>
@@ -215,7 +215,7 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
           </table>
         ) : (
           <table className="w-full border-collapse">
-            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[11px] font-sans text-slate-600">
+            <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[12px] font-sans text-slate-600">
               <tr>
                 <th className="w-12 px-2 py-1.5 text-right border-r border-slate-200 font-medium">基准</th>
                 <th className="w-12 px-2 py-1.5 text-right border-r border-slate-200 font-medium">目标</th>
@@ -235,8 +235,8 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
                       data-focused-row={isFocused ? 'true' : undefined}
                       className={`bg-white ${isFocused ? 'outline outline-2 outline-[#2563eb] -outline-offset-2' : ''}`}
                     >
-                      <td className="px-2 py-0.5 text-right text-[11px] tabular-nums text-slate-400 border-r border-slate-200">{row.baselineLine}</td>
-                      <td className="px-2 py-0.5 text-right text-[11px] tabular-nums text-slate-400 border-r border-slate-200">{row.targetLine}</td>
+                      <td className="px-2 py-0.5 text-right text-[12px] tabular-nums text-slate-400 border-r border-slate-200">{row.baselineLine}</td>
+                      <td className="px-2 py-0.5 text-right text-[12px] tabular-nums text-slate-400 border-r border-slate-200">{row.targetLine}</td>
                       <td className="px-1 py-0.5 text-center text-slate-300 border-r border-slate-200"> </td>
                       <td className="px-3 py-0.5 whitespace-pre-wrap break-all text-slate-800">{renderCell(row.baselineText, [], 'baseline')}</td>
                     </tr>,
@@ -250,8 +250,8 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
                       data-focused-row={isFocused ? 'true' : undefined}
                       className={`bg-red-50/80 ${isFocused ? 'outline outline-2 outline-[#2563eb] -outline-offset-2' : ''}`}
                     >
-                      <td className="px-2 py-0.5 text-right text-[11px] tabular-nums text-red-700 border-r border-red-200">{row.baselineLine}</td>
-                      <td className="px-2 py-0.5 text-right text-[11px] text-slate-300 border-r border-red-200"> </td>
+                      <td className="px-2 py-0.5 text-right text-[12px] tabular-nums text-red-700 border-r border-red-200">{row.baselineLine}</td>
+                      <td className="px-2 py-0.5 text-right text-[12px] text-slate-300 border-r border-red-200"> </td>
                       <td className="px-1 py-0.5 text-center font-bold text-red-700 border-r border-red-200">-</td>
                       <td className="px-3 py-0.5 whitespace-pre-wrap break-all text-slate-900">{renderCell(row.baselineText, row.baselineSpans, 'baseline')}</td>
                     </tr>
@@ -264,8 +264,8 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
                       data-focused-row={isFocused && row.type === 'insert' ? 'true' : undefined}
                       className={`bg-emerald-50/80 ${isFocused && row.type === 'insert' ? 'outline outline-2 outline-[#2563eb] -outline-offset-2' : ''}`}
                     >
-                      <td className="px-2 py-0.5 text-right text-[11px] text-slate-300 border-r border-emerald-200"> </td>
-                      <td className="px-2 py-0.5 text-right text-[11px] tabular-nums text-emerald-700 border-r border-emerald-200">{row.targetLine}</td>
+                      <td className="px-2 py-0.5 text-right text-[12px] text-slate-300 border-r border-emerald-200"> </td>
+                      <td className="px-2 py-0.5 text-right text-[12px] tabular-nums text-emerald-700 border-r border-emerald-200">{row.targetLine}</td>
                       <td className="px-1 py-0.5 text-center font-bold text-emerald-700 border-r border-emerald-200">+</td>
                       <td className="px-3 py-0.5 whitespace-pre-wrap break-all text-slate-900">{renderCell(row.targetText, row.targetSpans, 'target')}</td>
                     </tr>
@@ -277,14 +277,14 @@ export const AlignedLinesView: React.FC<AlignedLinesViewProps> = ({
           </table>
         )}
         {visibleRows.length > renderLimit && (
-          <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-[11px] font-sans text-slate-600">
+          <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-[12px] font-sans text-slate-600">
             <span>
               已渐进渲染前 {renderLimit} / {visibleRows.length} 行，以保持大文件流畅滚动
             </span>
             <button
               type="button"
               onClick={() => setRenderLimit((n) => Math.min(visibleRows.length, n + 300))}
-              className="px-2.5 py-1 border border-slate-300 bg-white hover:border-[#2563eb] hover:text-[#2563eb] rounded-[2px] font-medium"
+              className="px-2.5 py-1 border border-slate-300 bg-white hover:border-[#2563eb] hover:text-[#2563eb] rounded-[3px] font-medium transition-colors"
             >
               加载更多 (+{Math.min(300, visibleRows.length - renderLimit)} 行)
             </button>
@@ -311,7 +311,7 @@ export const TextDiffViewer: React.FC<TextDiffViewerProps> = ({ result, highligh
   return (
     <div className="flex flex-col h-full bg-white rounded-none">
       {/* Compact Metadata Strip */}
-      <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between flex-wrap gap-3 text-[11px] text-slate-600">
+      <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between flex-wrap gap-3 text-[12px] text-slate-600">
         <div className="flex items-center gap-4 flex-wrap font-mono tabular-nums">
           <span>编码: {encoding.baseline} / {encoding.target}</span>
           <span>换行: {encoding.baselineNewline} / {encoding.targetNewline}</span>

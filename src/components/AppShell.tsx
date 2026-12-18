@@ -154,7 +154,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded-[3px] text-ink-700 hover:text-ink-900 hover:bg-surface-3/70"
+              className="lg:hidden p-1.5 rounded-[3px] text-ink-700 hover:text-ink-900 hover:bg-brand-600/8 transition-colors"
               aria-label="打开导航菜单"
             >
               <Menu className="w-5 h-5" />
@@ -171,12 +171,12 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={onOpenCommandPalette}
-                className="wb-btn-secondary h-9 px-2.5 text-[12.5px] hidden md:inline-flex items-center gap-2 text-ink-600"
+                className="wb-shell-cmd-btn h-9 px-3 text-[12.5px] hidden md:inline-flex items-center gap-2 text-ink-600"
                 title="快速跳转功能或工作台 (Ctrl+K)"
               >
                 <Search className="w-3.5 h-3.5 text-ink-500" />
                 <span>快速跳转</span>
-                <kbd className="wb-kbd text-[11px]">Ctrl+K</kbd>
+                <kbd className="wb-kbd">Ctrl+K</kbd>
               </button>
             )}
             {topRightSlot}

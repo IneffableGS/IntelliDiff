@@ -87,7 +87,15 @@ def _commit_with_retry(session: Session, *, max_attempts: int = 6) -> None:
             return
         except OperationalError as exc:
             msg = str(exc).lower()
-            if ("locked" in msg or "busy" in msg) and attempt + 1 < max_attempts:
+            is_retryable_lock = (
+                "locked" in msg
+                or "busy" in msg
+                or "deadlock" in msg
+                or "lock wait timeout" in msg
+                or "(1205," in msg
+                or "(1213," in msg
+            )
+            if is_retryable_lock and attempt + 1 < max_attempts:
                 time.sleep(delay)
                 delay = min(0.8, delay * 2)
                 continue
@@ -421,6 +429,7 @@ def process_policy_bundle(
     t_item_start = time.monotonic()
     observed_old_pages = 0
     observed_new_pages = 0
+    observed_ocr_pages_total = 0
     progress_seq = 0
     download_elapsed_ms: float | None = None
     resource_wait_elapsed_sec: float = 0.0
@@ -433,7 +442,7 @@ def process_policy_bundle(
         include_rss: bool = False,
         resource_wait_sec: float | None = None,
     ) -> None:
-        nonlocal progress_seq, resource_wait_elapsed_sec
+        nonlocal progress_seq, resource_wait_elapsed_sec, observed_ocr_pages_total
         progress_seq += 1
         if resource_wait_sec is not None and resource_wait_sec > resource_wait_elapsed_sec:
             resource_wait_elapsed_sec = float(resource_wait_sec)
@@ -447,6 +456,11 @@ def process_policy_bundle(
                 rss_val = float(proc_metrics.get("rssMb") or 0.0) or _safe_rss_mb()
             except Exception:
                 rss_val = _safe_rss_mb()
+        from app.services.execution_governance import parse_ocr_progress_counts
+
+        ocr_done, ocr_total = parse_ocr_progress_counts(stage, message)
+        if ocr_total > observed_ocr_pages_total:
+            observed_ocr_pages_total = ocr_total
         write_batch_item_progress(
             progress_path,
             stage=stage,
@@ -457,6 +471,8 @@ def process_policy_bundle(
             elapsed_sec=time.monotonic() - t_item_start,
             rss_mb=rss_val,
             progress_seq=progress_seq,
+            completed_pages=ocr_done if ocr_total > 0 else None,
+            ocr_pages_total=observed_ocr_pages_total if observed_ocr_pages_total > 0 else None,
             proc_metrics=proc_metrics,
             resource_wait_seconds=resource_wait_elapsed_sec if resource_wait_elapsed_sec > 0 else None,
             download_ms=download_elapsed_ms,
@@ -493,6 +509,7 @@ def process_policy_bundle(
         old_is_s3 = getattr(bundle, "old_source_kind", "LOCAL") == "S3"
         new_source_kind = str(getattr(bundle, "new_source_kind", "S3") or "S3")
         new_is_url = new_source_kind in {"ORACLE_URL", "MYSQL_URL"}
+        new_is_local_vendor = new_source_kind == "LOCAL_VENDOR"
         qc_obj_id = str(getattr(bundle, "qingcloud_object_identity", "") or "").strip()
         old_source = Path(bundle.old_pdf_key)
         transition_item_status(item, "RUNNING")
@@ -620,7 +637,67 @@ def process_policy_bundle(
                 raise FileNotFoundError(f"本地旧合同不存在：{old_source}")
             shutil.copyfile(old_source, old_path)
 
-        if new_is_url:
+        if new_is_local_vendor:
+            if not qc_obj_id:
+                old_val = require_valid_pdf_file(old_path, label="基准文档")
+                observed_old_pages = max(observed_old_pages, int(old_val.page_count or 0))
+                with _sqlite_write_guard(session):
+                    add_event(
+                        session,
+                        job_id,
+                        "download",
+                        f"{bundle.policy_no} 已从青云获取基准文档（{old_val.page_count} 页，{old_val.file_size} 字节）",
+                        item_id=item_id,
+                    )
+                    _commit_with_retry(session)
+
+            from app.services.vendor_pdf_loader import VendorPdfError, lookup_vendor_local_pdf
+
+            # [DISABLED - 2026-12-16] 原打印商 PDF 通过 Oracle EDOR_URL HTTP 下载的逻辑已停用（见下方 new_is_url 分支），
+            # 现直接从配置的本地目录 VENDOR_PDF_DIR 读取 {保单号}.pdf（严格只读，拷贝至临时目录执行比对）。
+            # dl_res = download_pdf_from_url(bundle.new_pdf_url, saved_new_path, ...)
+            vendor_res = lookup_vendor_local_pdf(
+                settings.vendor_pdf_dir,
+                bundle.policy_no,
+                max_size_mb=int(getattr(settings, "pdf_download_max_size_mb", 100)),
+                validate_content=True,
+                target_date=(bundle.yyyy, bundle.mm, bundle.dd),
+                direct_path=bundle.new_pdf_key or None,
+            )
+            if vendor_res.status != "OK" or vendor_res.path is None:
+                with _sqlite_write_guard(session):
+                    add_event(
+                        session,
+                        job_id,
+                        "vendor_local",
+                        f"{bundle.policy_no} 打印商本地 PDF 读取/校验失败（{vendor_res.status}）：{vendor_res.error_message[:220]}",
+                        item_id=item_id,
+                        level="error",
+                        detail=f"Dir: {settings.vendor_pdf_dir}\nFile: {bundle.policy_no}.pdf\nCode: {vendor_res.status}",
+                    )
+                    _commit_with_retry(session)
+                raise VendorPdfError(vendor_res.status, vendor_res.error_message, target_path=str(vendor_res.path or ""))
+
+            shutil.copyfile(vendor_res.path, new_path)
+            actual_new_path = new_path
+            observed_new_pages = max(observed_new_pages, int(vendor_res.page_count or 0))
+            with _sqlite_write_guard(session):
+                item = session.get(BatchJobItemRow, item_id)
+                if item is not None:
+                    item.new_pdf_local_path = str(vendor_res.path)
+                    item.new_pdf_key = str(vendor_res.path)
+                    item.new_pdf_name = vendor_res.path.name
+                    item.updated_at = _now()
+                add_event(
+                    session,
+                    job_id,
+                    "vendor_local",
+                    f"{bundle.policy_no} 已从本地目录读取并校验打印商 PDF（{vendor_res.page_count} 页，{vendor_res.file_size} 字节）",
+                    item_id=item_id,
+                    detail=f"Path: {vendor_res.path}\nSHA256: {vendor_res.sha256}",
+                )
+                _commit_with_retry(session)
+        elif new_is_url:
             if not qc_obj_id:
                 old_val = require_valid_pdf_file(old_path, label="基准文档")
                 observed_old_pages = max(observed_old_pages, int(old_val.page_count or 0))
@@ -761,7 +838,7 @@ def process_policy_bundle(
             focus_fields = get_focus_fields(session, settings)
             llm_assist_cfg = get_llm_assist_config(session, settings)
             active_rules = get_active_ignore_rules(session)
-            if new_is_url:
+            if new_is_url or new_is_local_vendor:
                 add_event(
                     session,
                     job_id,
@@ -905,7 +982,19 @@ def process_policy_bundle(
             item.old_page_count = int(payload.get("oldPdfPageCount") or 0)
             item.new_page_count = int(payload.get("newPdfPageCount") or 0)
 
-            record = create_record(session, normalize_create(payload))
+            normalized_record = normalize_create(payload)
+            if isinstance(compare_result, dict):
+                try:
+                    from app.services.evidence_store import extract_v31_contract_payload
+
+                    normalized_record["v31_contract_json"] = extract_v31_contract_payload(
+                        compare_result,
+                        owner_id=str(compare_row_id or item_id),
+                        storage_base_dir=Path(settings.pdf_compare_dir),
+                    )
+                except Exception:
+                    logger.warning("extract_v31_contract_payload skipped item=%s", item_id, exc_info=True)
+            record = create_record(session, normalized_record)
             record_id = record["id"]
             checks_for_crop = record.get("checksSnapshot")
             diffs_for_crop = record.get("compareDiffsSnapshot")

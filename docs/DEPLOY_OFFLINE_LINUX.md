@@ -54,7 +54,7 @@ IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**�
 本版本提供两类离线压缩包（均**不包含** Docker/Compose 文件、Windows wheel、真实保单 PDF、`.env` 凭据或 `.data` 本地数据）：
 
 1. **完整离线部署包**：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
-2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。
+2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。`UPGRADE_MANIFEST.json` 的 `replacedPaths` 须与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 备份替换清单一致（含 `docs`、`.env.example`）。
 
 > **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经打包脚本硬校验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。离线包内置的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展。
 
@@ -80,14 +80,17 @@ idiff-linux-x86_64-offline-full/
 │   └── python-3.11.18-linux-x86_64.tar.gz  # 内置独立 Python 3.11.18 运行时（含 pip/setuptools）
 ├── docs/
 │   ├── mysql-schema.sql           # 全新部署完整 MySQL 8.0+ 建表脚本
-│   ├── mysql-migration-v2.sql     # 存量库幂等增量升级脚本
-│   ├── mysql-migration-v2-rollback.sql  # 增量回滚脚本
+│   ├── mysql-migration-v2.sql     # 存量库幂等增量升级脚本（基线 v2）
+│   ├── mysql-migration-v2-rollback.sql  # v2 增量回滚脚本
+│   ├── mysql-migration-v3.sql     # 存量库幂等增量升级脚本（v3 / Alembic 0004→0009，含台账排序索引）
+│   ├── mysql-migration-v3-rollback.sql  # v3 安全回滚脚本
 │   ├── core-fields-reference.md   # 电子保单（16 项）与产品说明书（10 项）核心字段对照矩阵规范
 │   └── DEPLOY_OFFLINE_LINUX.md    # 本部署手册
 ├── scripts/
 │   ├── doctor.py                  # 启动前/后离线环境诊断脚本（输出脱敏报告）
 │   ├── doctor_diagnose.py          # 本机、应用、AI 与内网集成分组探针
 │   ├── ocr_smoke_test.py          # OCR 冒烟测试（屏蔽用户缓存与网络，验证仅靠包内模型识别）
+│   ├── verify_manual_batch_rerun.py  # 零依赖内网手动跑批连续 3 次同窗口全量重跑验收脚本
 │   └── migrate_sqlite_to_mysql.py # 历史 SQLite 数据幂等迁入 MySQL 工具
 ├── deploy/
 │   ├── offline-install.sh         # 一键离线安装脚本（含 glibc 检查、venv、依赖、OCR 栈安装与冒烟测试）
@@ -228,6 +231,12 @@ DOWNLOADED_NEW_PDF_DIR="/idiff/.data/new-pdfs"
 OLD_CONTRACT_DIR="/tmp/pdf"
 COMPARE_USE_SUBPROCESS="true"
 COMPARE_TASK_TIMEOUT_SECONDS="480"
+COMPARE_TIMEOUT_PER_SCAN_PAGE_SECONDS="8"
+COMPARE_TIMEOUT_MAX_SECONDS="2400"
+BATCH_ITEM_TIMEOUT_SECONDS="480"
+BATCH_ITEM_TIMEOUT_PER_EXTRA_PAGE_SECONDS="3"
+BATCH_ITEM_TIMEOUT_PER_SCAN_PAGE_SECONDS="8"
+BATCH_ITEM_TIMEOUT_MAX_SECONDS="2400"
 COMPARE_MAX_PAGES="300"
 # 根据服务器 CPU 核数与并发度显式设置（避免被 OMP_NUM_THREADS=1 限速）
 PADDLE_OCR_CPU_THREADS="4"
@@ -239,24 +248,29 @@ S3_ACCESS_KEY_ID=""
 S3_SECRET_ACCESS_KEY=""
 S3_BUCKET="ppfverify"
 S3_PREFIX="pdf-verify/"
+S3_QINGCLOUD_SCAN_ROOT="print-verify/inbound/new-pdf/"
 S3_NEW_PDF_ROOT="pdf/"
 S3_OLD_PDF_ROOT="pdf/old/"
 S3_FORCE_PATH_STYLE="true"
 S3_UPLOAD_RESULT_JSON="true"
 
-# === 6. 打印平台电子保单来源（Oracle） ===
-BATCH_PIPELINE_MODE="qingcloud_oracle"
-ORACLE_CLIENT_MODE="thin"
-ORACLE_HOST="10.0.15.115"
-ORACLE_PORT="1521"
-ORACLE_SERVICE_NAME="dev4"
-ORACLE_USER="<ORACLE_USER>"
-ORACLE_PASSWORD=""
-ORACLE_SCHEMA="PUBDATA"
-ORACLE_TABLE="PUB_EMAIL_SEND"
-ORACLE_POLICY_NO_COLUMN="BUSINESS_NO"
-ORACLE_EDOR_URL_COLUMN="EDOR_URL"
-# 确认 Oracle 业务列的版本顺序后才配置 ORACLE_ORDER_BY_COLUMN。
+# === 6. 打印商电子保单来源（本地只读目录；原 Oracle 查询已注释停用） ===
+# 打印平台 PDF 保持青云对象存储获取不变；打印商 PDF 直接从部署服务器本地目录读取 {保单号}.pdf
+BATCH_PIPELINE_MODE="qingcloud_local"
+# 部署服务器 10.154.0.73 默认目录 /home/ruiapp/rzpdf（支持根目录平铺及任意日期/业务子目录递归检索、.pdf/.PDF 与标准化保单号精确配对），请确保服务运行用户对该目录及全部子目录具有读权限；如实际落地目录不同（如 /home/ruiapp/rzapp），请以实际目录为准修改此处
+VENDOR_PDF_DIR="/home/ruiapp/rzpdf"
+# [已注释停用 - 2026-12-16] 原 Oracle 查询配置保留以便后续恢复：
+# BATCH_PIPELINE_MODE="qingcloud_oracle"
+# ORACLE_CLIENT_MODE="thin"
+# ORACLE_HOST="10.0.15.115"
+# ORACLE_PORT="1521"
+# ORACLE_SERVICE_NAME="dev4"
+# ORACLE_USER="<ORACLE_USER>"
+# ORACLE_PASSWORD=""
+# ORACLE_SCHEMA="PUBDATA"
+# ORACLE_TABLE="PUB_EMAIL_SEND"
+# ORACLE_POLICY_NO_COLUMN="BUSINESS_NO"
+# ORACLE_EDOR_URL_COLUMN="EDOR_URL"
 # 兼容部署可显式选择 qingcloud_mysql，并配置独立 PUB_EMAIL_MYSQL_URL。
 # 仅经确认业务表确实位于主库的兼容部署可设 PUB_EMAIL_USE_APP_DB=true。
 PUB_EMAIL_USE_APP_DB=false
@@ -271,8 +285,8 @@ PUB_EMAIL_USE_APP_DB=false
 # MODEL_CLIENT_KEY=""
 # MODEL_CLIENT_SEC=""
 # MODEL_USER_INFO='{"userId":1,"appId":"rizecore-aip","businessId":1,"orgId":1,"channelId":1}'
-# 调用场景接口时是否同时发送 appId 请求头（若遇 HTTP 401，可用系统诊断「实测 AI 基座连通性」自动做 A/B 排查）
-# MODEL_SEND_APP_ID_HEADER="true"
+# 调用场景接口时默认仅发送 token Header（不附带 appId Header）；若个别网关要求携带 appId Header 可设为 true
+MODEL_SEND_APP_ID_HEADER="false"
 # AI 场景接口超时秒数（默认 30，上限 120）
 # MODEL_TIMEOUT_SECONDS="30"
 
@@ -370,7 +384,7 @@ compose_thick exec -T api python /app/doctor.py diagnose --root /app --check ora
 ```bash
 cd /idiff
 mysql -h 127.0.0.1 -P 3306 -u root -p < docs/mysql-schema.sql
-# 随后补齐 Alembic 治理与多格式迁移链（20261116_0001 → 20261214_0008，含 ai_invocation_logs、service_accounts、compare_tasks 等表）
+# 随后补齐 Alembic 治理与多格式迁移链（20261116_0001 → 20261217_0009，含 ai_invocation_logs、service_accounts、compare_tasks 及验收台账排序索引）
 cd /idiff/backend
 .venv/bin/python -m alembic upgrade head
 ```
@@ -405,7 +419,11 @@ mysql -h 127.0.0.1 -P 3306 -u root -p ppf < docs/mysql-migration-v2.sql
 3. **启动前复核架构**。使用发布包的 `doctor.py diagnose --check mysql` 检查登录和架构版本。默认 `DATABASE_AUTO_MIGRATE=false` 时启动会校验已部署的 MySQL 架构，迁移由 DBA 按该版本的 SQL 完成。
 
 4. **如需回滚**：仅支持用升级前 `mysqldump` 全量恢复。`docs/mysql-migration-v2-rollback.sql` **故意不执行 DROP COLUMN**；执行该文件只会输出备份恢复指引。
-### 场景 B-2：Alembic 统一迁移链（`20261116_0001` → `20261214_0008`，Gate B 审批后执行）
+### 场景 B-2：Alembic 统一迁移链（`20261116_0001` → `20261217_0009`，或等效执行 `docs/mysql-migration-v3.sql`）
+
+> **DBA 升级指引**：
+> - 若内网存量 MySQL `ppf` 库此前仅执行过 `mysql-schema.sql` 或 `mysql-migration-v2.sql`，强烈推荐备份后直接执行幂等增量脚本 `docs/mysql-migration-v3.sql`（一次性补齐 `0004`–`0009` 全部列、表、索引及 `alembic_version=20261217_0009`，零 DROP / 零数据丢失），或通过 `alembic upgrade head` 执行（`0004`–`0009` 均已全幂等）。
+> - `20261217_0009` 为 `verification_records` 新增 `ix_verification_records_created_at` 与 `ix_verification_records_deleted_created` 复合索引，配合应用层两阶段 ID-first 分页彻底根治 MySQL 8.0 验收台账 `errno 1038 (Out of sort memory)`。
 
 > **强制红线**：
 > - IntelliDiff Alembic 迁移**仅作用于应用自身主库（MySQL）**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。
@@ -710,12 +728,14 @@ tar -xzf idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/idiff-upgrade -
 cd /tmp/idiff-upgrade
 bash deploy/offline-upgrade.sh /idiff
 
-# 3) 如需 MySQL 迁移（含 20261214_0008 新增 compare_tasks 表），先由 DBA 按第六节 B-2 审批执行 Alembic 升级
+# 3) 如需 MySQL 迁移（含 20261214_0008 新增 compare_tasks 表及 20261217_0009 台账排序索引），先由 DBA 按第六节 B-2 备份并执行 docs/mysql-migration-v3.sql（或 alembic upgrade head）
 #    注意：Oracle 业务源严格只读，绝不在 Oracle 上执行 IntelliDiff Alembic 迁移
 # 4) 重启服务并验收
 cd /idiff
 bash deploy/offline-service.sh start    # 或非 root: bash deploy/offline-nohup.sh start
 ./deploy/offline-verify.sh http://127.0.0.1:8011
+# 可选：手动跑批连续 3 次同窗口全量重跑专项验收（需替换实际业务日期、时间段与管理员账号）
+# python3 scripts/verify_manual_batch_rerun.py --base-url http://127.0.0.1:8011 --username admin --password '<ADMIN_PASSWORD>' --business-date 2026-12-17 --start-time 00:00 --end-time 20:00 --runs 3
 
 # 5) 若验收失败，一键回滚运行文件（保留 .env 与 .data；注意：运行文件回滚不会自动回退 DB 迁移，
 #    且 alembic downgrade 20261213_0007 会 DROP TABLE compare_tasks 属于破坏性操作，如需回退须 DBA 先保全数据并审批）

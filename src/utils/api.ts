@@ -248,6 +248,52 @@ export function evidenceImageUrl(relPath?: string | null): string | null {
   return apiUrl(`/api/v1/evidence/${clean}`);
 }
 
+export async function fetchRecordsExportHtml(recordIds: string[]): Promise<string> {
+  if (!recordIds.length) {
+    throw new Error('请至少选择一条验证记录');
+  }
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (inMemoryAuthToken) headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  const csrf = getCsrfCookieToken();
+  if (csrf) headers.set('X-CSRF-Token', csrf);
+
+  const response = await fetch(apiUrl('/api/v1/verification-records/exports'), {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify({ recordIds, format: 'html' }),
+  });
+
+  if (response.status === 401 && typeof window !== 'undefined') {
+    let errorCode = '';
+    try {
+      const errJson = (await response.clone().json()) as { error?: { code?: string } };
+      errorCode = errJson?.error?.code || '';
+    } catch {
+      errorCode = '';
+    }
+    if (errorCode === 'admin_token_required') {
+      window.dispatchEvent(new CustomEvent('wb-admin-token-required'));
+    } else {
+      clearAuthSession();
+      window.dispatchEvent(new CustomEvent('wb-auth-expired'));
+    }
+  }
+
+  if (!response.ok) {
+    let msg = `生成预览报告失败 (HTTP ${response.status})`;
+    try {
+      const errJson = (await response.json()) as { error?: { message?: string } };
+      if (errJson?.error?.message) msg = errJson.error.message;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg);
+  }
+
+  return response.text();
+}
+
 export async function downloadRecordsExport(
   recordIds: string[],
   format: 'zip' | 'html' | 'markdown' = 'zip'

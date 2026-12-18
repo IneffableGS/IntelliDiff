@@ -178,6 +178,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("GET", "/api/v1/batch/jobs/{job_id}", roles=ALL_ROLES, scopes=frozenset({"report:read", "batch:trigger"})),
     _p("GET", "/api/v1/batch/jobs/{job_id}/report", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
     _p("GET", "/api/v1/batch/jobs/{job_id}/ledger-report", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
+    _p("GET", "/api/v1/batch/ledger-reports", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
     _p("GET", "/api/v1/batch/jobs/{job_id}/email-attachment-summary", roles=ADMIN_ONLY, scopes=frozenset({"batch:notify"})),
     _p("POST", "/api/v1/batch/jobs/{job_id}/email-notifications", roles=ADMIN_ONLY, scopes=frozenset({"batch:notify"})),
     _p("GET", "/api/v1/batch/jobs/{job_id}/items", roles=ALL_ROLES, scopes=frozenset({"report:read"})),

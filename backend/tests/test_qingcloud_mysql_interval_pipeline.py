@@ -505,7 +505,7 @@ def test_qingcloud_mysql_e2e_dedup_cache_healing_and_resume(tmp_path: Path, monk
                     "('P202612002', 'https://vendor.example.com/P202612002.pdf', '2026-12-08 09:00:00')"
                 )
             )
-        r2 = client.post("/api/v1/batch/jobs", json={})
+        r2 = client.post("/api/v1/batch/jobs", json={"force": False})
         assert r2.status_code == 200, r2.text
         job2 = r2.json()["data"]["job"]
         assert job2["status"] == "COMPLETED"
@@ -530,7 +530,7 @@ def test_qingcloud_mysql_e2e_dedup_cache_healing_and_resume(tmp_path: Path, monk
                     "('P202612001', 'https://vendor.example.com/P202612001-v2.pdf', '2026-12-08 10:00:00')"
                 )
             )
-        r3 = client.post("/api/v1/batch/jobs", json={})
+        r3 = client.post("/api/v1/batch/jobs", json={"force": False})
         assert r3.status_code == 200, r3.text
         job3 = r3.json()["data"]["job"]
         assert [it["policyNo"] for it in job3["items"]] == ["P202612001"]
@@ -540,7 +540,7 @@ def test_qingcloud_mysql_e2e_dedup_cache_healing_and_resume(tmp_path: Path, monk
 
         # 6. Run 4: Same filename P202612001.pdf replaced on QingCloud with DIFFERENT content -> new ETag/size -> MUST detect & download!
         counting_s3.put(key_p1, qc_pdf_1_v2)
-        r4 = client.post("/api/v1/batch/jobs", json={})
+        r4 = client.post("/api/v1/batch/jobs", json={"force": False})
         assert r4.status_code == 200, r4.text
         job4 = r4.json()["data"]["job"]
         assert [it["policyNo"] for it in job4["items"]] == ["P202612001"]
@@ -614,7 +614,7 @@ def test_process_pool_qingcloud_mysql_e2e_and_cache_reuse(tmp_path: Path):
                 session.scalars(select(BatchJobItemRow).where(BatchJobItemRow.job_id == job1.id)).all()
             )
             # ADR-02 / Track S2: loopback 127.0.0.1 is unoverridably blocked by SSRF hard blacklist.
-            assert job1.status == "COMPLETED_WITH_ERRORS"
+            assert job1.status == "FAILED"
             assert len(items1) == 1
             assert items1[0].status == "FAILED"
             assert any(k in (items1[0].error_message or "") for k in ("SSRF", "环回", "禁止", "127.0.0.1"))

@@ -102,6 +102,36 @@ export interface BatchEvent {
   detail: string;
 }
 
+export type BatchExecutionStage =
+  | 'QUEUED'
+  | 'QUERYING_QINGCLOUD'
+  | 'MATCHING_PDF'
+  | 'COMPARING'
+  | 'COMPLETED'
+  | 'PARTIAL_SUCCESS'
+  | 'FAILED'
+  | 'EMPTY_NO_POLICIES'
+  | 'NO_MATCHED_POLICIES'
+  | 'CANCELLED'
+  | 'INTERRUPTED'
+  | string;
+
+export interface BatchExecutionSummary {
+  executionMode: 'MANUAL_FULL' | 'SCHEDULE_INCREMENTAL' | string;
+  currentStage: BatchExecutionStage;
+  stageLabel: string;
+  qingcloudQueriedCount: number;
+  pdfMatchedCount: number;
+  compareStartedCount: number;
+  compareCompletedCount: number;
+  consistentCount: number;
+  diffPolicyCount: number;
+  missingOrMismatchCount: number;
+  compareFailedCount: number;
+  unchangedSkippedCount: number;
+  noPoliciesFound: boolean;
+}
+
 export interface BatchJob {
   id: string;
   createdAt: string;
@@ -130,6 +160,7 @@ export interface BatchJob {
   rulesVersion?: string;
   execVersion?: string;
   configJson?: Record<string, unknown>;
+  executionSummary?: BatchExecutionSummary;
   items?: BatchJobItem[];
 }
 
@@ -143,7 +174,7 @@ export interface BatchItemDetail {
 }
 
 export interface BatchHealth {
-  pipelineMode?: 'QINGCLOUD_MYSQL' | 'QINGCLOUD_ORACLE' | 'LEGACY_S3_LOCAL' | string;
+  pipelineMode?: 'QINGCLOUD_LOCAL' | 'QINGCLOUD_MYSQL' | 'QINGCLOUD_ORACLE' | 'LEGACY_S3_LOCAL' | string;
   s3Configured: boolean;
   s3MissingFields?: string[];
   s3QingcloudScanRoot?: string;
@@ -155,6 +186,9 @@ export interface BatchHealth {
   oracleDriverAvailable?: boolean;
   oracleMissingFields?: string[];
   oracleTarget?: string;
+  vendorPdfDir?: string;
+  vendorPdfDirReady?: boolean;
+  vendorPdfDirError?: string;
   downloadedNewPdfDir?: string;
   batchReady?: boolean;
   oldContractDirReady?: boolean;

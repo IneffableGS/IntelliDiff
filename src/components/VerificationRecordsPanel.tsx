@@ -87,6 +87,7 @@ interface VerificationRecordsPanelProps {
   selectedExportIds: string[];
   onChangeSelectedExportIds: (ids: string[]) => void;
   onExportSelected?: (format?: 'zip' | 'html' | 'markdown') => void;
+  onPreviewHtmlReport?: () => void;
   onQuickExempt?: (draft: QuickExemptDraft) => Promise<void>;
   onCreateRecord: (input: {
     verdict: VerificationVerdict;
@@ -114,6 +115,8 @@ interface VerificationRecordsPanelProps {
   /** 主工作区：核验明细（默认）或归档文件溯源 */
   ledgerView?: 'records' | 'files';
   onLedgerViewChange?: (view: 'records' | 'files') => void;
+  /** 质量与证据域路由聚焦模式：质量分析 / 验收台账 / 证据与归档 */
+  viewFocus?: 'analytics' | 'ledger' | 'evidence';
 }
 
 function briefPdfName(fileName: string | undefined, pageCount: number | undefined): string {
@@ -297,6 +300,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
   selectedExportIds,
   onChangeSelectedExportIds,
   onExportSelected,
+  onPreviewHtmlReport,
   onQuickExempt,
   onCreateRecord,
   onUpdateRecord,
@@ -311,6 +315,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
   defaultAnalyticsExpanded = false,
   ledgerView: ledgerViewProp,
   onLedgerViewChange,
+  viewFocus = 'ledger',
 }) => {
   const [internalLedgerView, setInternalLedgerView] = useState<'records' | 'files'>(
     ledgerViewProp ?? 'records'
@@ -744,19 +749,48 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
 
   const armedVisionCount = visionProviders.filter((p) => p.configured).length;
 
+  const viewHeader = (() => {
+    if (viewFocus === 'analytics') {
+      return {
+        title: '质量分析',
+        description:
+          '基于验收台账实时统计双轨业务文档一致率、高频差异字段与风险分布（反映业务文档内容一致性，不等同于算法识别准确率）。',
+      };
+    }
+    if (viewFocus === 'evidence') {
+      return {
+        title: '证据与归档',
+        description:
+          '集中管理已归档原件、固化差异截图与多轮次核验溯源记录，支持单案证据下载与 HTML/ZIP 归档包导出。',
+      };
+    }
+    return {
+      title: '验收台账',
+      description:
+        '核验明细台账、多轮次回归对比与归档文件溯源，点击记录行可查看完整核对详情与固化截图证据。',
+    };
+  })();
+
   return (
     <div className="space-y-8 sm:space-y-9">
       {/* Module 1: Frameless Top Title & Unified Scope Control Bar directly on optical canvas */}
       <header className="space-y-4 pt-1">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
-            <h2 className="wb-title">验收台账</h2>
-            <p className="wb-body text-ink-600">
-              双轨质量核算、核验明细与归档文件溯源，点击记录行可查看完整核对详情与固化截图证据。
-            </p>
+            <h2 className="wb-title">{viewHeader.title}</h2>
+            <p className="wb-body text-ink-600">{viewHeader.description}</p>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+            {onPreviewHtmlReport && (
+              <button
+                type="button"
+                onClick={onPreviewHtmlReport}
+                className="wb-btn-secondary"
+              >
+                <span>预览 HTML 报告</span>
+              </button>
+            )}
             {onOpenAuditLogs && (
               <button
                 type="button"
@@ -1413,6 +1447,16 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
                   >
                     {exportingFormat === 'html' ? '生成中…' : '导出离线 HTML'}
                   </button>
+                  {onPreviewHtmlReport && (
+                    <button
+                      type="button"
+                      onClick={onPreviewHtmlReport}
+                      className="wb-btn-secondary h-8 px-3 text-[13px]"
+                      title="前端在线预览多份归档证据导出报告 HTML 页面（无数据时自动展示模拟样例）"
+                    >
+                      在线预览 HTML
+                    </button>
+                  )}
                 </div>
               )}
             </div>

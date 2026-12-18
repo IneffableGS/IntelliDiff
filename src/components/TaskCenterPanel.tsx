@@ -21,6 +21,7 @@ export interface TaskCenterPanelProps {
   onRestoreTask: (task: UnifiedTaskSummaryItem) => void;
   onRecompareFormat: (formatFamily: FormatFamily) => void;
   onOpenLedger: () => void;
+  onOpenBatchJobs?: () => void;
 }
 
 const FORMAT_LABELS: Record<string, string> = {
@@ -72,6 +73,7 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
   onRestoreTask,
   onRecompareFormat,
   onOpenLedger,
+  onOpenBatchJobs,
 }) => {
   const [mode, setMode] = useState<TaskCenterMode>(initialMode);
   const [tasks, setTasks] = useState<UnifiedTaskSummaryItem[]>([]);
@@ -135,11 +137,11 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
     });
   }, [tasks, mode, formatFilter, statusFilter, query]);
 
-  const pageHeading = mode === 'history' ? '历史记录' : '任务管理';
+  const pageHeading = mode === 'history' ? '全部任务 · 历史记录' : '全部任务';
   const pageDesc =
     mode === 'history'
       ? '按时间回溯已完成的多格式对比历史，一键恢复结果视图或重新发起对比'
-      : '统一检索、筛选与恢复各格式对比任务，并与验收台账保持单一事实来源';
+      : '统一检索、筛选与恢复各格式对比任务，并可快速切换至批量任务与验收台账';
 
   return (
     <div className="space-y-6">
@@ -159,6 +161,16 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
           </button>
+          {onOpenBatchJobs && (
+            <button
+              type="button"
+              onClick={onOpenBatchJobs}
+              className="wb-btn-secondary inline-flex items-center gap-1.5 text-[13px]"
+            >
+              <span>批量任务</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenLedger}

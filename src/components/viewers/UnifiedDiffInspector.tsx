@@ -192,17 +192,17 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
             )}
             <span>判定：{result.verdictLabel}</span>
           </div>
-          <span className="font-mono text-[11px] tabular-nums opacity-80">
+          <span className="font-mono text-[12px] tabular-nums opacity-80">
             {result.differences.length} 项差异
           </span>
         </div>
         <p className="text-[12px] mt-1 leading-snug opacity-90">{result.statement}</p>
-        <div className="mt-2 flex items-center justify-between text-[11px] font-mono tabular-nums opacity-80">
+        <div className="mt-2 flex items-center justify-between text-[12px] font-mono tabular-nums opacity-80">
           <span>覆盖度: {result.coverage.completeness}</span>
           <span>{result.engineId}@{result.engineVersion}</span>
         </div>
         {result.coverage.uninspectedRegions.length > 0 && (
-          <div className="mt-1.5 text-[11px] border border-amber-300 bg-amber-50 px-2 py-1 text-amber-900">
+          <div className="mt-1.5 text-[12px] border border-amber-300 bg-amber-50 rounded-[2px] px-2 py-1 text-amber-900">
             未完整检视区域：{result.coverage.uninspectedRegions.length} 处（已触发 Fail-Closed 保护）
           </div>
         )}
@@ -217,14 +217,14 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索差异路径、内容或说明..."
-            className="w-full pl-8 pr-2.5 py-1.5 text-[12px] border border-slate-200 bg-white rounded-[2px] focus:outline-none focus:border-[#2563eb]"
+            className="w-full pl-8 pr-2.5 py-1.5 text-[12px] border border-slate-200 bg-white rounded-[3px] focus:outline-none focus:border-[#2563eb]"
           />
         </div>
         <div className="flex items-center gap-1.5">
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="flex-1 text-[11px] px-2 py-1 border border-slate-200 bg-white rounded-[2px] text-slate-700"
+            className="flex-1 text-[12px] px-2 py-1 border border-slate-200 bg-white rounded-[3px] text-slate-700"
           >
             <option value="all">全部类别 ({result.differences.length})</option>
             {categories.map((cat) => (
@@ -236,7 +236,7 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
           <select
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
-            className="w-24 text-[11px] px-2 py-1 border border-slate-200 bg-white rounded-[2px] text-slate-700"
+            className="w-24 text-[12px] px-2 py-1 border border-slate-200 bg-white rounded-[3px] text-slate-700"
           >
             <option value="all">全部级别</option>
             <option value="critical">严重</option>
@@ -245,7 +245,7 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
             <option value="low">低</option>
             <option value="info">提示</option>
           </select>
-          <div className="flex items-center border border-slate-200 bg-white rounded-[2px]">
+          <div className="flex items-center border border-slate-200 bg-white rounded-[3px] overflow-hidden">
             <button
               type="button"
               onClick={() => jumpBy(-1)}
@@ -292,19 +292,19 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className={`text-[10px] font-medium px-1.5 py-0.5 border rounded-[2px] ${sev.cls}`}>
+                    <span className={`text-[12px] font-medium px-1.5 py-0.5 border rounded-[2px] ${sev.cls}`}>
                       {sev.text} · {diff.category}
                     </span>
-                    <span className="text-[10px] font-mono text-slate-500 truncate max-w-[140px]">
+                    <span className="text-[12px] font-mono text-slate-500 truncate max-w-[140px]">
                       {formatLocationBadge(diff)}
                     </span>
                   </div>
-                  <div className="text-[12px] font-medium text-slate-900 leading-snug line-clamp-2">
+                  <div className="text-[12.5px] font-medium text-slate-900 leading-snug line-clamp-2">
                     {diff.title}
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                  <div className="mt-1 flex items-center justify-between text-[12px] text-slate-500">
                     <span className="truncate">{diff.changeType}</span>
-                    <span className="font-mono text-[10px] text-slate-600">
+                    <span className="font-mono text-[12px] text-slate-600">
                       {REVIEW_LABEL[diff.reviewStatus] || diff.reviewStatus}
                     </span>
                   </div>
@@ -316,7 +316,7 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
                 <button
                   type="button"
                   onClick={() => setVisibleDiffCount((c) => Math.min(filtered.length, c + 150))}
-                  className="w-full py-1.5 text-[11px] font-medium text-slate-700 border border-slate-200 bg-white hover:border-[#2563eb] hover:text-[#2563eb] rounded-[2px]"
+                  className="w-full py-1.5 text-[12px] font-medium text-slate-700 border border-slate-200 bg-white hover:border-[#2563eb] hover:text-[#2563eb] rounded-[3px]"
                 >
                   展开更多差异（已展示 {visibleDiffCount} / {filtered.length}）
                 </button>
@@ -329,20 +329,20 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
       {/* Selected Diff Detail & Manual Review Bar */}
       {activeDiff && (
         <div className="border-t border-slate-200 bg-slate-50 p-3 space-y-2">
-          <div className="flex items-center justify-between text-[11px] text-slate-600">
+          <div className="flex items-center justify-between text-[12px] text-slate-600">
             <span className="font-semibold text-slate-800">差异详情与复核</span>
-            <span className="font-mono text-[10px]">{activeDiff.provenance.detector}</span>
+            <span className="font-mono text-[12px]">{activeDiff.provenance.detector}</span>
           </div>
-          <p className="text-[11px] text-slate-700 leading-relaxed">{activeDiff.description}</p>
-          <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
-            <div className="p-1.5 bg-red-50/60 border border-red-200/80 overflow-x-auto">
-              <div className="text-[10px] text-red-700 font-sans mb-0.5">基准值</div>
+          <p className="text-[12px] text-slate-700 leading-relaxed">{activeDiff.description}</p>
+          <div className="grid grid-cols-2 gap-1.5 text-[12px] font-mono">
+            <div className="p-1.5 rounded-[3px] bg-red-50/60 border border-red-200/80 overflow-x-auto">
+              <div className="text-[12px] text-red-700 font-sans mb-0.5">基准值</div>
               <div className="text-slate-800 break-all max-h-16 overflow-y-auto">
                 {activeDiff.baselineValue || '（空）'}
               </div>
             </div>
-            <div className="p-1.5 bg-emerald-50/60 border border-emerald-200/80 overflow-x-auto">
-              <div className="text-[10px] text-emerald-700 font-sans mb-0.5">目标值</div>
+            <div className="p-1.5 rounded-[3px] bg-emerald-50/60 border border-emerald-200/80 overflow-x-auto">
+              <div className="text-[12px] text-emerald-700 font-sans mb-0.5">目标值</div>
               <div className="text-slate-800 break-all max-h-16 overflow-y-auto">
                 {activeDiff.targetValue || '（空）'}
               </div>
@@ -353,7 +353,7 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
             value={reviewNoteDraft}
             onChange={(e) => setReviewNoteDraft(e.target.value)}
             placeholder={activeDiff.reviewNote || '填写复核备注（可选）...'}
-            className="w-full px-2 py-1 text-[11px] border border-slate-200 bg-white rounded-[2px]"
+            className="w-full px-2.5 py-1.5 text-[12px] border border-slate-200 bg-white rounded-[3px] focus:outline-none focus:border-[#2563eb]"
           />
           <div className="grid grid-cols-4 gap-1">
             {(
@@ -369,7 +369,7 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
                 type="button"
                 disabled={savingReview}
                 onClick={() => void handleReview(st)}
-                className={`py-1 text-[11px] border rounded-[2px] font-medium transition-colors ${
+                className={`py-1 text-[12px] border rounded-[3px] font-medium transition-colors ${
                   activeDiff.reviewStatus === st
                     ? 'bg-[#2563eb] text-white border-[#2563eb]'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -393,7 +393,7 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
               'application/json;charset=utf-8'
             )
           }
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-[2px]"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-[3px] transition-colors"
         >
           <FileJson className="w-3.5 h-3.5" />
           导出 JSON
@@ -407,7 +407,7 @@ export const UnifiedDiffInspector: React.FC<UnifiedDiffInspectorProps> = ({
               'text/markdown;charset=utf-8'
             )
           }
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium border border-[#2563eb] bg-[#2563eb] hover:bg-blue-700 text-white rounded-[2px]"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium border border-[#2563eb] bg-[#2563eb] hover:bg-blue-700 text-white rounded-[3px] transition-colors"
         >
           <Download className="w-3.5 h-3.5" />
           导出报告
