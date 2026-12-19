@@ -61,8 +61,6 @@ interface PageElementsInspectorProps {
   ocrError: string | null;
   aiAudit?: AiPageAuditState;
   onRecognizeSinglePage: (pageNumber: number) => void;
-  onVerifySinglePage: (pageNumber: number) => void;
-  onOneClickVerify: () => void;
 }
 
 function RecognitionBadge({
@@ -172,8 +170,6 @@ export const PageElementsInspector: React.FC<PageElementsInspectorProps> = ({
   ocrError,
   aiAudit,
   onRecognizeSinglePage,
-  onVerifySinglePage,
-  onOneClickVerify,
 }) => {
   const [activeGroup, setActiveGroup] = useState<
     'overview' | 'kv' | 'tables' | 'visuals'
@@ -320,55 +316,7 @@ export const PageElementsInspector: React.FC<PageElementsInspectorProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            disabled={ocrInProgress.active || aiAudit?.loading || totalUploadedPages === 0}
-            onClick={() => onVerifySinglePage(currentPage)}
-            className="wb-btn-secondary"
-            title={
-              totalUploadedPages === 0
-                ? '请先上传合同 PDF'
-                : `识别第 ${currentPage} 页的要素并生成规则预审`
-            }
-          >
-            {aiAudit?.loading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <ScanText className="w-3.5 h-3.5" />
-            )}
-            <span>本页核对</span>
-          </button>
 
-          <button
-            type="button"
-            disabled={ocrInProgress.active || totalUploadedPages === 0}
-            onClick={onOneClickVerify}
-            className="wb-btn-primary"
-            title={
-              totalUploadedPages === 0
-                ? '请先上传合同 PDF'
-                : '识别全部页面的要素并生成规则预审'
-            }
-          >
-            {ocrInProgress.active ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>
-                  {ocrInProgress.label}
-                  {ocrInProgress.total > 0
-                    ? ` (${ocrInProgress.current}/${ocrInProgress.total})`
-                    : ''}
-                </span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>全部页核对</span>
-              </>
-            )}
-          </button>
-        </div>
       </div>
 
       {ocrError && (
@@ -701,7 +649,7 @@ export const PageElementsInspector: React.FC<PageElementsInspectorProps> = ({
               </table>
             ) : (
               <div className="p-8 text-center wb-meta">
-                本页暂无键值对表单字段（可能为纯条款正文或图片页，可点击上方「本页核对」）。
+                本页暂无键值对表单字段（可能为纯条款正文或图片页）。
               </div>
             )}
           </div>
@@ -825,7 +773,7 @@ export const PageElementsInspector: React.FC<PageElementsInspectorProps> = ({
               ) : (
                 <div className="wb-glass-well p-6 text-center wb-meta">
                   {oldElements
-                    ? '未检出印章/勾选框/二维码（可尝试点击上方「本页核对」）'
+                    ? '未检出印章/勾选框/二维码'
                     : '未上传打印服务商 PDF'}
                 </div>
               )}
@@ -844,7 +792,7 @@ export const PageElementsInspector: React.FC<PageElementsInspectorProps> = ({
               ) : (
                 <div className="wb-glass-well p-6 text-center wb-meta">
                   {newElements
-                    ? '未检出印章/勾选框/二维码（可尝试点击上方「本页核对」）'
+                    ? '未检出印章/勾选框/二维码'
                     : '未上传打印平台 PDF'}
                 </div>
               )}
