@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { RoadmapCategory, RoadmapEntry } from '../types/roadmap';
 import { ROADMAP_SEED_ENTRIES } from '../data/roadmapSeed';
+import { ROADMAP_SEED_20261219 } from '../data/roadmapSeed20261219';
+
+const ALL_ROADMAP_SEED_ENTRIES: RoadmapEntry[] = [
+  ...ROADMAP_SEED_20261219,
+  ...ROADMAP_SEED_ENTRIES,
+];
 import { apiJson } from '../utils/api';
 import {
   RoadmapCategoryBranch,
@@ -107,7 +113,7 @@ function loadLocalEntries(): RoadmapEntry[] {
   } catch {
     // ignore storage errors
   }
-  return ROADMAP_SEED_ENTRIES;
+  return ALL_ROADMAP_SEED_ENTRIES;
 }
 
 const SUPERSEDED_SEED_IDS = new Set<string>(['RM-20261207-02']);
@@ -118,7 +124,7 @@ function mergeWithSeedEntries(items: RoadmapEntry[]): RoadmapEntry[] {
     if (SUPERSEDED_SEED_IDS.has(item.id)) continue;
     byId.set(item.id, item);
   }
-  for (const seed of ROADMAP_SEED_ENTRIES) {
+  for (const seed of ALL_ROADMAP_SEED_ENTRIES) {
     if (!byId.has(seed.id)) {
       byId.set(seed.id, seed);
     }
