@@ -361,7 +361,8 @@ def canonicalize_policy_field_value(field_key: str, val: str) -> str:
     if not norm:
         return ""
     if field_key == "RiskName":
-        return norm.replace("(", "（").replace(")", "）")
+        cleaned = re.sub(r"^[《〈]+|[》〉]+$", "", norm)
+        return cleaned.replace("(", "（").replace(")", "）")
     if field_key == "AppntBankAccNo":
         return re.sub(r"[-—–|｜·•]+", "", norm)
     if field_key in ("Amnt", "ShiftPremAndPrem"):
@@ -1219,7 +1220,7 @@ def extract_policy_field_from_pages(
 
     if field_key == "RiskName":
         hit = _extract_risk_name_from_pages(pages, _norm_cache=_norm_cache)
-        if hit:
+        if hit is not None:
             return hit
 
     if field_key == "AppntBankAccNo":
@@ -1239,6 +1240,8 @@ def extract_policy_field_from_pages(
                 match = pat.search(line)
                 if match and match.group(1):
                     val = re.sub(r"[。，、；.,;]+$", "", match.group(1).strip())
+                    if field_key == "RiskName":
+                        val = re.sub(r"^[《〈]+|[》〉]+$", "", val).strip()
                     if val and not re.fullmatch(
                         r"[(（]?空白[)）]?|以下空白|本栏以下空白|无|[-—/]+", _norm(val)
                     ):
@@ -1255,6 +1258,8 @@ def extract_policy_field_from_pages(
                 ):
                     continue
                 val = re.sub(r"[。，、；.,;]+$", "", match.group(1).strip())
+                if field_key == "RiskName":
+                    val = re.sub(r"^[《〈]+|[》〉]+$", "", val).strip()
                 if val and not re.fullmatch(
                     r"[(（]?空白[)）]?|以下空白|本栏以下空白|无|[-—/]+", _norm(val)
                 ):
@@ -1286,10 +1291,28 @@ def _has_unclosed_paren(text: str) -> bool:
     return (text.count("（") + text.count("(")) > (text.count("）") + text.count(")"))
 
 
+_DEMO_ILLUSTRATION_PAGE_RE = re.compile(
+    r"【\s*利益演示\s*】|保单利益演示|投保举例|利益演示表|演示假设"
+)
+_CONTRACT_HEADER_ANCHOR_RE = re.compile(
+    r"个人保险合同|保险合同编号|保单合同号"
+)
+_EXPLICIT_COVER_RISK_LABEL_RE = re.compile(
+    r"(?:^|[\s|｜])(?:投保险种|主险产品)(?:[：:]|\s*$)"
+)
+
+
+def _is_demo_illustration_page(text: str) -> bool:
+    return bool(
+        _DEMO_ILLUSTRATION_PAGE_RE.search(text or "")
+        and not _CONTRACT_HEADER_ANCHOR_RE.search(text or "")
+    )
+
+
 def _clean_risk_candidate(raw: str) -> str:
     s = _normalize_spaced_cjk_line(raw)
-    s = re.sub(r"^[：:\s|｜]+", "", s)
-    s = re.sub(r"[。，、；.,;\s|｜]+$", "", s)
+    s = re.sub(r"^[：:\s|｜《〈]+", "", s)
+    s = re.sub(r"[。，、；.,;\s|｜》〉]+$", "", s)
     return s.strip()
 
 
@@ -1341,7 +1364,10 @@ def _extract_risk_name_from_pages(
 ) -> tuple[str, int] | None:
     # Pass 1: Cover-page / two-column stacked or inline 投保险种 / 主险产品 / 投保产品
     for page_no, text in pages:
+        if _is_demo_illustration_page(text):
+            continue
         lines, _ = _get_page_norm_lines(page_no, text, _norm_cache)
+        saw_explicit_cover_risk_label = False
         for i, line in enumerate(lines):
             if not re.search(
                 r"(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(?:[：:\s]|$|[\u4e00-\u9fa5])",
@@ -1350,6 +1376,8 @@ def _extract_risk_name_from_pages(
                 continue
             if re.search(r"[。？！；]", line):
                 continue
+            if _EXPLICIT_COVER_RISK_LABEL_RE.search(line):
+                saw_explicit_cover_risk_label = True
 
             inline_m = re.search(
                 r"(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{2,}))([^\n|｜]+)$",
@@ -1417,6 +1445,8 @@ def _extract_risk_name_from_pages(
             joined = _join_wrapped_risk_lines(collected)
             if joined:
                 return joined[0], page_no
+        if saw_explicit_cover_risk_label:
+            return "", page_no
 
     # Pass 2: Schedule table (险种名称 header -> data row below)
     for page_no, text in pages:
