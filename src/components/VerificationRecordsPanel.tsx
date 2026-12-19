@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   DomesticVisionProviderInfo,
   QuickExemptDraft,
   RecordSeverityTier,
   RoundComparisonResult,
-  ThreeWayStatus,
   VerificationMode,
   VerificationRecord,
   VerificationSource,
@@ -14,7 +12,10 @@ import {
 } from '../types/contract';
 import { DOCUMENT_TYPE_LABELS, recordGroupKey } from '../utils/pdfCompareHelpers';
 import {
+  ArrowRight,
+  BarChart3,
   BookmarkCheck,
+  FileCode2,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -36,22 +37,36 @@ import {
 import {
   apiJson,
   downloadRecordsExport,
-  evidenceImageUrl,
-  recordExportAuditEvent,
 } from '../utils/api';
 import {
   CORE_FIELD_OPTIONS,
   defaultCoreFieldKeys,
 } from '../utils/coreFields';
-import { CtaArrowButton } from './CtaArrowButton';
-import { QuickExemptControl } from './QuickExemptControl';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import {
   AcceptanceAnalyticsSection,
   LedgerInPlaceFilterPatch,
 } from './AcceptanceAnalyticsSection';
 
+import { VerificationRecordDetailModal } from './VerificationRecordDetailModal';
+import {
+  briefPdfName,
+  classifyRecordSeverityTier,
+  getModeLabel,
+  getSourceBadge,
+  getVerdictBadge,
+  getVerifyEngineBadge,
+  resolveRecordEngine,
+} from './verificationRecordHelpers';
+
 const ANALYTICS_EXPANDED_STORAGE_KEY = 'wb.ledger.analyticsExpanded.v1';
+const DRILLDOWN_FILTER_STORAGE_KEY = 'wb.quality.drillDownFilter.v1';
+
+function navigateWorkbenchPath(path: string) {
+  if (typeof window === 'undefined') return;
+  window.history.pushState({}, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
 
 interface VerificationRecordsPanelProps {
   defaultFocusKeys?: string[];
@@ -115,172 +130,15 @@ interface VerificationRecordsPanelProps {
   /** 主工作区：核验明细（默认）或归档文件溯源 */
   ledgerView?: 'records' | 'files';
   onLedgerViewChange?: (view: 'records' | 'files') => void;
-  /** 质量与证据域路由聚焦模式：质量分析 / 验收台账 / 证据与归档 */
+  /** 质量与证据域路由聚焦模式：质量分析（独立看板） / 验收台账（明细+归档证据） */
   viewFocus?: 'analytics' | 'ledger' | 'evidence';
-}
-
-function briefPdfName(fileName: string | undefined, pageCount: number | undefined): string {
-  if (!fileName) return '—';
-  const pages = typeof pageCount === 'number' && pageCount > 0 ? ` · ${pageCount}P` : '';
-  if (fileName.length <= 32) return `${fileName}${pages}`;
-  return `${fileName.slice(0, 16)}…${fileName.slice(-10)}${pages}`;
-}
-
-const CORE_BLOCKER_KEYS = new Set([
-  'ContNo',
-  'AppntName',
-  'AppntIDNo',
-  'InsuredName',
-  'InsuredIDNo',
-  'Amnt',
-]);
-
-export function classifyRecordSeverityTier(rec: VerificationRecord): RecordSeverityTier {
-  if (rec.verdict === 'PASS') return 'PASS';
-  const nonBlock = new Set([
-    'MATCH',
-    'OLD_MATCH_XML_ONLY',
-    'NEW_MATCH_XML_ONLY',
-    'XML_ONLY',
-  ]);
-  let fbBlocker = 0;
-  let fbMajor = 0;
-  let fbMinor = 0;
-  for (const chk of rec.checksSnapshot || []) {
-    if (chk.exempted || nonBlock.has(chk.status)) continue;
-    if (CORE_BLOCKER_KEYS.has(chk.fieldKey)) fbBlocker += 1;
-    else fbMajor += 1;
-  }
-  for (const diff of rec.compareDiffsSnapshot || []) {
-    if (diff.exempted) continue;
-    const risk = String(diff.risk || 'low').toLowerCase();
-    if (risk === 'high' || (diff.fieldKey && CORE_BLOCKER_KEYS.has(diff.fieldKey))) {
-      fbBlocker += 1;
-    } else if (risk === 'medium') {
-      fbMajor += 1;
-    } else {
-      fbMinor += 1;
-    }
-  }
-  const blocker = Math.max(rec.stats?.blockerCount ?? 0, fbBlocker);
-  const major = Math.max(rec.stats?.majorCount ?? 0, fbMajor);
-  const minor = Math.max(rec.stats?.minorCount ?? 0, fbMinor);
-  if (blocker > 0 || (major === 0 && minor === 0 && rec.verdict === 'FAIL')) {
-    return 'BLOCKER';
-  }
-  if (major > 0) return 'MAJOR';
-  return 'MINOR';
-}
-
-function resolveRecordEngine(rec: VerificationRecord): VerifyEngineSource {
-  if (rec.verifyEngine) return rec.verifyEngine;
-  if ((rec.visionModelsUsed || []).includes('AI 基座终验')) return 'ai_final';
-  return 'rule_fallback';
-}
-
-function getModeLabel(mode: VerificationMode): {
-  label: string;
-  className: string;
-} {
-  switch (mode) {
-    case 'THREE_WAY_REAL':
-      return {
-        label: '双版本对比',
-        className: 'bg-brand-100 text-brand-800 border-brand-200',
-      };
-    case 'OLD_PDF_ONLY':
-      return {
-        label: '仅基准文档',
-        className: 'bg-brand-50 text-brand-800 border-brand-100',
-      };
-    case 'NEW_PDF_ONLY':
-      return {
-        label: '仅目标文档',
-        className: 'bg-brand-50 text-brand-800 border-brand-100',
-      };
-    default:
-      return {
-        label: '演示基线核对',
-        className: 'bg-surface-2 text-ink-700 border-border-subtle',
-      };
-  }
-}
-
-function getVerdictBadge(verdict: VerificationVerdict) {
-  if (verdict === 'PASS') {
-    return (
-      <span className="wb-badge wb-badge-success">
-        <CheckCircle2 className="w-3.5 h-3.5" />
-        校验通过
-      </span>
-    );
-  }
-  if (verdict === 'FAIL') {
-    return (
-      <span className="wb-badge wb-badge-danger">
-        <XCircle className="w-3.5 h-3.5" />
-        存在差异
-      </span>
-    );
-  }
-  return (
-    <span className="wb-badge wb-badge-warning">
-      <Clock className="w-3.5 h-3.5" />
-      待复测
-    </span>
-  );
-}
-
-function getSourceBadge(source?: string) {
-  if (source === 'BATCH_S3') {
-    return <span className="wb-badge">批量核验</span>;
-  }
-  return <span className="wb-badge">手工核验</span>;
-}
-
-function getVerifyEngineBadge(engine?: VerifyEngineSource) {
-  if (engine === 'ai_final') {
-    return <span className="wb-badge wb-badge-brand">AI 终验</span>;
-  }
-  if (engine === 'local_ocr_preview') {
-    return <span className="wb-badge wb-badge-warning">本地 OCR 预览</span>;
-  }
-  return <span className="wb-badge">规则降级终验</span>;
-}
-
-function renderStatusLabel(
-  status: ThreeWayStatus,
-  oldVal?: string,
-  newVal?: string
-): {
-  text: string;
-  cls: string;
-} {
-  switch (status) {
-    case 'MATCH':
-      return { text: '双方一致', cls: 'bg-success-soft text-success' };
-    case 'OLD_MATCH_XML_ONLY':
-      return {
-        text: '基准文档已提取 (待传目标文档)',
-        cls: 'bg-brand-50 text-brand-800 border border-brand-100',
-      };
-    case 'NEW_MATCH_XML_ONLY':
-      return {
-        text: '目标文档已提取 (待传基准文档)',
-        cls: 'bg-brand-50 text-brand-800 border border-brand-100',
-      };
-    case 'NEW_PLATFORM_ERR':
-      return { text: '目标文档差异/异常', cls: 'bg-danger-soft text-danger' };
-    case 'OLD_PLATFORM_DIFF':
-      return { text: '格式/字典差异', cls: 'bg-warning-soft text-warning' };
-    case 'BOTH_DIFF':
-      if (!oldVal && !newVal) {
-        return { text: '均未检出', cls: 'bg-warning-soft text-warning' };
-      }
-      return { text: '存在差异', cls: 'bg-danger-soft text-danger' };
-    default:
-      return { text: '存在差异', cls: 'bg-danger-soft text-danger' };
-  }
+  /** 从质量分析跨页下钻带入的初始筛选条件 */
+  initialFilterPatch?: LedgerInPlaceFilterPatch | null;
+  onClearInitialFilterPatch?: () => void;
+  /** 在质量分析独立页点击指标/轨道/高频字段时下钻到验收台账 */
+  onDrillDownToLedger?: (patch: LedgerInPlaceFilterPatch) => void;
+  onGoToAnalytics?: () => void;
+  onGoToLedger?: () => void;
 }
 
 export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> = ({
@@ -316,7 +174,42 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
   ledgerView: ledgerViewProp,
   onLedgerViewChange,
   viewFocus = 'ledger',
+  initialFilterPatch,
+  onClearInitialFilterPatch,
+  onDrillDownToLedger,
+  onGoToAnalytics,
+  onGoToLedger,
 }) => {
+  const isAnalyticsPage = viewFocus === 'analytics';
+  const navigateToLedger = useCallback(() => {
+    if (onGoToLedger) {
+      onGoToLedger();
+    } else {
+      navigateWorkbenchPath('/verification-records');
+    }
+  }, [onGoToLedger]);
+  const navigateToAnalytics = useCallback(() => {
+    if (onGoToAnalytics) {
+      onGoToAnalytics();
+    } else {
+      navigateWorkbenchPath('/quality/analytics');
+    }
+  }, [onGoToAnalytics]);
+  const drillDownToLedger = useCallback(
+    (patch: LedgerInPlaceFilterPatch) => {
+      if (onDrillDownToLedger) {
+        onDrillDownToLedger(patch);
+        return;
+      }
+      try {
+        window.sessionStorage.setItem(DRILLDOWN_FILTER_STORAGE_KEY, JSON.stringify(patch));
+      } catch {
+        // ignore storage quota errors
+      }
+      navigateWorkbenchPath('/verification-records');
+    },
+    [onDrillDownToLedger]
+  );
   const [internalLedgerView, setInternalLedgerView] = useState<'records' | 'files'>(
     ledgerViewProp ?? 'records'
   );
@@ -407,6 +300,27 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
     },
     [onChangeRecordsScope, recordsScope]
   );
+
+  useEffect(() => {
+    if (isAnalyticsPage) return;
+    if (initialFilterPatch) {
+      handleApplyAnalyticsFilter(initialFilterPatch);
+      onClearInitialFilterPatch?.();
+      return;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(DRILLDOWN_FILTER_STORAGE_KEY);
+      if (raw) {
+        window.sessionStorage.removeItem(DRILLDOWN_FILTER_STORAGE_KEY);
+        const parsed = JSON.parse(raw) as LedgerInPlaceFilterPatch;
+        if (parsed && typeof parsed === 'object') {
+          handleApplyAnalyticsFilter(parsed);
+        }
+      }
+    } catch {
+      // ignore storage parse errors
+    }
+  }, [initialFilterPatch, isAnalyticsPage, handleApplyAnalyticsFilter, onClearInitialFilterPatch]);
 
   const handleRefreshAll = useCallback(() => {
     setLocalAnalyticsTick((n) => n + 1);
@@ -581,6 +495,26 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
     topFieldFilter,
   ]);
 
+  const ledgerSummary = useMemo(() => {
+    let passCount = 0;
+    let failCount = 0;
+    let pendingCount = 0;
+    let evidenceCount = 0;
+    for (const r of baseScopeRecords) {
+      if (r.verdict === 'PASS') passCount += 1;
+      else if (r.verdict === 'FAIL') failCount += 1;
+      else pendingCount += 1;
+      evidenceCount += (r.evidenceImages || []).length;
+    }
+    return {
+      total: baseScopeRecords.length,
+      passCount,
+      failCount,
+      pendingCount,
+      evidenceCount,
+    };
+  }, [baseScopeRecords]);
+
   const selectedRecord = useMemo(
     () =>
       selectedId
@@ -697,82 +631,26 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
     }
   };
 
-  const exportRecordMarkdown = (rec: VerificationRecord) => {
-    const modeInfo = getModeLabel(rec.mode);
-    const engineText =
-      rec.verifyEngine === 'ai_final'
-        ? 'AI 终验'
-        : rec.verifyEngine === 'local_ocr_preview'
-          ? '本地 OCR 预览（仅本地 OCR 预览，不作为双版本一致结论）'
-          : '规则降级终验';
-    const docLabel = DOCUMENT_TYPE_LABELS[rec.documentType || 'generic_doc'] || rec.documentType || '通用文档';
-    const displayKey = rec.documentKey || rec.policyNo || rec.id;
-    const safeFileKey = displayKey.replace(/[\\/:*?"<>|]/g, '_');
-    const lines = [
-      `# 文档双版比对归档记录 (${rec.id})`,
-      '',
-      `- **验证时间**: ${new Date(rec.createdAt).toLocaleString('zh-CN')}`,
-      `- **文档类型**: ${docLabel} | **文档标识**: ${displayKey}${rec.policyNo ? ` | **保单号**: ${rec.policyNo}` : ''}`,
-      `- **比对模式**: ${modeInfo.label}`,
-      `- **最终结论**: ${rec.verdict} | **终验引擎**: ${engineText} | **审核人**: ${rec.reviewer}`,
-      `- **基准文档**: ${rec.oldPdfFileName || '(未上传)'} (${rec.oldPdfPageCount} 页)`,
-      `- **目标文档**: ${rec.newPdfFileName || '(未上传)'} (${rec.newPdfPageCount} 页)`,
-      `- **视觉大模型**: ${rec.visionModelsUsed.join(' / ') || '纯矢量解析 (未调用视觉OCR)'}`,
-      `- **审核备注**: ${rec.notes || '无'}`,
-      '',
-      '## 核心字段快照',
-      '| 字段名 | 基准文档值 | 目标文档值 | 比对结论 | 说明 |',
-      '| --- | --- | --- | --- | --- |',
-      ...rec.checksSnapshot.map(
-        (c) =>
-          `| ${c.fieldLabel} | ${c.oldPdfValue || '-'} | ${c.newPdfValue || '-'} | ${renderStatusLabel(c.status, c.oldPdfValue, c.newPdfValue).text} | ${c.note} |`
-      ),
-    ];
-
-    const blob = new Blob([lines.join('\n')], {
-      type: 'text/markdown;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `验证记录_${safeFileKey}_${rec.id}.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    recordExportAuditEvent({
-      count: 1,
-      policyNos: [displayKey],
-      format: 'markdown',
-    });
-  };
 
   const armedVisionCount = visionProviders.filter((p) => p.configured).length;
 
   const viewHeader = (() => {
-    if (viewFocus === 'analytics') {
+    if (isAnalyticsPage) {
       return {
         title: '质量分析',
         description:
-          '基于验收台账实时统计双轨业务文档一致率、高频差异字段与风险分布（反映业务文档内容一致性，不等同于算法识别准确率）。',
-      };
-    }
-    if (viewFocus === 'evidence') {
-      return {
-        title: '证据与归档',
-        description:
-          '集中管理已归档原件、固化差异截图与多轮次核验溯源记录，支持单案证据下载与 HTML/ZIP 归档包导出。',
+          '实时洞察双轨业务文档一致率、趋势波动与高频差异字段；点击任意指标或缺陷字段可下钻至验收台账明细。',
       };
     }
     return {
       title: '验收台账',
       description:
-        '核验明细台账、多轮次回归对比与归档文件溯源，点击记录行可查看完整核对详情与固化截图证据。',
+        '统一管理核验明细台账、归档文件与固化截图证据，支持多轮次回归对照、快捷豁免与图文包导出。',
     };
   })();
 
   return (
-    <div className="space-y-8 sm:space-y-9">
+    <div className="space-y-6 sm:space-y-7">
       {/* Module 1: Frameless Top Title & Unified Scope Control Bar directly on optical canvas */}
       <header className="space-y-4 pt-1">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -782,46 +660,87 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-            {onPreviewHtmlReport && (
-              <button
-                type="button"
-                onClick={onPreviewHtmlReport}
-                className="wb-btn-secondary"
-              >
-                <span>预览 HTML 报告</span>
-              </button>
+            {isAnalyticsPage ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleRefreshAll}
+                  disabled={loading || analyticsLoading}
+                  className="wb-btn-secondary"
+                >
+                  {loading || analyticsLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>刷新数据</span>
+                </button>
+                {onPreviewHtmlReport && (
+                  <button
+                    type="button"
+                    onClick={onPreviewHtmlReport}
+                    className="wb-btn-secondary"
+                  >
+                    <FileCode2 className="w-4 h-4" />
+                    <span>报告中心</span>
+                  </button>
+                )}
+                {(
+                  <button
+                    type="button"
+                    onClick={navigateToLedger}
+                    className="wb-btn-primary"
+                  >
+                    <span>前往验收台账</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {onPreviewHtmlReport && (
+                  <button
+                    type="button"
+                    onClick={onPreviewHtmlReport}
+                    className="wb-btn-secondary"
+                  >
+                    <FileCode2 className="w-4 h-4" />
+                    <span>报告中心</span>
+                  </button>
+                )}
+                {onOpenAuditLogs && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuditLogs}
+                    className="wb-btn-secondary"
+                  >
+                    <History className="w-4 h-4" />
+                    <span>操作审计</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleRefreshAll}
+                  disabled={loading || analyticsLoading}
+                  className="wb-btn-secondary"
+                >
+                  {loading || analyticsLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>刷新</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenCreateForm}
+                  className="wb-btn-primary"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>保存当前对比为验证记录</span>
+                </button>
+              </>
             )}
-            {onOpenAuditLogs && (
-              <button
-                type="button"
-                onClick={onOpenAuditLogs}
-                className="wb-btn-secondary"
-              >
-                <History className="w-4 h-4" />
-                <span>操作审计</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleRefreshAll}
-              disabled={loading || analyticsLoading}
-              className="wb-btn-secondary"
-            >
-              {loading || analyticsLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <RefreshCw className="w-4 h-4" />
-              )}
-              <span>刷新</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenCreateForm}
-              className="wb-btn-primary"
-            >
-              <Plus className="w-4 h-4" />
-              <span>保存当前对比为验证记录</span>
-            </button>
           </div>
         </div>
 
@@ -837,22 +756,38 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
               onChange={(val) => setDedupByContract(val === 'dedup')}
             />
 
-            <span className="hidden xl:inline wb-meta text-[12.5px] text-ink-500">
-              点击下方指标卡或缺陷字段可就地筛选台账
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              {isAnalyticsPage ? (
+                <span className="hidden xl:inline wb-meta text-[12.5px] text-ink-500">
+                  点击下方任意指标、轨道或高频差异字段可下钻至验收台账
+                </span>
+              ) : (
+                (
+                  <button
+                    type="button"
+                    onClick={navigateToAnalytics}
+                    className="wb-btn-ghost h-8 px-2.5 text-[12.5px] text-brand-700"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>查看深度质量分析</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )
+              )}
 
-            <GlassRadioGroup
-              ariaLabel="统计与列表时间范围切换"
-              value={days === 7 ? '7' : days === 30 ? '30' : 'all'}
-              options={[
-                { value: '7', label: '近 7 天', numeric: true },
-                { value: '30', label: '近 30 天', numeric: true },
-                { value: 'all', label: '全部', numeric: true },
-              ]}
-              onChange={(val) =>
-                setDays(val === '7' ? 7 : val === '30' ? 30 : null)
-              }
-            />
+              <GlassRadioGroup
+                ariaLabel="统计与列表时间范围切换"
+                value={days === 7 ? '7' : days === 30 ? '30' : 'all'}
+                options={[
+                  { value: '7', label: '近 7 天', numeric: true },
+                  { value: '30', label: '近 30 天', numeric: true },
+                  { value: 'all', label: '全部', numeric: true },
+                ]}
+                onChange={(val) =>
+                  setDays(val === '7' ? 7 : val === '30' ? 30 : null)
+                }
+              />
+            </div>
           </div>
         )}
       </header>
@@ -1051,13 +986,14 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
         </div>
       )}
 
-      {/* Layer 1 + Collapsible Layer 2: Gatekeeper KPIs, Dual-Track Summary & Deep Analytics */}
-      {recordsScope === 'exclude' && (
+      {/* Analytics Standalone Page: Pure Deep Analytics Dashboard (no duplicate ledger below) */}
+      {isAnalyticsPage && (
         <AcceptanceAnalyticsSection
           dedupByContract={dedupByContract}
           days={days}
           refreshTrigger={analyticsRefreshTrigger + localAnalyticsTick}
-          expanded={analyticsExpanded}
+          expanded={true}
+          standalone={true}
           onToggleExpanded={handleToggleAnalytics}
           activeFilter={{
             source: sourceFilter,
@@ -1066,13 +1002,107 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
             verifyEngine: engineFilter,
             fieldLabel: topFieldFilter,
           }}
-          onApplyFilter={handleApplyAnalyticsFilter}
+          onApplyFilter={(patch) => {
+            drillDownToLedger(patch);
+          }}
           onGoToBatchJobs={onGoToBatchJobs}
+          onGoToLedger={navigateToLedger}
           onLoadingChange={setAnalyticsLoading}
         />
       )}
 
-      {/* Module 4: Independent Cut-Glass Core Ledger Workspace */}
+      {/* Ledger Page: Compact 4-Cell Clickable KPI Filter Strip */}
+      {!isAnalyticsPage && recordsScope === 'exclude' && (
+        <div
+          aria-label="验收台账快速筛选指标"
+          className="glass-panel rounded-none"
+        >
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border-strong/75 max-lg:[&>*:nth-child(even)]:border-l max-lg:[&>*:nth-child(even)]:border-border-strong/75">
+            <button
+              type="button"
+              onClick={() => {
+                setVerdictFilter('ALL');
+                setSeverityTierFilter('ALL');
+              }}
+              className={`wb-kpi-cell px-4 py-3.5 text-left transition-colors hover:bg-surface-0/35 ${
+                verdictFilter === 'ALL' && severityTierFilter === 'ALL' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="wb-meta font-medium text-ink-700">
+                  {dedupByContract ? '当前口径文档' : '全部归档流水'}
+                </span>
+                <span className="wb-badge wb-num">截图 {ledgerSummary.evidenceCount}</span>
+              </div>
+              <div className="mt-1.5 wb-data text-[22px] font-semibold text-ink-900">
+                {ledgerSummary.total}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSeverityTierFilter('ALL');
+                setVerdictFilter(verdictFilter === 'PASS' ? 'ALL' : 'PASS');
+              }}
+              className={`wb-kpi-cell px-4 py-3.5 text-left transition-colors hover:bg-surface-0/35 ${
+                verdictFilter === 'PASS' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="wb-meta font-medium text-ink-700">校验通过</span>
+                <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+              </div>
+              <div className="mt-1.5 wb-data text-[22px] font-semibold text-success">
+                {ledgerSummary.passCount}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSeverityTierFilter('ALL');
+                setVerdictFilter(verdictFilter === 'FAIL' ? 'ALL' : 'FAIL');
+              }}
+              className={`wb-kpi-cell px-4 py-3.5 text-left transition-colors hover:bg-surface-0/35 ${
+                verdictFilter === 'FAIL' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="wb-meta font-medium text-ink-700">存在差异</span>
+                <XCircle className="w-4 h-4 text-danger shrink-0" />
+              </div>
+              <div className="mt-1.5 wb-data text-[22px] font-semibold text-danger">
+                {ledgerSummary.failCount}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSeverityTierFilter('ALL');
+                setVerdictFilter(
+                  verdictFilter === 'PENDING_RETEST' ? 'ALL' : 'PENDING_RETEST'
+                );
+              }}
+              className={`wb-kpi-cell px-4 py-3.5 text-left transition-colors hover:bg-surface-0/35 ${
+                verdictFilter === 'PENDING_RETEST' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="wb-meta font-medium text-ink-700">待复测</span>
+                <Clock className="w-4 h-4 text-warning shrink-0" />
+              </div>
+              <div className="mt-1.5 wb-data text-[22px] font-semibold text-warning">
+                {ledgerSummary.pendingCount}
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Module 4: Independent Cut-Glass Core Ledger Workspace (only on ledger/evidence page) */}
+      {!isAnalyticsPage && (
       <section aria-label="验收台账主工作区" className="glass-panel wb-sheet-pad space-y-5">
       {/* Panel Top Bar: Primary View (Scheme 03) Left + Recycle Bin Segmented Switch Right */}
       <div
@@ -1322,41 +1352,71 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
                   <th>文档标识</th>
                   <th>基准文档</th>
                   <th>目标文档</th>
+                  <th>固化截图</th>
                   <th>结论</th>
                   <th>归档时间</th>
+                  <th className="text-right">证据导出</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredRecords.map((rec) => (
-                  <tr
-                    key={rec.id}
-                    className="cursor-pointer hover:bg-brand-50/50"
-                    onClick={() => setSelectedId(rec.id)}
-                  >
-                    <td className="wb-data font-medium text-ink-900 whitespace-nowrap">
-                      <span>{rec.documentKey || rec.policyNo || '—'}</span>
-                      {rec.documentType && rec.documentType !== 'policy_contract' && (
-                        <span className="wb-badge wb-badge-brand ml-1.5">
-                          {DOCUMENT_TYPE_LABELS[rec.documentType] || rec.documentType}
+                {filteredRecords.map((rec) => {
+                  const evCount = (rec.evidenceImages || []).length;
+                  return (
+                    <tr
+                      key={rec.id}
+                      className="cursor-pointer hover:bg-brand-50/50"
+                      onClick={() => setSelectedId(rec.id)}
+                    >
+                      <td className="wb-data font-medium text-ink-900 whitespace-nowrap">
+                        <span>{rec.documentKey || rec.policyNo || '—'}</span>
+                        {rec.documentType && rec.documentType !== 'policy_contract' && (
+                          <span className="wb-badge wb-badge-brand ml-1.5">
+                            {DOCUMENT_TYPE_LABELS[rec.documentType] || rec.documentType}
+                          </span>
+                        )}
+                      </td>
+                      <td className="break-all wb-data text-[13px] text-ink-700">
+                        {rec.oldPdfFileName
+                          ? `${rec.oldPdfFileName}（${rec.oldPdfPageCount} 页）`
+                          : '—'}
+                      </td>
+                      <td className="break-all wb-data text-[13px] text-ink-700">
+                        {rec.newPdfFileName
+                          ? `${rec.newPdfFileName}（${rec.newPdfPageCount} 页）`
+                          : '—'}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <span className={`wb-badge wb-num ${evCount > 0 ? 'wb-badge-brand' : ''}`}>
+                          <ImageIcon className="w-3 h-3" />
+                          <span>{evCount} 张</span>
                         </span>
-                      )}
-                    </td>
-                    <td className="break-all wb-data text-[13.5px] text-ink-700">
-                      {rec.oldPdfFileName
-                        ? `${rec.oldPdfFileName}（${rec.oldPdfPageCount} 页）`
-                        : '—'}
-                    </td>
-                    <td className="break-all wb-data text-[13.5px] text-ink-700">
-                      {rec.newPdfFileName
-                        ? `${rec.newPdfFileName}（${rec.newPdfPageCount} 页）`
-                        : '—'}
-                    </td>
-                    <td className="whitespace-nowrap">{getVerdictBadge(rec.verdict)}</td>
-                    <td className="wb-data text-ink-600 whitespace-nowrap">
-                      {new Date(rec.createdAt).toLocaleString()}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="whitespace-nowrap">{getVerdictBadge(rec.verdict)}</td>
+                      <td className="wb-data text-ink-600 whitespace-nowrap">
+                        {new Date(rec.createdAt).toLocaleString('zh-CN', {
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </td>
+                      <td
+                        className="text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void downloadRecordsExport([rec.id], 'zip')}
+                          className="wb-btn-ghost h-7 px-2.5 text-[12px] text-brand-700"
+                          title="导出该文档的图文 ZIP 证据包"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>图文 ZIP</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1692,637 +1752,37 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
         );
       })()}
       </section>
+      )}
 
-      {selectedRecord &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-50 wb-glass-backdrop flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-label="验证记录详情"
-            onClick={closeDetail}
-          >
-          <div
-            className="wb-glass-modal text-ink-800 w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-6 sm:px-7 py-5 border-b border-border-strong/75 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <span className="wb-data text-[17px] font-semibold text-ink-900">
-                    {selectedRecord.documentKey || selectedRecord.policyNo || selectedRecord.id}
-                  </span>
-                  {selectedRecord.documentType && (
-                    <span className="wb-badge wb-badge-brand">
-                      {DOCUMENT_TYPE_LABELS[selectedRecord.documentType] || selectedRecord.documentType}
-                    </span>
-                  )}
-                  <span className="wb-badge wb-badge-brand wb-num">
-                    第 {selectedRecord.roundNo ?? 1} 轮复测
-                  </span>
-                  <span className="wb-mono text-ink-500 truncate">{selectedRecord.id}</span>
-                  {getSourceBadge(selectedRecord.source)}
-                  {getVerifyEngineBadge(selectedRecord.verifyEngine)}
-                  {getVerdictBadge(selectedRecord.verdict)}
-                  <span className="wb-badge wb-badge-brand">
-                    {getModeLabel(selectedRecord.mode).label}
-                  </span>
-                </div>
-                <p className="wb-meta wb-num mt-1">
-                  创建: {new Date(selectedRecord.createdAt).toLocaleString('zh-CN')} ·
-                  更新: {new Date(selectedRecord.updatedAt).toLocaleString('zh-CN')}
-                  {selectedRecord.deletedAt
-                    ? ` · 已软删除 (${selectedRecord.deletedBy || '未署名'})`
-                    : ''}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => void downloadRecordsExport([selectedRecord.id], 'zip')}
-                  className="wb-btn-secondary"
-                  title="下载带局部截图与明细表的 ZIP 归档包"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>图文 ZIP</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void downloadRecordsExport([selectedRecord.id], 'html')}
-                  className="wb-btn-ghost"
-                  title="下载可离线浏览的带图 HTML 报告"
-                >
-                  <span>HTML 报告</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => exportRecordMarkdown(selectedRecord)}
-                  className="wb-btn-ghost"
-                >
-                  <span>MD</span>
-                </button>
-                {selectedRecord.deletedAt && onRestoreRecord ? (
-                  <button
-                    type="button"
-                    disabled={restoringId === selectedRecord.id}
-                    onClick={() => void handleRestore(selectedRecord.id)}
-                    className="wb-btn-primary"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{restoringId === selectedRecord.id ? '恢复中…' : '恢复记录'}</span>
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => startEditing(selectedRecord)}
-                      className="wb-btn-secondary"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>更新结论</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={deletingId === selectedRecord.id}
-                      onClick={() => handleDelete(selectedRecord.id)}
-                      className="wb-btn-danger"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>删除</span>
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={closeDetail}
-                  className="wb-btn-ghost"
-                  aria-label="关闭详情"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {selectedRecord.verifyEngine === 'local_ocr_preview' && (
-              <div
-                role="alert"
-                className="mx-5 sm:mx-6 mt-4 flex items-start gap-2 rounded-[3px] border border-warning-line bg-warning-soft px-3.5 py-2.5 text-[13px] font-medium text-warning"
-              >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>
-                  <strong>仅本地 OCR 预览，不作为双版本一致结论</strong>
-                  ：该记录包含纯图片页在浏览器内执行的 Tesseract 本地 OCR 结果，请结合人工核验或配置 AI 基座平台复核后再作上线裁定。
-                </span>
-              </div>
-            )}
-
-            <div className="p-6 sm:p-7 space-y-6 overflow-y-auto">
-              {editingId === selectedRecord.id && (
-                <div className="wb-glass-well p-4 space-y-3">
-                  <div className="wb-subtitle">编辑审核结论与备注</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <select
-                      value={editVerdict}
-                      onChange={(e) =>
-                        setEditVerdict(e.target.value as VerificationVerdict)
-                      }
-                      className="wb-input"
-                    >
-                      <option value="PASS">PASS (校验通过)</option>
-                      <option value="FAIL">FAIL (存在差异)</option>
-                      <option value="PENDING_RETEST">
-                        PENDING_RETEST (待复测)
-                      </option>
-                    </select>
-                    <input
-                      type="text"
-                      value={editReviewer}
-                      onChange={(e) => setEditReviewer(e.target.value)}
-                      placeholder="审核人"
-                      className="wb-input"
-                    />
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={editNotes}
-                    onChange={(e) => setEditNotes(e.target.value)}
-                    className="wb-input w-full"
-                    placeholder="审核备注..."
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingId(null)}
-                      className="wb-btn-secondary"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSaveEdit(selectedRecord.id)}
-                      className="wb-btn-primary"
-                    >
-                      保存更新
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="wb-glass-well grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 wb-meta">
-                <div>
-                  <span className="text-ink-600">审核人员: </span>
-                  <span className="text-ink-900">{selectedRecord.reviewer}</span>
-                </div>
-                <div>
-                  <span className="text-ink-600">数据来源: </span>
-                  <span className="text-ink-900">{selectedRecord.source === 'BATCH_S3' ? '批量核验' : '手工核验'}</span>
-                </div>
-                <div>
-                  <span className="text-ink-600">基准文档: </span>
-                  <span className="wb-data text-ink-900 break-all">
-                    {selectedRecord.oldPdfFileName
-                      ? `${selectedRecord.oldPdfFileName} (${selectedRecord.oldPdfPageCount}P)`
-                      : '未上传'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-ink-600">目标文档: </span>
-                  <span className="wb-data text-ink-900 break-all">
-                    {selectedRecord.newPdfFileName
-                      ? `${selectedRecord.newPdfFileName} (${selectedRecord.newPdfPageCount}P)`
-                      : '未上传'}
-                  </span>
-                </div>
-                <div className="sm:col-span-2 flex items-center gap-1.5 flex-wrap">
-                  <Cpu className="w-3.5 h-3.5 text-brand-600" />
-                  <span className="text-ink-600">国产视觉大模型记录:</span>
-                  {selectedRecord.visionModelsUsed.length > 0 ? (
-                    selectedRecord.visionModelsUsed.map((m) => (
-                      <span key={m} className="wb-badge wb-badge-brand wb-data">
-                        {m}
-                      </span>
-                    ))
-                  ) : (
-                    <span>仅PDF矢量层全量解析（未触发图片OCR）</span>
-                  )}
-                </div>
-                {selectedRecord.notes && (
-                  <div className="sm:col-span-2 rounded-none bg-surface-0/36 backdrop-blur-sm border border-border-subtle p-2.5 text-ink-700">
-                    <strong className="text-ink-900">备注说明：</strong>
-                    {selectedRecord.notes}
-                  </div>
-                )}
-              </div>
-
-              {/* 多轮复测追踪与上一轮差异闭合对比 */}
-              {roundDiffLoading ? (
-                <div className="wb-glass-well px-3.5 py-2 text-[12px] text-ink-600 flex items-center gap-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-600" />
-                  <span>正在比对历史复测轮次变化…</span>
-                </div>
-              ) : (
-                roundDiff &&
-                roundDiff.historyRounds.length > 1 && (
-                  <div className="wb-glass-well p-4 space-y-3" aria-label="多轮复测对比">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="wb-subtitle text-[14px]">
-                        同文档多轮复测串联（共 {roundDiff.historyRounds.length} 轮）
-                      </span>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {roundDiff.historyRounds.map((hr) => (
-                          <button
-                            key={hr.id}
-                            type="button"
-                            onClick={() => setSelectedId(hr.id)}
-                            className={
-                              hr.id === selectedRecord.id
-                                ? 'wb-chip wb-chip-active wb-num'
-                                : 'wb-chip wb-num'
-                            }
-                          >
-                            第 {hr.roundNo} 轮 ({hr.verdict})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {roundDiff.previousRoundNo != null && (
-                      <div className="space-y-2 border-t border-border-subtle pt-2.5 text-[12px]">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="wb-meta">
-                            相对第 <strong className="wb-num">{roundDiff.previousRoundNo}</strong> 轮演化：
-                          </span>
-                          <span className="wb-badge wb-badge-success wb-num">
-                            已复测关闭 {roundDiff.fixed.length}
-                          </span>
-                          <span className="wb-badge wb-badge-danger wb-num">
-                            仍未修复 {roundDiff.persisting.length}
-                          </span>
-                          <span className="wb-badge wb-badge-warning wb-num">
-                            本轮新增 {roundDiff.new.length}
-                          </span>
-                          {roundDiff.exempted.length > 0 && (
-                            <span className="wb-badge wb-num">
-                              已豁免 {roundDiff.exempted.length}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {roundDiff.fixed.map((d) => (
-                            <span key={`fix-${d.signature}`} className="wb-badge wb-badge-success">
-                              ✓ 已复测关闭：{d.label}
-                            </span>
-                          ))}
-                          {roundDiff.persisting.map((d) => (
-                            <span key={`per-${d.signature}`} className="wb-badge wb-badge-danger">
-                              • 仍未修复：{d.label}
-                            </span>
-                          ))}
-                          {roundDiff.new.map((d) => (
-                            <span key={`new-${d.signature}`} className="wb-badge wb-badge-warning">
-                              + 本轮新增：{d.label}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )
-              )}
-
-              <div className="wb-glass-card overflow-hidden">
-                <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between gap-2">
-                  <span className="wb-subtitle">
-                    核对快照字段明细 (<span className="wb-num">{selectedRecord.checksSnapshot.length}</span> 项)
-                  </span>
-                  <span className="wb-data text-ink-600">
-                    页覆盖: {selectedRecord.stats.recognizedPages} /{' '}
-                    {selectedRecord.stats.totalPages} 页
-                  </span>
-                </div>
-                <div className="overflow-x-auto max-h-96">
-                  <table className="wb-table w-full text-left">
-                    <thead>
-                      <tr>
-                        <th>字段</th>
-                        <th>旧 PDF</th>
-                        <th>新 PDF</th>
-                        <th>状态与操作</th>
-                        <th>缺陷现场截图</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {selectedRecord.checksSnapshot.map((chk) => {
-                        const badge = renderStatusLabel(
-                          chk.status,
-                          chk.oldPdfValue,
-                          chk.newPdfValue
-                        );
-                        const isExempt = Boolean(chk.exempted);
-                        const isDiff = !isExempt && chk.status !== 'MATCH';
-                        const oldUrl = evidenceImageUrl(chk.evidenceOldPath);
-                        const newUrl = evidenceImageUrl(chk.evidenceNewPath);
-                        return (
-                          <tr key={chk.fieldKey}>
-                            <td className="font-medium text-ink-900">
-                              {chk.fieldLabel}
-                            </td>
-                            <td className="wb-data text-ink-900 break-all max-w-[160px]">
-                              {chk.oldPdfValue || '-'}
-                            </td>
-                            <td className={`wb-data break-all max-w-[160px] ${isDiff ? 'text-danger font-semibold' : 'text-ink-900'}`}>
-                              {chk.newPdfValue || '-'}
-                            </td>
-                            <td>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {isExempt ? (
-                                  <span className="wb-badge" title={chk.exemptReason || ''}>
-                                    已豁免 · {chk.exemptRuleName || '白名单'}
-                                  </span>
-                                ) : (
-                                  <span
-                                    className={`inline-block rounded px-1.5 py-0.5 text-[13px] font-medium ${badge.cls}`}
-                                  >
-                                    {badge.text}
-                                  </span>
-                                )}
-                                {isDiff && onQuickExempt && (
-                                  <QuickExemptControl
-                                    draft={{
-                                      name: `字段豁免 · ${chk.fieldLabel}`,
-                                      ruleType: 'field',
-                                      templatePrefix: selectedRecord.productName || '',
-                                      fieldKey: chk.fieldKey,
-                                      reason: `忽略字段 ${chk.fieldLabel} (${chk.fieldKey}) 差异`,
-                                    }}
-                                    onSubmit={handleQuickExemptWithRefresh}
-                                    compact
-                                  />
-                                )}
-                              </div>
-                            </td>
-                            <td>
-                              {oldUrl || newUrl ? (
-                                <div className="flex items-center gap-1.5">
-                                  {oldUrl && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setLightboxImage({
-                                          src: oldUrl,
-                                          title: `${selectedRecord.policyNo} · ${chk.fieldLabel}（旧版现场）`,
-                                        })
-                                      }
-                                      className="rounded border border-border-strong overflow-hidden hover:ring-2 hover:ring-brand-600"
-                                      title="点击放大查看旧版截图"
-                                    >
-                                      <img
-                                        src={oldUrl}
-                                        alt={`${chk.fieldLabel}旧版局部`}
-                                        className="h-10 w-16 object-cover"
-                                      />
-                                    </button>
-                                  )}
-                                  {newUrl && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setLightboxImage({
-                                          src: newUrl,
-                                          title: `${selectedRecord.policyNo} · ${chk.fieldLabel}（新版现场）`,
-                                        })
-                                      }
-                                      className="rounded border border-danger-line overflow-hidden hover:ring-2 hover:ring-brand-600"
-                                      title="点击放大查看新版截图"
-                                    >
-                                      <img
-                                        src={newUrl}
-                                        alt={`${chk.fieldLabel}新版局部`}
-                                        className="h-10 w-16 object-cover"
-                                      />
-                                    </button>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="wb-meta">—</span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {(selectedRecord.compareDiffsSnapshot?.length ?? 0) > 0 && (() => {
-                const allEngineDiffs = selectedRecord.compareDiffsSnapshot || [];
-                const activeDiffs = allEngineDiffs.filter((d) => !d.exempted);
-                const exemptDiffs = allEngineDiffs.filter((d) => Boolean(d.exempted));
-                return (
-                  <div className="space-y-2.5">
-                    <div className="wb-glass-card overflow-hidden">
-                      <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between gap-2">
-                        <span className="wb-subtitle flex items-center gap-1.5">
-                          <ImageIcon className="w-4 h-4 text-brand-600" />
-                          <span>
-                            引擎缺陷与固化局部截图（有效 <span className="wb-num">{activeDiffs.length}</span> 项）
-                          </span>
-                        </span>
-                        <span className="wb-meta">缺陷截图长期留存</span>
-                      </div>
-                      {activeDiffs.length === 0 ? (
-                        <div className="p-4 wb-meta">有效引擎差异已全部通过白名单豁免或清零。</div>
-                      ) : (
-                        <div className="divide-y divide-border-subtle">
-                          {activeDiffs.map((ed) => {
-                            const oldUrl = evidenceImageUrl(ed.evidenceOldPath);
-                            const newUrl = evidenceImageUrl(ed.evidenceNewPath);
-                            const box = ed.newBBox || ed.oldBBox;
-                            const page = ed.newPage ?? ed.oldPage ?? 1;
-                            return (
-                              <div key={ed.id} className="p-4 space-y-2.5 text-[13px]">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="wb-badge wb-badge-danger">{ed.diffType}</span>
-                                    <span className="wb-data text-ink-900">
-                                      {ed.fieldLabel || `旧P.${ed.oldPage ?? '-'} / 新P.${ed.newPage ?? '-'}`}
-                                    </span>
-                                  </div>
-                                  {onQuickExempt && (
-                                    <QuickExemptControl
-                                      draft={
-                                        box
-                                          ? {
-                                              name: `P.${page} 区域豁免`,
-                                              ruleType: 'region',
-                                              templatePrefix: selectedRecord.productName || '',
-                                              page,
-                                              x1: Number(Math.max(0, box.x / 100).toFixed(4)),
-                                              y1: Number(Math.max(0, box.y / 100).toFixed(4)),
-                                              x2: Number(Math.min(1, (box.x + Math.max(box.w, 1)) / 100).toFixed(4)),
-                                              y2: Number(Math.min(1, (box.y + Math.max(box.h, 1)) / 100).toFixed(4)),
-                                              tolerance: 1,
-                                              reason: `台账详情快捷豁免 (${ed.diffType})`,
-                                            }
-                                          : {
-                                              name: `字段/文本豁免`,
-                                              ruleType: 'field',
-                                              templatePrefix: selectedRecord.productName || '',
-                                              fieldKey: (ed.oldText || ed.newText || ed.diffType).slice(0, 60),
-                                              reason: `台账详情快捷豁免`,
-                                            }
-                                      }
-                                      onSubmit={handleQuickExemptWithRefresh}
-                                      compact
-                                    />
-                                  )}
-                                </div>
-                                {(ed.oldText || ed.newText) && (
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
-                                    <div className="wb-glass-well px-3.5 py-2.5 break-all">
-                                      <span className="wb-meta text-[12.5px] block mb-0.5">旧版内容</span>
-                                      <span className="wb-data">{ed.oldText || '—'}</span>
-                                    </div>
-                                    <div className="rounded-none border border-danger-line bg-danger-soft/80 px-3.5 py-2.5 break-all text-danger">
-                                      <span className="text-[12.5px] block mb-0.5">新版内容</span>
-                                      <span className="wb-data">{ed.newText || '—'}</span>
-                                    </div>
-                                  </div>
-                                )}
-                                {(oldUrl || newUrl) && (
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                    <div className="space-y-1">
-                                      <span className="wb-meta block">旧版局部对比截图 (P.{ed.oldPage ?? '-'})</span>
-                                      {oldUrl ? (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setLightboxImage({
-                                              src: oldUrl,
-                                              title: `${selectedRecord.policyNo} · 旧版局部截图 (P.${ed.oldPage ?? '-'})`,
-                                            })
-                                          }
-                                          className="block w-full rounded-none border border-border-strong overflow-hidden hover:ring-2 hover:ring-brand-600 bg-surface-0"
-                                        >
-                                          <img src={oldUrl} alt="旧版局部缺陷截图" className="w-full max-h-44 object-contain" />
-                                        </button>
-                                      ) : (
-                                        <div className="wb-glass-well px-3 py-4 text-center wb-meta">无旧版局部截图</div>
-                                      )}
-                                    </div>
-                                    <div className="space-y-1">
-                                      <span className="wb-meta block">新版局部对比截图 (P.{ed.newPage ?? '-'})</span>
-                                      {newUrl ? (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setLightboxImage({
-                                              src: newUrl,
-                                              title: `${selectedRecord.policyNo} · 新版局部截图 (P.${ed.newPage ?? '-'})`,
-                                            })
-                                          }
-                                          className="block w-full rounded-none border border-danger-line overflow-hidden hover:ring-2 hover:ring-brand-600 bg-surface-0"
-                                        >
-                                          <img src={newUrl} alt="新版局部缺陷截图" className="w-full max-h-44 object-contain" />
-                                        </button>
-                                      ) : (
-                                        <div className="wb-glass-well px-3 py-4 text-center wb-meta">无新版局部截图</div>
-                                      )}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {exemptDiffs.length > 0 && (
-                      <div className="wb-glass-well overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => setShowExemptedDetail((s) => !s)}
-                          className="w-full px-4 py-2.5 flex items-center justify-between text-[13px] text-ink-700"
-                        >
-                          <span>已豁免差异（{exemptDiffs.length} 项，不计入阻断裁定）</span>
-                          <span className="wb-meta text-brand-700">
-                            {showExemptedDetail ? '收起' : '展开审计'}
-                          </span>
-                        </button>
-                        {showExemptedDetail && (
-                          <div className="border-t border-border-subtle divide-y divide-border-subtle p-3 space-y-2 text-[12px]">
-                            {exemptDiffs.map((ed) => (
-                              <div key={ed.id} className="pt-2 first:pt-0">
-                                <span className="wb-badge mr-2">已豁免 · {ed.exemptRuleName || '白名单'}</span>
-                                <span className="wb-meta">{ed.exemptReason}</span>
-                                <div className="wb-data text-ink-600 mt-0.5">
-                                  旧：{ed.oldText || '—'} ｜ 新：{ed.newText || '—'}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div className="px-6 sm:px-7 py-3.5 border-t border-border-strong/75 flex flex-wrap items-center justify-between gap-3 bg-surface-0/22">
-              <span className="wb-meta wb-num text-[12.5px]">
-                记录 ID：{selectedRecord.id} · 可导出带内嵌截图的离线 HTML 报告归档
-              </span>
-              <CtaArrowButton
-                label="导出离线报告"
-                onClick={() => void downloadRecordsExport([selectedRecord.id], 'html')}
-              />
-            </div>
-          </div>
-        </div>,
-          document.body
-        )}
-
-      {lightboxImage &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[60] wb-glass-backdrop flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-label="局部截图放大预览"
-            onClick={() => setLightboxImage(null)}
-          >
-            <div
-              className="wb-glass-modal max-w-3xl w-full p-4 space-y-3"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="wb-subtitle text-[15px]">{lightboxImage.title}</span>
-                <button
-                  type="button"
-                  onClick={() => setLightboxImage(null)}
-                  className="wb-btn-ghost"
-                  aria-label="关闭预览"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="rounded-none border border-border-subtle bg-surface-0 p-2 max-h-[75vh] overflow-auto">
-                <img
-                  src={lightboxImage.src}
-                  alt={lightboxImage.title}
-                  className="w-full h-auto object-contain mx-auto"
-                />
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      <VerificationRecordDetailModal
+        selectedRecord={selectedRecord}
+        closeDetail={closeDetail}
+        editingId={editingId}
+        setEditingId={setEditingId}
+        startEditing={startEditing}
+        editVerdict={editVerdict}
+        setEditVerdict={setEditVerdict}
+        editReviewer={editReviewer}
+        setEditReviewer={setEditReviewer}
+        editNotes={editNotes}
+        setEditNotes={setEditNotes}
+        handleSaveEdit={handleSaveEdit}
+        saving={saving}
+        deletingId={deletingId}
+        handleDelete={handleDelete}
+        restoringId={restoringId}
+        handleRestore={handleRestore}
+        onRestoreRecord={onRestoreRecord}
+        roundDiff={roundDiff}
+        roundDiffLoading={roundDiffLoading}
+        showExemptedDetail={showExemptedDetail}
+        setShowExemptedDetail={setShowExemptedDetail}
+        onQuickExempt={onQuickExempt}
+        handleQuickExemptWithRefresh={handleQuickExemptWithRefresh}
+        lightboxImage={lightboxImage}
+        setLightboxImage={setLightboxImage}
+        setSelectedId={setSelectedId}
+      />
     </div>
   );
 };
