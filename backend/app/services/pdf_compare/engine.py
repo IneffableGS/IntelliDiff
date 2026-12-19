@@ -1871,31 +1871,31 @@ def compare_pdf_bytes(
 
         llm_assist: dict[str, Any] | None = None
         t_llm = time.monotonic()
-        if llm_assist_config is not None or llm_enabled is not None or llm_client is not None:
-            try:
-                with model_scene.capture_ai_traces() as llm_traces:
-                    llm_assist = run_batch_llm_assist(
-                        diffs,
-                        policy_id=active_policy.policy_id,
-                        core_checks=core_checks,
-                        config=llm_assist_config or DEFAULT_LLM_ASSIST_CONFIG,
-                        task_override=llm_enabled,
-                        client=llm_client,
-                    )
-                captured_ai_calls.extend(llm_traces)
-            except Exception as exc:  # noqa: BLE001
-                llm_assist = {
-                    "enabled": True,
-                    "status": "degraded_error",
-                    "fallbackReason": f"LLM 辅助分析异常降级（{type(exc).__name__}），确定性比对结果完整保留",
-                    "clusters": [],
-                    "summary": "",
-                    "diffNotes": {},
-                    "suggestions": [],
-                    "extractedCheckCandidates": [],
-                    "conflicts": [],
-                    "aiCalls": [],
-                }
+        _report_progress("llm_assist", "正在调用 AI 基座进行兜底核对...", 98)
+        try:
+            with model_scene.capture_ai_traces() as llm_traces:
+                llm_assist = run_batch_llm_assist(
+                    diffs,
+                    policy_id=active_policy.policy_id,
+                    core_checks=core_checks,
+                    config=llm_assist_config or DEFAULT_LLM_ASSIST_CONFIG,
+                    task_override=llm_enabled,
+                    client=llm_client,
+                )
+            captured_ai_calls.extend(llm_traces)
+        except Exception as exc:  # noqa: BLE001
+            llm_assist = {
+                "enabled": True,
+                "status": "degraded_error",
+                "fallbackReason": f"LLM 辅助分析异常降级（{type(exc).__name__}），确定性比对结果完整保留",
+                "clusters": [],
+                "summary": "",
+                "diffNotes": {},
+                "suggestions": [],
+                "extractedCheckCandidates": [],
+                "conflicts": [],
+                "aiCalls": [],
+            }
         stage_timings_ms["llmAssistMs"] = round((time.monotonic() - t_llm) * 1000.0, 2)
         stage_timings_ms["totalMs"] = round((time.monotonic() - t_total_start) * 1000.0, 2)
 
