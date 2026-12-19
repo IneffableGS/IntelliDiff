@@ -3,13 +3,20 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
+  Code2,
+  Copy,
+  Download,
   History,
   Loader2,
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -38,6 +45,16 @@ import {
   type PasteSubformat,
   type StructuredSubformat,
 } from '../utils/compareWorkbenchPrefs';
+import {
+  buildUnifiedJsonScopePayload,
+  findMatchingDiffForBbox,
+  findMatchingDiffForLine,
+  formatDurationMs,
+  formatFileSize,
+  getVerdictStyleTokens,
+  validateCompareFile,
+} from '../utils/multiFormatHelpers';
+import { GlassRadioGroup, type GlassRadioOption } from './GlassRadioGroup';
 import { TextDiffViewer } from './viewers/TextDiffViewer';
 import { StructuredDataViewer } from './viewers/StructuredDataViewer';
 import { ImageDiffViewer } from './viewers/ImageDiffViewer';
@@ -51,6 +68,50 @@ export interface MultiFormatWorkbenchProps {
   onClearInitialTaskId?: () => void;
   onSwitchToPdf?: (baselineFile?: File, targetFile?: File) => void;
   onResultChange?: (result: UnifiedComparisonResult | null) => void;
+}
+
+class ViewerErrorBoundary extends React.Component<
+  { resetKey: string; children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { resetKey: string; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || '视图渲染异常' };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="p-6 bg-surface-0 text-[13px] text-ink-700 space-y-3">
+          <div className="flex items-center gap-2 text-danger font-medium">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>对比视图渲染发生异常：{this.state.message}</span>
+          </div>
+          <p className="text-[12px] text-ink-500">
+            右侧差异检视面板与下方 JSON 协议结果仍可正常查看和导出。
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="wb-btn-secondary h-8 px-3 text-[12px]"
+          >
+            重试渲染视图
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 const FORMAT_META: Record<
@@ -93,15 +154,6 @@ const FORMAT_META: Record<
     accept: '.pdf',
     hint: '上传双版 PDF 后可一键进入 PDF 专有高精工作台（含坐标高亮、表格与印章核验）',
   },
-};
-
-const VERDICT_STYLE: Record<string, { badge: string; text: string }> = {
-  PASS: { badge: 'bg-emerald-50 text-emerald-800 border-emerald-200', text: 'text-emerald-700' },
-  FAIL: { badge: 'bg-red-50 text-red-800 border-red-200', text: 'text-red-700' },
-  REVIEW_REQUIRED: { badge: 'bg-amber-50 text-amber-900 border-amber-200', text: 'text-amber-800' },
-  NEEDS_REVIEW: { badge: 'bg-amber-50 text-amber-900 border-amber-200', text: 'text-amber-800' },
-  INCOMPLETE: { badge: 'bg-amber-50 text-amber-900 border-amber-300', text: 'text-amber-800' },
-  ERROR: { badge: 'bg-red-50 text-red-800 border-red-300', text: 'text-red-700' },
 };
 
 /* ---------- Minimal Zero-Dependency Valid PNG Generator for Offline Demo ---------- */
@@ -225,7 +277,7 @@ function buildDemoPair(
       (x, y) => {
         if (x < 4 || x >= 136 || y < 4 || y >= 86) return [37, 99, 235, 255];
         if (x >= 20 && x <= 62 && y >= 22 && y <= 66) return [15, 23, 42, 255];
-        if (x >= 80 && x <= 122 && y >= 22 && y <= 66) return [220, 38, 38, 255];
+        if (x >= 80 && x <= 122 && y >= 22 && y <= 66) return [210, 4, 45, 255];
         return [248, 250, 252, 255];
       },
       'target-card.png'
@@ -413,6 +465,8 @@ function buildDemoPair(
   };
 }
 
+type JsonScope = 'full' | 'summary' | 'differences' | 'coverage';
+
 export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   initialFormat = 'auto',
   initialTaskId = null,
@@ -439,17 +493,27 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   const [result, setResult] = useState<UnifiedComparisonResult | null>(null);
   const [selectedDiff, setSelectedDiff] = useState<UnifiedDifference | null>(null);
   const [dragTarget, setDragTarget] = useState<'baseline' | 'target' | null>(null);
+  const [uploadExpanded, setUploadExpanded] = useState(true);
 
   // Persisted format-specific preferences (Parameter Memory)
   const [prefs, setPrefs] = useState<CompareWorkbenchPrefs>(loadComparePrefs);
 
-  // Recent tasks panel
+  // Recent tasks drawer
   const [showRecent, setShowRecent] = useState(false);
   const [recentTasks, setRecentTasks] = useState<UnifiedTaskSummaryItem[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(false);
 
+  // Default-collapsed JSON observability panel (parity with ComparisonJsonPanel)
+  const [jsonExpanded, setJsonExpanded] = useState(false);
+  const [jsonScope, setJsonScope] = useState<JsonScope>('full');
+  const [jsonSearch, setJsonSearch] = useState('');
+  const [copiedJson, setCopiedJson] = useState(false);
+
   const baseInputRef = useRef<HTMLInputElement | null>(null);
   const targetInputRef = useRef<HTMLInputElement | null>(null);
+  const workspaceSectionRef = useRef<HTMLElement | null>(null);
+  const compareSeqRef = useRef(0);
+  const prevInitialFormatRef = useRef<FormatFamily | 'auto'>(initialFormat);
 
   const updatePref = useCallback(
     <K extends keyof CompareWorkbenchPrefs>(key: K, value: CompareWorkbenchPrefs[K]) => {
@@ -462,19 +526,37 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
     []
   );
 
-  const applyPrefsPatch = useCallback((updater: (prev: CompareWorkbenchPrefs) => CompareWorkbenchPrefs) => {
-    setPrefs((prev) => {
-      const next = updater(prev);
-      saveComparePrefs(next);
-      return next;
-    });
-  }, []);
+  const applyPrefsPatch = useCallback(
+    (updater: (prev: CompareWorkbenchPrefs) => CompareWorkbenchPrefs) => {
+      setPrefs((prev) => {
+        const next = updater(prev);
+        saveComparePrefs(next);
+        return next;
+      });
+    },
+    []
+  );
 
+  // Reset stale format-incompatible inputs/results when navigating between format workspaces
   useEffect(() => {
+    const changed = prevInitialFormatRef.current !== initialFormat;
+    prevInitialFormatRef.current = initialFormat;
     setFormatOverride(initialFormat);
     setErrorMsg(null);
     if (!supportsDirectPaste(initialFormat)) {
       setInputMode('file');
+    }
+    if (changed) {
+      compareSeqRef.current += 1;
+      setBaselineFile(null);
+      setTargetFile(null);
+      setBaselineText('');
+      setTargetText('');
+      setDetection(null);
+      setResult(null);
+      setSelectedDiff(null);
+      setUploadExpanded(true);
+      setJsonExpanded(false);
     }
   }, [initialFormat]);
 
@@ -498,6 +580,24 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
 
   const canPasteHere = supportsDirectPaste(formatOverride);
   const templates = useMemo(() => getTemplatesForFormat(effectiveFormat), [effectiveFormat]);
+
+  const handleSelectFile = useCallback(
+    (side: 'baseline' | 'target', file: File | null) => {
+      if (!file) return;
+      const err = validateCompareFile(file, formatOverride);
+      if (err) {
+        setErrorMsg(err);
+        return;
+      }
+      setErrorMsg(null);
+      if (side === 'baseline') {
+        setBaselineFile(file);
+      } else {
+        setTargetFile(file);
+      }
+    },
+    [formatOverride]
+  );
 
   // Run backend format detection whenever both files or override change (in file mode)
   useEffect(() => {
@@ -527,17 +627,23 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   }, [inputMode, baselineFile, targetFile, formatOverride]);
 
   const handleLoadHistoricalTask = useCallback(async (taskId: string) => {
+    const seq = ++compareSeqRef.current;
     setRunning(true);
     setErrorMsg(null);
     try {
       const loaded = await getCompareTask(taskId);
+      if (seq !== compareSeqRef.current) return;
       setResult(loaded);
       setSelectedDiff(loaded.differences[0] ?? null);
+      setUploadExpanded(false);
       setShowRecent(false);
     } catch (err) {
+      if (seq !== compareSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : '加载历史对比任务失败');
     } finally {
-      setRunning(false);
+      if (seq === compareSeqRef.current) {
+        setRunning(false);
+      }
     }
   }, []);
 
@@ -597,7 +703,13 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   );
 
   const runCompareWithFiles = useCallback(
-    async (base: File, targ: File, override: FormatFamily | 'auto', optsFormat: FormatFamily | 'auto') => {
+    async (
+      base: File,
+      targ: File,
+      override: FormatFamily | 'auto',
+      optsFormat: FormatFamily | 'auto'
+    ) => {
+      const seq = ++compareSeqRef.current;
       setRunning(true);
       setErrorMsg(null);
       setSelectedDiff(null);
@@ -608,20 +720,23 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
           formatOverride: override,
           options: buildOptionsPayload(optsFormat),
         });
+        if (seq !== compareSeqRef.current) return;
         setResult(res);
-        if (res.differences.length > 0) {
-          setSelectedDiff(res.differences[0]);
-        }
+        setSelectedDiff(res.differences[0] ?? null);
+        setUploadExpanded(false);
       } catch (err) {
+        if (seq !== compareSeqRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : '执行比对失败');
       } finally {
-        setRunning(false);
+        if (seq === compareSeqRef.current) {
+          setRunning(false);
+        }
       }
     },
     [buildOptionsPayload]
   );
 
-  const handleRunCompare = async () => {
+  const handleRunCompare = useCallback(async () => {
     if (inputMode === 'paste') {
       if (!baselineText.trim() && !targetText.trim()) {
         setErrorMsg('请先在基准和目标输入框中粘贴或输入待对比内容');
@@ -643,7 +758,12 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
         codeLang: prefs.codeLang,
         autoPasteKind,
       });
-      await runCompareWithFiles(bBuilt.file, tBuilt.file, bBuilt.resolvedFormat, bBuilt.resolvedFormat);
+      await runCompareWithFiles(
+        bBuilt.file,
+        tBuilt.file,
+        bBuilt.resolvedFormat,
+        bBuilt.resolvedFormat
+      );
       return;
     }
 
@@ -653,7 +773,20 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
       return;
     }
     await runCompareWithFiles(baselineFile, targetFile, formatOverride, effectiveFormat);
-  };
+  }, [
+    inputMode,
+    baselineText,
+    targetText,
+    formatOverride,
+    prefs.structuredSub,
+    prefs.codeLang,
+    autoPasteKind,
+    baselineFile,
+    targetFile,
+    effectiveFormat,
+    onSwitchToPdf,
+    runCompareWithFiles,
+  ]);
 
   const handleSwapSides = () => {
     if (inputMode === 'paste') {
@@ -682,6 +815,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   };
 
   const handleReset = () => {
+    compareSeqRef.current += 1;
     setBaselineFile(null);
     setTargetFile(null);
     setBaselineText('');
@@ -690,6 +824,8 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
     setResult(null);
     setSelectedDiff(null);
     setErrorMsg(null);
+    setUploadExpanded(true);
+    setJsonExpanded(false);
   };
 
   const handleReviewDiff = async (
@@ -723,7 +859,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   };
 
   const meta = FORMAT_META[formatOverride] || FORMAT_META.auto;
-  const verdictStyle = result ? VERDICT_STYLE[result.verdict] || VERDICT_STYLE.NEEDS_REVIEW : null;
+  const verdictTokens = result ? getVerdictStyleTokens(result.verdict) : null;
   const hasInputs =
     inputMode === 'paste'
       ? Boolean(baselineText.length > 0 || targetText.length > 0)
@@ -733,39 +869,194 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
       ? Boolean(baselineText.length > 0 || targetText.length > 0) && !running
       : Boolean(baselineFile && targetFile) && !running && (detection == null || detection.compatible);
 
+  // Keyboard shortcuts: Ctrl/Cmd+Enter to compare, Alt+ArrowUp/Down to step through differences
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canRun) {
+        e.preventDefault();
+        void handleRunCompare();
+        return;
+      }
+      if (e.altKey && result && result.differences.length > 0) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const curIdx = selectedDiff
+            ? result.differences.findIndex((d) => d.diffId === selectedDiff.diffId)
+            : -1;
+          const delta = e.key === 'ArrowDown' ? 1 : -1;
+          const base = curIdx >= 0 ? curIdx : 0;
+          const nextIdx = (base + delta + result.differences.length) % result.differences.length;
+          setSelectedDiff(result.differences[nextIdx]);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canRun, handleRunCompare, result, selectedDiff]);
+
+  const inputModeOptions: GlassRadioOption<'file' | 'paste'>[] = [
+    {
+      value: 'file',
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          <Upload className="w-3.5 h-3.5" />
+          文件上传
+        </span>
+      ),
+    },
+    {
+      value: 'paste',
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          <ClipboardPaste className="w-3.5 h-3.5" />
+          直接粘贴
+        </span>
+      ),
+    },
+  ];
+
+  const jsonScopeOptions: GlassRadioOption<JsonScope>[] = [
+    { value: 'full', label: '完整协议' },
+    { value: 'summary', label: '摘要' },
+    { value: 'differences', label: '差异清单' },
+    { value: 'coverage', label: '覆盖账本' },
+  ];
+
+  const formattedJsonText = useMemo(() => {
+    if (!result || !jsonExpanded) return '';
+    const scoped = buildUnifiedJsonScopePayload(result, jsonScope);
+    const fullStr = JSON.stringify(scoped, null, 2);
+    const q = jsonSearch.trim().toLowerCase();
+    if (!q) return fullStr;
+    return fullStr
+      .split('\n')
+      .filter((line) => line.toLowerCase().includes(q))
+      .join('\n');
+  }, [result, jsonExpanded, jsonScope, jsonSearch]);
+
+  const handleCopyJson = async () => {
+    if (!formattedJsonText) return;
+    try {
+      await navigator.clipboard.writeText(formattedJsonText);
+      setCopiedJson(true);
+      window.setTimeout(() => setCopiedJson(false), 1800);
+    } catch {
+      // Ignore clipboard permission denial
+    }
+  };
+
+  const handleDownloadJson = () => {
+    if (!result) return;
+    const blob = new Blob([JSON.stringify(result, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `intellidiff-${result.formatFamily}-${result.taskId}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const renderViewer = () => {
     if (!result) return null;
     const hlLine = selectedDiff?.location?.lineStart ?? null;
     const hlPath = selectedDiff?.location?.path ?? null;
+    const hlRecordKey = selectedDiff?.location?.recordKey ?? null;
+    const hlRowIndex = selectedDiff?.location?.rowIndex ?? null;
     const hlBbox = selectedDiff?.location?.bbox ?? null;
+
+    const selectByLine = (line: number) => {
+      const matched = findMatchingDiffForLine(result.differences, line);
+      if (matched) setSelectedDiff(matched);
+    };
+
+    const selectByPath = (path: string) => {
+      const matched = result.differences.find((d) => d.location?.path === path);
+      if (matched) setSelectedDiff(matched);
+    };
+
+    const selectByCsvRow = (recordKey: string, rowIndex: number | null) => {
+      const matched = result.differences.find(
+        (d) =>
+          (recordKey && d.location?.recordKey === recordKey) ||
+          (rowIndex != null && d.location?.rowIndex === rowIndex)
+      );
+      if (matched) setSelectedDiff(matched);
+    };
+
+    const selectByBbox = (bbox: number[]) => {
+      const matched = findMatchingDiffForBbox(result.differences, bbox);
+      if (matched) setSelectedDiff(matched);
+    };
 
     switch (result.formatFamily) {
       case 'text':
-        return <TextDiffViewer result={result} highlightLine={hlLine} />;
+        return (
+          <TextDiffViewer
+            result={result}
+            highlightLine={hlLine}
+            onSelectLine={selectByLine}
+          />
+        );
       case 'structured_data':
-        return <StructuredDataViewer result={result} highlightPath={hlPath} />;
+        return (
+          <StructuredDataViewer
+            result={result}
+            highlightPath={hlPath}
+            highlightRecordKey={hlRecordKey}
+            highlightRowIndex={hlRowIndex}
+            onSelectPath={selectByPath}
+            onSelectCsvRow={selectByCsvRow}
+          />
+        );
       case 'image':
-        return <ImageDiffViewer result={result} highlightBbox={hlBbox} />;
+        return (
+          <ImageDiffViewer
+            result={result}
+            highlightBbox={hlBbox}
+            onSelectBbox={selectByBbox}
+          />
+        );
       case 'markdown':
-        return <MarkdownDiffViewer result={result} highlightLine={hlLine} />;
+        return (
+          <MarkdownDiffViewer
+            result={result}
+            highlightLine={hlLine}
+            onSelectLine={selectByLine}
+          />
+        );
       case 'code':
-        return <CodeDiffViewer result={result} highlightLine={hlLine} />;
+        return (
+          <CodeDiffViewer
+            result={result}
+            highlightLine={hlLine}
+            onSelectLine={selectByLine}
+          />
+        );
       default:
         return (
-          <div className="p-6 text-[13px] text-slate-600">
+          <div className="p-6 text-[13px] text-ink-600">
             该格式（{result.formatFamily}）请使用对应的专用查看器检视。
           </div>
         );
     }
   };
 
+  const baselineDisplayName =
+    baselineFile?.name || String(result?.baselineArtifact?.name || '基准内容');
+  const targetDisplayName =
+    targetFile?.name || String(result?.targetArtifact?.name || '目标内容');
+
   return (
-    <div className="space-y-5">
-      {/* Header Strip — No decorative heading icon */}
+    <div className="space-y-8 sm:space-y-9">
+      {/* Header Strip — No decorative heading icon per DESIGN.md */}
       <section className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h2 className="wb-title truncate">{meta.label}</h2>
-          <p className="text-[12.5px] text-ink-500 mt-0.5">{meta.hint}</p>
+          <p className="wb-subtitle mt-0.5">{meta.hint}</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           {formatOverride !== 'pdf' && (
@@ -775,7 +1066,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
               disabled={running}
               className="wb-btn-secondary inline-flex items-center gap-1.5 text-[12.5px]"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#2563eb]" />
+              <Sparkles className="w-3.5 h-3.5 text-brand-600" />
               <span>加载示例</span>
             </button>
           )}
@@ -806,13 +1097,13 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
       {showRecent && (
         <section className="glass-panel rounded-none p-4 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[12.5px] font-semibold text-ink-900">
+            <span className="wb-card-title text-[13px]">
               最近对比任务（点击即可恢复结果与差异定位）
             </span>
             <button
               type="button"
               onClick={() => setShowRecent(false)}
-              className="text-[12px] text-ink-500 hover:text-ink-900"
+              className="text-[12px] text-ink-500 hover:text-ink-900 transition-colors"
             >
               收起
             </button>
@@ -826,570 +1117,629 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
             <div className="text-[12.5px] text-ink-500">暂无已保存的对比任务</div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-              {recentTasks.map((t) => (
-                <button
-                  key={t.taskId}
-                  type="button"
-                  onClick={() => void handleLoadHistoricalTask(t.taskId)}
-                  className="text-left px-3 py-2 border border-border-subtle bg-white/80 hover:border-[#2563eb] rounded-[3px] transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[12px]">
-                    <span className="wb-mono text-ink-500 uppercase">{t.formatFamily}</span>
-                    <span className="font-semibold text-ink-900">{t.verdict}</span>
-                  </div>
-                  <div className="text-[12.5px] text-ink-800 truncate mt-0.5">
-                    {t.baselineFileName} vs {t.targetFileName}
-                  </div>
-                  <div className="text-[12px] text-ink-500 wb-mono mt-0.5">
-                    {t.engineId} · {t.compareMode}
-                  </div>
-                </button>
-              ))}
+              {recentTasks.map((t) => {
+                const vt = getVerdictStyleTokens(t.verdict);
+                return (
+                  <button
+                    key={t.taskId}
+                    type="button"
+                    onClick={() => void handleLoadHistoricalTask(t.taskId)}
+                    className="text-left px-3 py-2.5 border border-border-subtle bg-surface-0 hover:border-brand-600 rounded-[3px] transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="wb-mono text-ink-500 uppercase">{t.formatFamily}</span>
+                      <span className={vt.badgeCls}>{t.verdict}</span>
+                    </div>
+                    <div className="text-[12.5px] text-ink-900 font-medium truncate mt-1">
+                      {t.baselineFileName} vs {t.targetFileName}
+                    </div>
+                    <div className="text-[12px] text-ink-500 wb-mono mt-0.5">
+                      {t.engineId} · {t.compareMode}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>
       )}
 
-      {/* Input & Options Panel */}
-      <section className="glass-panel rounded-none p-4 sm:p-5 space-y-4">
-        {/* Top Mode Bar: File Upload vs Direct Paste + Swap + Templates */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-border-subtle/80">
-          <div className="flex flex-wrap items-center gap-2">
-            {canPasteHere && (
-              <div className="wb-seg inline-flex" role="tablist" aria-label="输入方式">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inputMode === 'file'}
-                  onClick={() => setInputMode('file')}
-                  className={`px-3 py-1 text-[12.5px] inline-flex items-center gap-1.5 rounded-[2px] transition-colors ${
-                    inputMode === 'file'
-                      ? 'bg-white text-brand-700 font-semibold shadow-xs'
-                      : 'text-ink-600 hover:text-ink-900'
-                  }`}
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>文件上传</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inputMode === 'paste'}
-                  onClick={() => setInputMode('paste')}
-                  className={`px-3 py-1 text-[12.5px] inline-flex items-center gap-1.5 rounded-[2px] transition-colors ${
-                    inputMode === 'paste'
-                      ? 'bg-white text-brand-700 font-semibold shadow-xs'
-                      : 'text-ink-600 hover:text-ink-900'
-                  }`}
-                >
-                  <ClipboardPaste className="w-3.5 h-3.5" />
-                  <span>直接粘贴</span>
-                </button>
-              </div>
-            )}
-
-            {/* Format selector when pasting in /compare/new */}
-            {inputMode === 'paste' && !isLockedFormat && (
-              <select
-                value={autoPasteKind}
-                onChange={(e) => setAutoPasteKind(e.target.value as PasteSubformat)}
-                className="px-2.5 py-1 text-[12.5px] border border-border-strong bg-white rounded-[3px] text-ink-800"
-                aria-label="粘贴内容格式"
-              >
-                <option value="txt">粘贴格式：纯文本 (TXT)</option>
-                <option value="json">粘贴格式：JSON</option>
-                <option value="xml">粘贴格式：XML</option>
-                <option value="yaml">粘贴格式：YAML</option>
-                <option value="csv">粘贴格式：CSV</option>
-                <option value="md">粘贴格式：Markdown</option>
-                <option value="code">粘贴格式：代码</option>
-              </select>
-            )}
-
-            {/* Quick Compare Templates */}
-            {templates.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[12px] text-ink-500">常用模板：</span>
-                {templates.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    title={tpl.description}
-                    onClick={() => applyPrefsPatch(tpl.apply)}
-                    className="px-2.5 py-1 text-[12px] border border-border-strong/80 bg-white/75 hover:border-brand-600 hover:text-brand-700 text-ink-700 rounded-[3px] transition-colors"
-                  >
-                    {tpl.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={!hasInputs}
-            onClick={handleSwapSides}
-            className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
-            title="互换基准与目标两侧内容"
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>互换基准/目标</span>
-          </button>
-        </div>
-
-        {/* Dual Input Area: File Dropzones OR Direct Paste Textareas */}
-        {inputMode === 'paste' && canPasteHere ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-semibold text-ink-800">基准内容（旧版 / 源）</span>
-                <span className="wb-mono text-ink-500">
-                  {baselineText.length} 字符 · {baselineText ? baselineText.split('\n').length : 0} 行
-                </span>
-              </div>
-              <textarea
-                value={baselineText}
-                onChange={(e) => setBaselineText(e.target.value)}
-                rows={9}
-                spellCheck={false}
-                placeholder="在此直接输入或粘贴基准文本 / JSON / XML / YAML / CSV / Markdown / 代码…"
-                className="w-full p-3 text-[13px] wb-mono leading-relaxed border border-border-strong bg-white/85 rounded-[3px] focus:border-brand-600 focus:outline-none resize-y"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-semibold text-ink-800">目标内容（新版 / 待核）</span>
-                <span className="wb-mono text-ink-500">
-                  {targetText.length} 字符 · {targetText ? targetText.split('\n').length : 0} 行
-                </span>
-              </div>
-              <textarea
-                value={targetText}
-                onChange={(e) => setTargetText(e.target.value)}
-                rows={9}
-                spellCheck={false}
-                placeholder="在此直接输入或粘贴目标内容，提交后复用统一引擎、安全校验与差异证据流…"
-                className="w-full p-3 text-[13px] wb-mono leading-relaxed border border-border-strong bg-white/85 rounded-[3px] focus:border-brand-600 focus:outline-none resize-y"
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {/* Baseline Drop Box */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                if (dragTarget !== 'baseline') setDragTarget('baseline');
-              }}
-              onDragLeave={() => {
-                if (dragTarget === 'baseline') setDragTarget(null);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragTarget(null);
-                const f = e.dataTransfer.files?.[0];
-                if (f) setBaselineFile(f);
-              }}
-              className={`border border-dashed p-3.5 rounded-[3px] flex flex-col justify-between gap-2.5 transition-colors ${
-                dragTarget === 'baseline'
-                  ? 'border-[#2563eb] bg-blue-50/50'
-                  : 'border-slate-300 bg-white/80'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-ink-800">基准文档（旧版 / 源）</span>
-                {detection?.baseline && (
-                  <span className="text-[12px] wb-mono text-[#2563eb] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-[2px]">
-                    {detection.baseline.formatFamily}
-                    {detection.baseline.subformat ? ` · ${detection.baseline.subformat}` : ''}
-                  </span>
-                )}
-              </div>
-              <input
-                ref={baseInputRef}
-                type="file"
-                accept={meta.accept}
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0] || null;
-                  if (f) setBaselineFile(f);
-                  e.currentTarget.value = '';
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => baseInputRef.current?.click()}
-                className="w-full py-3.5 px-3 border border-slate-200 bg-slate-50/90 hover:bg-blue-50/40 hover:border-[#2563eb] rounded-[3px] text-center transition-colors"
-              >
-                <Upload className="w-4 h-4 mx-auto text-slate-500 mb-1" />
-                <div className="text-[13px] font-medium text-ink-900 truncate">
-                  {baselineFile ? baselineFile.name : '点击或拖拽基准文件至此'}
-                </div>
-                <div className="text-[12px] text-ink-500 wb-mono mt-0.5">
-                  {baselineFile ? `${(baselineFile.size / 1024).toFixed(1)} KB` : '自动通过魔数与结构特征校验格式'}
-                </div>
-              </button>
-            </div>
-
-            {/* Target Drop Box */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                if (dragTarget !== 'target') setDragTarget('target');
-              }}
-              onDragLeave={() => {
-                if (dragTarget === 'target') setDragTarget(null);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragTarget(null);
-                const f = e.dataTransfer.files?.[0];
-                if (f) setTargetFile(f);
-              }}
-              className={`border border-dashed p-3.5 rounded-[3px] flex flex-col justify-between gap-2.5 transition-colors ${
-                dragTarget === 'target'
-                  ? 'border-[#2563eb] bg-blue-50/50'
-                  : 'border-slate-300 bg-white/80'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-ink-800">目标文档（新版 / 待核）</span>
-                {detection?.target && (
-                  <span className="text-[12px] wb-mono text-[#2563eb] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-[2px]">
-                    {detection.target.formatFamily}
-                    {detection.target.subformat ? ` · ${detection.target.subformat}` : ''}
-                  </span>
-                )}
-              </div>
-              <input
-                ref={targetInputRef}
-                type="file"
-                accept={meta.accept}
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0] || null;
-                  if (f) setTargetFile(f);
-                  e.currentTarget.value = '';
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => targetInputRef.current?.click()}
-                className="w-full py-3.5 px-3 border border-slate-200 bg-slate-50/90 hover:bg-blue-50/40 hover:border-[#2563eb] rounded-[3px] text-center transition-colors"
-              >
-                <Upload className="w-4 h-4 mx-auto text-slate-500 mb-1" />
-                <div className="text-[13px] font-medium text-ink-900 truncate">
-                  {targetFile ? targetFile.name : '点击或拖拽目标文件至此'}
-                </div>
-                <div className="text-[12px] text-ink-500 wb-mono mt-0.5">
-                  {targetFile ? `${(targetFile.size / 1024).toFixed(1)} KB` : '与基准文件魔数一致性校验'}
-                </div>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Engine Options Toolbar — Format router shown ONLY on /compare/new */}
-        <div className="border-t border-border-subtle/80 pt-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 text-[12.5px]">
-            {!isLockedFormat && inputMode === 'file' && (
-              <label className="flex items-center gap-1.5 text-ink-700">
-                <span>格式路由</span>
-                <select
-                  value={formatOverride}
-                  onChange={(e) => setFormatOverride(e.target.value as FormatFamily | 'auto')}
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                >
-                  <option value="auto">自动识别</option>
-                  <option value="text">纯文本 (TXT)</option>
-                  <option value="structured_data">结构化数据 (JSON/XML/YAML/CSV)</option>
-                  <option value="image">图片视觉 (PNG/JPEG/BMP/TIFF/WebP)</option>
-                  <option value="markdown">Markdown 文档</option>
-                  <option value="code">多语言代码</option>
-                  <option value="pdf">PDF 专业工作台</option>
-                </select>
-              </label>
-            )}
-
-            {/* Text Options */}
-            {effectiveFormat === 'text' && (
-              <>
-                <select
-                  value={prefs.textMode}
-                  onChange={(e) => updatePref('textMode', e.target.value as 'strict' | 'normalized' | 'paragraph')}
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="文本对比模式"
-                >
-                  <option value="strict">严格模式</option>
-                  <option value="normalized">规范化模式</option>
-                  <option value="paragraph">段落模式</option>
-                </select>
-                <select
-                  value={prefs.inlineGranularity}
-                  onChange={(e) => updatePref('inlineGranularity', e.target.value as 'word' | 'char')}
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="行内粒度"
-                >
-                  <option value="word">词级高亮</option>
-                  <option value="char">字符级高亮</option>
-                </select>
-                <label className="inline-flex items-center gap-1 text-ink-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prefs.ignoreWhitespace}
-                    onChange={(e) => updatePref('ignoreWhitespace', e.target.checked)}
-                  />
-                  忽略空白
-                </label>
-                <label className="inline-flex items-center gap-1 text-ink-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prefs.ignoreBlankLines}
-                    onChange={(e) => updatePref('ignoreBlankLines', e.target.checked)}
-                  />
-                  忽略空行
-                </label>
-                <label className="inline-flex items-center gap-1 text-ink-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prefs.ignoreCase}
-                    onChange={(e) => updatePref('ignoreCase', e.target.checked)}
-                  />
-                  忽略大小写
-                </label>
-              </>
-            )}
-
-            {/* Structured Data Options (keeps subformat selection for JSON/XML/YAML/CSV) */}
-            {effectiveFormat === 'structured_data' && (
-              <>
-                <select
-                  value={prefs.structuredSub}
-                  onChange={(e) => updatePref('structuredSub', e.target.value as StructuredSubformat)}
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="数据格式"
-                  title="选择结构化子格式（用于粘贴输入与内置示例）"
-                >
-                  <option value="json">格式：JSON</option>
-                  <option value="xml">格式：XML</option>
-                  <option value="yaml">格式：YAML</option>
-                  <option value="csv">格式：CSV</option>
-                </select>
-                <select
-                  value={prefs.arrayMatchMode}
-                  onChange={(e) =>
-                    updatePref('arrayMatchMode', e.target.value as 'positional' | 'by_key' | 'unordered')
-                  }
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="数组匹配策略"
-                >
-                  <option value="positional">数组按位置</option>
-                  <option value="by_key">数组按主键</option>
-                  <option value="unordered">数组忽略顺序</option>
-                </select>
-                {prefs.arrayMatchMode === 'by_key' && (
-                  <input
-                    type="text"
-                    value={prefs.arrayKeyField}
-                    onChange={(e) => updatePref('arrayKeyField', e.target.value)}
-                    placeholder="数组键字段 (如 code)"
-                    className="w-28 px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  />
-                )}
-                <input
-                  type="text"
-                  value={prefs.csvPrimaryKey}
-                  onChange={(e) => updatePref('csvPrimaryKey', e.target.value)}
-                  placeholder="CSV 主键列 (逗号分隔)"
-                  className="w-36 px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                />
-                <label className="inline-flex items-center gap-1 text-ink-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prefs.ignoreKeyOrder}
-                    onChange={(e) => updatePref('ignoreKeyOrder', e.target.checked)}
-                  />
-                  忽略键序
-                </label>
-                <label className="inline-flex items-center gap-1 text-ink-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prefs.xmlIgnoreComments}
-                    onChange={(e) => updatePref('xmlIgnoreComments', e.target.checked)}
-                  />
-                  忽略 XML 注释
-                </label>
-              </>
-            )}
-
-            {/* Image Options */}
-            {effectiveFormat === 'image' && (
-              <>
-                <select
-                  value={prefs.imageMode}
-                  onChange={(e) =>
-                    updatePref(
-                      'imageMode',
-                      e.target.value as 'visual_content' | 'strict_pixel' | 'aligned_visual' | 'ocr_text'
-                    )
-                  }
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="图像对比模式"
-                >
-                  <option value="visual_content">视觉内容模式</option>
-                  <option value="strict_pixel">严格像素模式</option>
-                  <option value="aligned_visual">对齐视觉模式</option>
-                  <option value="ocr_text">图文 OCR 模式</option>
-                </select>
-                <label className="inline-flex items-center gap-1.5 text-ink-700 wb-mono">
-                  <span>阈值 {prefs.pixelThreshold}</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={60}
-                    value={prefs.pixelThreshold}
-                    onChange={(e) => updatePref('pixelThreshold', Number(e.target.value))}
-                    className="w-20 accent-[#2563eb]"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-1 text-ink-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prefs.ignoreAlpha}
-                    onChange={(e) => updatePref('ignoreAlpha', e.target.checked)}
-                  />
-                  忽略 Alpha 通道
-                </label>
-              </>
-            )}
-
-            {/* Markdown Options */}
-            {effectiveFormat === 'markdown' && (
-              <>
-                <select
-                  value={prefs.mdMode}
-                  onChange={(e) =>
-                    updatePref('mdMode', e.target.value as 'comprehensive' | 'source_only' | 'structural' | 'rendered')
-                  }
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="Markdown 对比模式"
-                >
-                  <option value="comprehensive">综合三层比对</option>
-                  <option value="source_only">仅源码层</option>
-                  <option value="structural">仅结构 AST 层</option>
-                  <option value="rendered">仅渲染效果层</option>
-                </select>
-                <label className="inline-flex items-center gap-1 text-ink-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prefs.mdIgnoreFormattingOnly}
-                    onChange={(e) => updatePref('mdIgnoreFormattingOnly', e.target.checked)}
-                  />
-                  折叠仅格式差异
-                </label>
-              </>
-            )}
-
-            {/* Code Options */}
-            {effectiveFormat === 'code' && (
-              <>
-                <select
-                  value={prefs.codeMode}
-                  onChange={(e) =>
-                    updatePref(
-                      'codeMode',
-                      e.target.value as 'ast_structural' | 'standard' | 'ignore_comments' | 'ignore_format'
-                    )
-                  }
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="代码对比模式"
-                >
-                  <option value="ast_structural">AST / 结构语义模式</option>
-                  <option value="standard">标准全量模式</option>
-                  <option value="ignore_comments">忽略注释模式</option>
-                  <option value="ignore_format">忽略空白格式模式</option>
-                </select>
-                <select
-                  value={prefs.codeLang}
-                  onChange={(e) => updatePref('codeLang', e.target.value)}
-                  className="px-2 py-1 text-[12.5px] border border-slate-300 bg-white rounded-[3px]"
-                  aria-label="编程语言"
-                >
-                  <option value="auto">语言: 自动识别</option>
-                  <option value="python">Python (原生 AST)</option>
-                  <option value="typescript">TypeScript</option>
-                  <option value="javascript">JavaScript</option>
-                  <option value="java">Java</option>
-                  <option value="go">Go</option>
-                  <option value="rust">Rust</option>
-                  <option value="cpp">C / C++</option>
-                  <option value="sql">SQL</option>
-                  <option value="html">HTML</option>
-                  <option value="css">CSS</option>
-                  <option value="shell">Shell</option>
-                </select>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {detecting && (
-              <span className="text-[12px] text-ink-500 inline-flex items-center gap-1">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                识别格式中…
+      {/* Compact Collapsed File Bar (Parity with PDF ThreeWayUploadPanel) */}
+      {result && !uploadExpanded ? (
+        <section className="glass-panel rounded-none px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-wrap text-[12.5px]">
+            <span className="wb-badge wb-badge-brand uppercase wb-mono">{result.formatFamily}</span>
+            <span className="font-medium text-ink-900 truncate max-w-[240px]" title={baselineDisplayName}>
+              基准：{baselineDisplayName}
+            </span>
+            {baselineFile && (
+              <span className="wb-mono wb-num text-[12px] text-ink-500">
+                ({formatFileSize(baselineFile.size)})
               </span>
             )}
-            {inputMode === 'file' && detection && !detection.compatible && (
-              <span className="text-[12px] text-red-700 inline-flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5" />
-                {detection.baseline.spoofingReason ||
-                  detection.target?.spoofingReason ||
-                  '双侧格式不兼容或暂不支持'}
+            <ArrowRight className="w-3.5 h-3.5 text-ink-400 shrink-0" />
+            <span className="font-medium text-ink-900 truncate max-w-[240px]" title={targetDisplayName}>
+              目标：{targetDisplayName}
+            </span>
+            {targetFile && (
+              <span className="wb-mono wb-num text-[12px] text-ink-500">
+                ({formatFileSize(targetFile.size)})
               </span>
             )}
-            {inputMode === 'file' &&
-            detection?.compatible &&
-            detection.baseline.formatFamily === 'pdf' &&
-            onSwitchToPdf ? (
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setUploadExpanded(true)}
+              className="wb-btn-secondary h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+              <span>更换 / 展开上传区</span>
+            </button>
+            {canRun && (
               <button
                 type="button"
-                onClick={() => onSwitchToPdf(baselineFile || undefined, targetFile || undefined)}
-                className="wb-btn-primary h-9 px-4 text-[13px] inline-flex items-center gap-1.5"
-              >
-                <span>进入 PDF 对比工作台</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!canRun}
+                disabled={running}
                 onClick={() => void handleRunCompare()}
-                className="wb-btn-primary h-9 px-4 text-[13px] inline-flex items-center gap-1.5"
+                className="wb-btn-primary h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
               >
                 {running ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : result ? (
-                  <RefreshCw className="w-3.5 h-3.5" />
                 ) : (
-                  <Play className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                <span>{running ? '比对执行中…' : result ? '重新比对' : '开始比对'}</span>
+                <span>重新比对</span>
               </button>
             )}
           </div>
-        </div>
+        </section>
+      ) : (
+        /* Expanded Input & Options Panel */
+        <section className="glass-panel rounded-none p-4 sm:p-5 space-y-4">
+          {/* Top Mode Bar: File Upload vs Direct Paste + Templates + Swap + Collapse */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-border-subtle">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {canPasteHere && (
+                <GlassRadioGroup
+                  ariaLabel="输入方式"
+                  value={inputMode}
+                  options={inputModeOptions}
+                  onChange={setInputMode}
+                />
+              )}
 
-        {errorMsg && (
-          <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 text-red-800 text-[12.5px] flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
+              {/* Format selector when pasting in /compare/new */}
+              {inputMode === 'paste' && !isLockedFormat && (
+                <select
+                  value={autoPasteKind}
+                  onChange={(e) => setAutoPasteKind(e.target.value as PasteSubformat)}
+                  className="wb-input h-8 px-2.5 text-[12.5px]"
+                  aria-label="粘贴内容格式"
+                >
+                  <option value="txt">粘贴格式：纯文本 (TXT)</option>
+                  <option value="json">粘贴格式：JSON</option>
+                  <option value="xml">粘贴格式：XML</option>
+                  <option value="yaml">粘贴格式：YAML</option>
+                  <option value="csv">粘贴格式：CSV</option>
+                  <option value="md">粘贴格式：Markdown</option>
+                  <option value="code">粘贴格式：代码</option>
+                </select>
+              )}
+
+              {/* Quick Compare Templates */}
+              {templates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[12px] text-ink-500">常用模板：</span>
+                  {templates.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      title={tpl.description}
+                      onClick={() => applyPrefsPatch(tpl.apply)}
+                      className="wb-btn-secondary h-7 px-2.5 text-[12px]"
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!hasInputs}
+                onClick={handleSwapSides}
+                className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5 disabled:opacity-40"
+                title="互换基准与目标两侧内容"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>互换基准/目标</span>
+              </button>
+              {result && (
+                <button
+                  type="button"
+                  onClick={() => setUploadExpanded(false)}
+                  className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  <span>收起为文件条</span>
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </section>
 
-      {/* Result KPI Strip + Split Viewer & Unified Inspector */}
-      {result && verdictStyle && (() => {
+          {/* Dual Input Area: File Dropzones OR Direct Paste Textareas */}
+          {inputMode === 'paste' && canPasteHere ? (
+            <div className="wb-hairline-grid grid-cols-1 md:grid-cols-2 border border-border-subtle">
+              <div className="wb-hairline-cell p-3.5 space-y-2 bg-surface-0">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-ink-900">基准内容（旧版 / 源）</span>
+                  <span className="wb-mono wb-num text-ink-500">
+                    {baselineText.length} 字符 · {baselineText ? baselineText.split('\n').length : 0} 行
+                  </span>
+                </div>
+                <textarea
+                  value={baselineText}
+                  onChange={(e) => setBaselineText(e.target.value)}
+                  rows={9}
+                  spellCheck={false}
+                  placeholder="在此直接输入或粘贴基准文本 / JSON / XML / YAML / CSV / Markdown / 代码…"
+                  className="wb-input w-full p-3 text-[13px] wb-mono leading-relaxed resize-y"
+                />
+              </div>
+
+              <div className="wb-hairline-cell p-3.5 space-y-2 bg-surface-0">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-ink-900">目标内容（新版 / 待核）</span>
+                  <span className="wb-mono wb-num text-ink-500">
+                    {targetText.length} 字符 · {targetText ? targetText.split('\n').length : 0} 行
+                  </span>
+                </div>
+                <textarea
+                  value={targetText}
+                  onChange={(e) => setTargetText(e.target.value)}
+                  rows={9}
+                  spellCheck={false}
+                  placeholder="在此直接输入或粘贴目标内容，提交后复用统一引擎、安全校验与差异证据流…"
+                  className="wb-input w-full p-3 text-[13px] wb-mono leading-relaxed resize-y"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="wb-hairline-grid grid-cols-1 md:grid-cols-2 border border-border-subtle">
+              {/* Baseline Drop Slot */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragTarget !== 'baseline') setDragTarget('baseline');
+                }}
+                onDragLeave={() => {
+                  if (dragTarget === 'baseline') setDragTarget(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragTarget(null);
+                  const f = e.dataTransfer.files?.[0] || null;
+                  handleSelectFile('baseline', f);
+                }}
+                className={`wb-hairline-cell p-4 flex flex-col justify-between gap-2.5 transition-colors ${
+                  dragTarget === 'baseline' ? 'bg-brand-50/60' : 'bg-surface-0'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-ink-900">基准文档（旧版 / 源）</span>
+                  {detection?.baseline && (
+                    <span className="wb-badge wb-badge-brand wb-mono">
+                      {detection.baseline.formatFamily}
+                      {detection.baseline.subformat ? ` · ${detection.baseline.subformat}` : ''}
+                    </span>
+                  )}
+                </div>
+                <input
+                  ref={baseInputRef}
+                  type="file"
+                  accept={meta.accept}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    handleSelectFile('baseline', f);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => baseInputRef.current?.click()}
+                  className={`wb-drop w-full py-4 px-3 text-center transition-colors ${
+                    dragTarget === 'baseline' ? 'border-brand-600 bg-brand-50/40' : ''
+                  }`}
+                >
+                  <Upload className="w-4 h-4 mx-auto text-ink-500 mb-1" />
+                  <div className="text-[13px] font-medium text-ink-900 truncate">
+                    {baselineFile ? baselineFile.name : '点击或拖拽基准文件至此'}
+                  </div>
+                  <div className="text-[12px] text-ink-500 wb-mono wb-num mt-0.5">
+                    {baselineFile ? formatFileSize(baselineFile.size) : '自动通过魔数与结构特征校验格式'}
+                  </div>
+                </button>
+              </div>
+
+              {/* Target Drop Slot */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragTarget !== 'target') setDragTarget('target');
+                }}
+                onDragLeave={() => {
+                  if (dragTarget === 'target') setDragTarget(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragTarget(null);
+                  const f = e.dataTransfer.files?.[0] || null;
+                  handleSelectFile('target', f);
+                }}
+                className={`wb-hairline-cell p-4 flex flex-col justify-between gap-2.5 transition-colors ${
+                  dragTarget === 'target' ? 'bg-brand-50/60' : 'bg-surface-0'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-ink-900">目标文档（新版 / 待核）</span>
+                  {detection?.target && (
+                    <span className="wb-badge wb-badge-brand wb-mono">
+                      {detection.target.formatFamily}
+                      {detection.target.subformat ? ` · ${detection.target.subformat}` : ''}
+                    </span>
+                  )}
+                </div>
+                <input
+                  ref={targetInputRef}
+                  type="file"
+                  accept={meta.accept}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    handleSelectFile('target', f);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => targetInputRef.current?.click()}
+                  className={`wb-drop w-full py-4 px-3 text-center transition-colors ${
+                    dragTarget === 'target' ? 'border-brand-600 bg-brand-50/40' : ''
+                  }`}
+                >
+                  <Upload className="w-4 h-4 mx-auto text-ink-500 mb-1" />
+                  <div className="text-[13px] font-medium text-ink-900 truncate">
+                    {targetFile ? targetFile.name : '点击或拖拽目标文件至此'}
+                  </div>
+                  <div className="text-[12px] text-ink-500 wb-mono wb-num mt-0.5">
+                    {targetFile ? formatFileSize(targetFile.size) : '与基准文件魔数一致性校验'}
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Engine Options Toolbar — Format router shown ONLY on /compare/new */}
+          <div className="border-t border-border-subtle pt-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-[12.5px]">
+              {!isLockedFormat && inputMode === 'file' && (
+                <label className="flex items-center gap-1.5 text-ink-700">
+                  <span>格式路由</span>
+                  <select
+                    value={formatOverride}
+                    onChange={(e) => setFormatOverride(e.target.value as FormatFamily | 'auto')}
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                  >
+                    <option value="auto">自动识别</option>
+                    <option value="text">纯文本 (TXT)</option>
+                    <option value="structured_data">结构化数据 (JSON/XML/YAML/CSV)</option>
+                    <option value="image">图片视觉 (PNG/JPEG/BMP/TIFF/WebP)</option>
+                    <option value="markdown">Markdown 文档</option>
+                    <option value="code">多语言代码</option>
+                    <option value="pdf">PDF 专业工作台</option>
+                  </select>
+                </label>
+              )}
+
+              {/* Text Options */}
+              {effectiveFormat === 'text' && (
+                <>
+                  <select
+                    value={prefs.textMode}
+                    onChange={(e) =>
+                      updatePref('textMode', e.target.value as 'strict' | 'normalized' | 'paragraph')
+                    }
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="文本对比模式"
+                  >
+                    <option value="strict">严格模式</option>
+                    <option value="normalized">规范化模式</option>
+                    <option value="paragraph">段落模式</option>
+                  </select>
+                  <select
+                    value={prefs.inlineGranularity}
+                    onChange={(e) => updatePref('inlineGranularity', e.target.value as 'word' | 'char')}
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="行内粒度"
+                  >
+                    <option value="word">词级高亮</option>
+                    <option value="char">字符级高亮</option>
+                  </select>
+                  <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.ignoreWhitespace}
+                onClick={() => updatePref('ignoreWhitespace', !prefs.ignoreWhitespace)}
+                className={`wb-switch ${prefs.ignoreWhitespace ? 'is-on' : ''}`}
+              >
+                <span className="wb-switch-knob" aria-hidden="true" />
+                <span>忽略空白</span>
+              </button>
+                  <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.ignoreBlankLines}
+                onClick={() => updatePref('ignoreBlankLines', !prefs.ignoreBlankLines)}
+                className={`wb-switch ${prefs.ignoreBlankLines ? 'is-on' : ''}`}
+              >
+                <span className="wb-switch-knob" aria-hidden="true" />
+                <span>忽略空行</span>
+              </button>
+                  <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.ignoreCase}
+                onClick={() => updatePref('ignoreCase', !prefs.ignoreCase)}
+                className={`wb-switch ${prefs.ignoreCase ? 'is-on' : ''}`}
+              >
+                <span className="wb-switch-knob" aria-hidden="true" />
+                <span>忽略大小写</span>
+              </button>
+                </>
+              )}
+
+              {/* Structured Data Options */}
+              {effectiveFormat === 'structured_data' && (
+                <>
+                  <select
+                    value={prefs.structuredSub}
+                    onChange={(e) => updatePref('structuredSub', e.target.value as StructuredSubformat)}
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="数据格式"
+                    title="选择结构化子格式（用于粘贴输入与内置示例）"
+                  >
+                    <option value="json">格式：JSON</option>
+                    <option value="xml">格式：XML</option>
+                    <option value="yaml">格式：YAML</option>
+                    <option value="csv">格式：CSV</option>
+                  </select>
+                  <select
+                    value={prefs.arrayMatchMode}
+                    onChange={(e) =>
+                      updatePref('arrayMatchMode', e.target.value as 'positional' | 'by_key' | 'unordered')
+                    }
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="数组匹配策略"
+                  >
+                    <option value="positional">数组按位置</option>
+                    <option value="by_key">数组按主键</option>
+                    <option value="unordered">数组忽略顺序</option>
+                  </select>
+                  {prefs.arrayMatchMode === 'by_key' && (
+                    <input
+                      type="text"
+                      value={prefs.arrayKeyField}
+                      onChange={(e) => updatePref('arrayKeyField', e.target.value)}
+                      placeholder="数组键字段 (如 code)"
+                      className="wb-input h-8 w-32 px-2 text-[12.5px]"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={prefs.csvPrimaryKey}
+                    onChange={(e) => updatePref('csvPrimaryKey', e.target.value)}
+                    placeholder="CSV 主键列 (逗号分隔)"
+                    className="wb-input h-8 w-40 px-2 text-[12.5px]"
+                  />
+                  <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.ignoreKeyOrder}
+                onClick={() => updatePref('ignoreKeyOrder', !prefs.ignoreKeyOrder)}
+                className={`wb-switch ${prefs.ignoreKeyOrder ? 'is-on' : ''}`}
+              >
+                <span className="wb-switch-knob" aria-hidden="true" />
+                <span>忽略键序</span>
+              </button>
+                  <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.xmlIgnoreComments}
+                onClick={() => updatePref('xmlIgnoreComments', !prefs.xmlIgnoreComments)}
+                className={`wb-switch ${prefs.xmlIgnoreComments ? 'is-on' : ''}`}
+              >
+                <span className="wb-switch-knob" aria-hidden="true" />
+                <span>忽略 XML 注释</span>
+              </button>
+                </>
+              )}
+
+              {/* Image Options */}
+              {effectiveFormat === 'image' && (
+                <>
+                  <select
+                    value={prefs.imageMode}
+                    onChange={(e) =>
+                      updatePref(
+                        'imageMode',
+                        e.target.value as 'visual_content' | 'strict_pixel' | 'aligned_visual' | 'ocr_text'
+                      )
+                    }
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="图像对比模式"
+                  >
+                    <option value="visual_content">视觉内容模式</option>
+                    <option value="strict_pixel">严格像素模式</option>
+                    <option value="aligned_visual">对齐视觉模式</option>
+                    <option value="ocr_text">图文 OCR 模式</option>
+                  </select>
+                  <label className="inline-flex items-center gap-2 text-ink-700 wb-mono wb-num">
+                    <span>阈值 {prefs.pixelThreshold}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={60}
+                      value={prefs.pixelThreshold}
+                      onChange={(e) => updatePref('pixelThreshold', Number(e.target.value))}
+                      className="w-24 accent-[#2563eb]"
+                    />
+                  </label>
+                  <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.ignoreAlpha}
+                onClick={() => updatePref('ignoreAlpha', !prefs.ignoreAlpha)}
+                className={`wb-switch ${prefs.ignoreAlpha ? 'is-on' : ''}`}
+              >
+                <span className="wb-switch-knob" aria-hidden="true" />
+                <span>忽略 Alpha 通道</span>
+              </button>
+                </>
+              )}
+
+              {/* Markdown Options */}
+              {effectiveFormat === 'markdown' && (
+                <>
+                  <select
+                    value={prefs.mdMode}
+                    onChange={(e) =>
+                      updatePref('mdMode', e.target.value as 'comprehensive' | 'source_only' | 'structural' | 'rendered')
+                    }
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="Markdown 对比模式"
+                  >
+                    <option value="comprehensive">综合三层比对</option>
+                    <option value="source_only">仅源码层</option>
+                    <option value="structural">仅结构 AST 层</option>
+                    <option value="rendered">仅渲染效果层</option>
+                  </select>
+                  <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.mdIgnoreFormattingOnly}
+                onClick={() => updatePref('mdIgnoreFormattingOnly', !prefs.mdIgnoreFormattingOnly)}
+                className={`wb-switch ${prefs.mdIgnoreFormattingOnly ? 'is-on' : ''}`}
+              >
+                <span className="wb-switch-knob" aria-hidden="true" />
+                <span>折叠仅格式差异</span>
+              </button>
+                </>
+              )}
+
+              {/* Code Options */}
+              {effectiveFormat === 'code' && (
+                <>
+                  <select
+                    value={prefs.codeMode}
+                    onChange={(e) =>
+                      updatePref(
+                        'codeMode',
+                        e.target.value as 'ast_structural' | 'standard' | 'ignore_comments' | 'ignore_format'
+                      )
+                    }
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="代码对比模式"
+                  >
+                    <option value="ast_structural">AST / 结构语义模式</option>
+                    <option value="standard">标准全量模式</option>
+                    <option value="ignore_comments">忽略注释模式</option>
+                    <option value="ignore_format">忽略空白格式模式</option>
+                  </select>
+                  <select
+                    value={prefs.codeLang}
+                    onChange={(e) => updatePref('codeLang', e.target.value)}
+                    className="wb-input h-8 px-2 text-[12.5px]"
+                    aria-label="编程语言"
+                  >
+                    <option value="auto">语言: 自动识别</option>
+                    <option value="python">Python (原生 AST)</option>
+                    <option value="typescript">TypeScript</option>
+                    <option value="javascript">JavaScript</option>
+                    <option value="java">Java</option>
+                    <option value="go">Go</option>
+                    <option value="rust">Rust</option>
+                    <option value="cpp">C / C++</option>
+                    <option value="sql">SQL</option>
+                    <option value="html">HTML</option>
+                    <option value="css">CSS</option>
+                    <option value="shell">Shell</option>
+                  </select>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              {detecting && (
+                <span className="text-[12px] text-ink-500 inline-flex items-center gap-1">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  识别格式中…
+                </span>
+              )}
+              {inputMode === 'file' && detection && !detection.compatible && (
+                <span className="text-[12px] text-danger inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  {detection.baseline.spoofingReason ||
+                    detection.target?.spoofingReason ||
+                    '双侧格式不兼容或暂不支持'}
+                </span>
+              )}
+              {inputMode === 'file' &&
+              detection?.compatible &&
+              detection.baseline.formatFamily === 'pdf' &&
+              onSwitchToPdf ? (
+                <button
+                  type="button"
+                  onClick={() => onSwitchToPdf(baselineFile || undefined, targetFile || undefined)}
+                  className="wb-btn-primary h-9 px-4 text-[13px] inline-flex items-center gap-1.5"
+                >
+                  <span>进入 PDF 对比工作台</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canRun}
+                  onClick={() => void handleRunCompare()}
+                  title="快捷键：Ctrl+Enter"
+                  className="wb-btn-primary h-9 px-4 text-[13px] inline-flex items-center gap-1.5"
+                >
+                  {running ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : result ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" />
+                  )}
+                  <span>{running ? '比对执行中…' : result ? '重新比对' : '开始比对'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="px-3.5 py-2.5 bg-danger-soft/70 border border-danger-line text-danger text-[12.5px] flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Result KPI Strip + Cut-Glass .dir-sheet Split Workspace + JSON Observability Panel */}
+      {result && verdictTokens && (() => {
         const totalDiffs = result.differences.length;
         const effectiveDiffs = result.differences.filter((d) => d.noiseTier !== 'ignorable').length;
         const highCritCount = result.differences.filter(
@@ -1408,32 +1758,42 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
 
         return (
           <>
+            {/* 4-Cell KPI Strip (Parity with PDF page) */}
             <section className="glass-panel rounded-none">
-              <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border-strong/75">
-                <div className="px-5 py-4 space-y-1">
+              <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4">
+                <div className="wb-hairline-cell px-5 py-4 space-y-1">
                   <div className="wb-meta">最终裁定</div>
-                  <div className={`wb-kpi-value text-[21px] ${verdictStyle.text}`}>
+                  <div className={`wb-kpi-value text-[21px] ${verdictTokens.textCls}`}>
                     {result.verdictLabel}
                   </div>
                   <div className="wb-meta wb-mono text-[12px]">{result.verdict} · Fail-Closed</div>
                 </div>
-                <div className="px-5 py-4 space-y-1">
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    workspaceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                  className="wb-hairline-cell wb-kpi-hit px-5 py-4 space-y-1 text-left"
+                  title="点击定位至下方差异检视工作区"
+                >
                   <div className="wb-meta">有效差异总数</div>
-                  <div className="wb-kpi-value text-[21px] text-ink-900 tabular-nums">
+                  <div className="wb-kpi-value wb-num text-[21px] text-ink-900">
                     {effectiveDiffs}
                     <span className="wb-meta font-normal ml-1.5">/ {totalDiffs} 项</span>
                   </div>
-                  <div className="wb-meta wb-mono text-[12px] tabular-nums">
+                  <div className="wb-meta wb-mono wb-num text-[12px]">
                     严重/高 {highCritCount} · 中 {medCount} · 低/提示 {lowCount}
                   </div>
-                </div>
-                <div className="px-5 py-4 space-y-1">
+                </button>
+
+                <div className="wb-hairline-cell px-5 py-4 space-y-1">
                   <div className="wb-meta">检测覆盖状态</div>
                   <div className="wb-kpi-value text-[19px] text-ink-900 flex items-center gap-1.5">
                     {result.coverage.isComplete ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
                     ) : (
-                      <AlertTriangle className="w-4 h-4 text-amber-600" />
+                      <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
                     )}
                     <span>{result.coverage.isComplete ? '完整覆盖' : '部分降级 / 未检'}</span>
                   </div>
@@ -1445,17 +1805,14 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
                         : '全部检测模块正常执行'}
                   </div>
                 </div>
-                <div className="px-5 py-4 space-y-1">
-                  <div className="wb-meta">引擎与格式</div>
+
+                <div className="wb-hairline-cell px-5 py-4 space-y-1">
+                  <div className="wb-meta">引擎与耗时</div>
                   <div className="text-[14px] font-semibold text-ink-900 wb-mono truncate">
                     {result.engineId} · v{result.engineVersion}
                   </div>
-                  <div className="wb-meta wb-mono tabular-nums text-[12px]">
-                    {elapsedMs != null
-                      ? elapsedMs >= 1000
-                        ? `${(elapsedMs / 1000).toFixed(2)}s · `
-                        : `${elapsedMs}ms · `
-                      : ''}
+                  <div className="wb-meta wb-mono wb-num text-[12px]">
+                    {elapsedMs != null ? `${formatDurationMs(elapsedMs)} · ` : ''}
                     {result.formatFamily}
                     {subformatLabel ? `/${subformatLabel}` : ''}
                   </div>
@@ -1463,11 +1820,17 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
               </div>
             </section>
 
-            <section className="grid grid-cols-1 xl:grid-cols-12 border border-slate-200 bg-white rounded-none min-h-[560px]">
-              <div className="xl:col-span-8 border-b xl:border-b-0 xl:border-r border-slate-200 min-h-[460px] max-h-[760px] flex flex-col min-w-0">
-                {renderViewer()}
+            {/* Main Comparison Workspace — .dir-sheet + fixed 360px right inspector */}
+            <section
+              ref={workspaceSectionRef}
+              className="dir-sheet rounded-none grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] min-h-[560px]"
+            >
+              <div className="border-b xl:border-b-0 xl:border-r border-border-subtle min-h-[460px] max-h-[780px] flex flex-col min-w-0">
+                <ViewerErrorBoundary resetKey={`${result.taskId}-${result.formatFamily}`}>
+                  {renderViewer()}
+                </ViewerErrorBoundary>
               </div>
-              <div className="xl:col-span-4 min-h-[420px] max-h-[760px] flex flex-col min-w-0">
+              <div className="min-h-[420px] max-h-[780px] flex flex-col min-w-0">
                 <UnifiedDiffInspector
                   result={result}
                   selectedDiffId={selectedDiff?.diffId ?? null}
@@ -1475,6 +1838,117 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
                   onReviewDiff={handleReviewDiff}
                 />
               </div>
+            </section>
+
+            {/* Default-Collapsed JSON Observability Panel (Parity with ComparisonJsonPanel) */}
+            <section className="glass-panel rounded-none">
+              <div className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Code2 className="w-4 h-4 text-brand-600 shrink-0" />
+                  <span className="wb-card-title text-[13.5px]">JSON 对比结果</span>
+                  <span className="wb-meta wb-mono text-[12px] hidden sm:inline">
+                    {result.protocolVersion} · {result.differences.length} 项差异
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadJson}
+                    className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>下载 JSON</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setJsonExpanded((v) => !v)}
+                    className="wb-btn-secondary h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
+                  >
+                    {jsonExpanded ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>收起</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        <span>展开检视</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {jsonExpanded && (
+                <div className="border-t border-border-subtle">
+                  <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4 border-b border-border-subtle">
+                    <div className="wb-hairline-cell px-4 py-2.5">
+                      <div className="wb-meta">任务编号</div>
+                      <div className="wb-mono text-[12px] text-ink-900 truncate mt-0.5">{result.taskId}</div>
+                    </div>
+                    <div className="wb-hairline-cell px-4 py-2.5">
+                      <div className="wb-meta">协议版本</div>
+                      <div className="wb-mono text-[12px] text-ink-900 truncate mt-0.5">
+                        {result.protocolVersion}
+                      </div>
+                    </div>
+                    <div className="wb-hairline-cell px-4 py-2.5">
+                      <div className="wb-meta">差异条目</div>
+                      <div className="wb-mono wb-num text-[12px] text-ink-900 mt-0.5">
+                        {result.differences.length} 项
+                      </div>
+                    </div>
+                    <div className="wb-hairline-cell px-4 py-2.5">
+                      <div className="wb-meta">覆盖账本</div>
+                      <div className="wb-mono text-[12px] text-ink-900 mt-0.5">
+                        {result.coverage.completeness}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="px-4 py-2.5 bg-surface-1 border-b border-border-subtle flex items-center justify-between flex-wrap gap-2.5">
+                    <GlassRadioGroup
+                      ariaLabel="JSON 视图范围"
+                      value={jsonScope}
+                      options={jsonScopeOptions}
+                      onChange={setJsonScope}
+                    />
+                    <div className="flex items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={jsonSearch}
+                          onChange={(e) => setJsonSearch(e.target.value)}
+                          placeholder="过滤 JSON 行..."
+                          className="wb-input h-8 pl-8 pr-2.5 text-[12px] w-44"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyJson()}
+                        className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
+                      >
+                        {copiedJson ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-success" />
+                            <span>已复制</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>复制 JSON</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <pre className="p-4 bg-surface-0 text-[12px] wb-mono text-ink-800 overflow-auto max-h-[380px] leading-relaxed">
+                    {formattedJsonText || '// 无匹配行'}
+                  </pre>
+                </div>
+              )}
             </section>
           </>
         );
