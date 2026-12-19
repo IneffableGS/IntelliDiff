@@ -21,10 +21,9 @@ import { GlassRadioGroup } from './GlassRadioGroup';
 import { CtaArrowButton } from './CtaArrowButton';
 import { IgnoreRulesSection } from './IgnoreRulesSection';
 import { SystemDiagnosticsSection } from './SystemDiagnosticsSection';
+import { SystemSettingsHub } from './SystemSettingsHub';
 import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
 import type { SettingsRouteSection } from '../workbenchRoutes';
-
-type SettingsTabId = 'all' | 'fields' | 'batch' | 'whitelist' | 'alerts' | 'llm' | 'diagnostics';
 
 export interface AlertEvents {
   batchJobErrors: boolean;
@@ -86,6 +85,7 @@ export interface WorkbenchSettings {
   oldSourceMode?: 'LOCAL_DIR' | 'S3_PREFIX';
   oldScanPrefix?: string;
   alerts: AlertSettings;
+  fileRetentionDays?: number;
   llmAssist?: LlmAssistSettings;
   updatedAt: string;
 }
@@ -96,6 +96,7 @@ interface WorkbenchSettingsPanelProps {
   onOpenAuditLogs?: () => void;
   onGoToBatchJobs?: () => void;
   onIgnoreRulesChanged?: () => void;
+  onNavigatePath?: (path: string) => void;
   capabilities?: PlatformCapabilitiesResponse;
   capabilitiesStatus?: 'loading' | 'live' | 'fallback_offline' | 'denied';
   routeSection?: SettingsRouteSection | null;
@@ -117,9 +118,13 @@ interface SettingsSnapshot {
   recipients: string[];
   pairingWaitingThreshold: number;
   attachSourceJson: boolean;
+  fileRetentionDays: number;
   llmEnabled: boolean;
   llmTimeoutSeconds: number;
   llmMaxBatchSize: number;
+  llmMaxConcurrency: number;
+  llmMaxRetries: number;
+  llmTokenBudget: number;
   llmAllowFallbackExtract: boolean;
 }
 
@@ -272,9 +277,13 @@ function makeDefaultSnapshot(): SettingsSnapshot {
     recipients: [],
     pairingWaitingThreshold: 10,
     attachSourceJson: false,
+    fileRetentionDays: 7,
     llmEnabled: DEFAULT_LLM_ASSIST.enabled,
     llmTimeoutSeconds: DEFAULT_LLM_ASSIST.timeoutSeconds,
     llmMaxBatchSize: DEFAULT_LLM_ASSIST.maxBatchSize,
+    llmMaxConcurrency: DEFAULT_LLM_ASSIST.maxConcurrency,
+    llmMaxRetries: DEFAULT_LLM_ASSIST.maxRetries,
+    llmTokenBudget: DEFAULT_LLM_ASSIST.tokenBudget,
     llmAllowFallbackExtract: DEFAULT_LLM_ASSIST.allowFallbackExtract,
   };
 }
@@ -285,11 +294,13 @@ export function WorkbenchSettingsPanel({
   onOpenAuditLogs,
   onGoToBatchJobs,
   onIgnoreRulesChanged,
+  onNavigatePath,
   capabilities,
   capabilitiesStatus,
   routeSection = null,
 }: WorkbenchSettingsPanelProps) {
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('all');
+  const [fileRetentionDays, setFileRetentionDays] = useState<number>(7);
+  const [settingsUpdatedAt, setSettingsUpdatedAt] = useState<string>('');
   const [focusFields, setFocusFields] = useState<string[]>(() => defaultCoreFieldKeys());
   const [fieldQuery, setFieldQuery] = useState('');
   const [fieldGuardNotice, setFieldGuardNotice] = useState<string | null>(null);
@@ -374,6 +385,12 @@ export function WorkbenchSettingsPanel({
         setScanPrefix(settings.scanPrefix || '');
         setOldSourceMode(resolvedMode);
         setOldScanPrefix(settings.oldScanPrefix || '');
+        const resolvedRetention = Math.max(
+          0,
+          Math.min(365, Number(settings.fileRetentionDays ?? 7) || 0)
+        );
+        setFileRetentionDays(resolvedRetention);
+        setSettingsUpdatedAt(settings.updatedAt || '');
         setAlerts(mergedAlerts);
         setLlmAssist(mergedLlm);
         setSavedSnapshot({
@@ -392,9 +409,13 @@ export function WorkbenchSettingsPanel({
           recipients: [...mergedAlerts.recipients],
           pairingWaitingThreshold: mergedAlerts.pairingWaitingThreshold,
           attachSourceJson: Boolean(mergedAlerts.attachSourceJson),
+          fileRetentionDays: resolvedRetention,
           llmEnabled: mergedLlm.enabled,
           llmTimeoutSeconds: mergedLlm.timeoutSeconds,
           llmMaxBatchSize: mergedLlm.maxBatchSize,
+          llmMaxConcurrency: mergedLlm.maxConcurrency,
+          llmMaxRetries: mergedLlm.maxRetries,
+          llmTokenBudget: mergedLlm.tokenBudget,
           llmAllowFallbackExtract: mergedLlm.allowFallbackExtract,
         });
         const rulesRes = await apiJson<{ data?: { items?: IgnoreRule[] } }>('/api/v1/ignore-rules');
@@ -545,9 +566,13 @@ export function WorkbenchSettingsPanel({
     if (!sameSortedStrings(alerts.recipients, savedSnapshot.recipients)) n += 1;
     if (alerts.pairingWaitingThreshold !== savedSnapshot.pairingWaitingThreshold) n += 1;
     if (Boolean(alerts.attachSourceJson) !== savedSnapshot.attachSourceJson) n += 1;
+    if (fileRetentionDays !== savedSnapshot.fileRetentionDays) n += 1;
     if (llmAssist.enabled !== savedSnapshot.llmEnabled) n += 1;
     if (llmAssist.timeoutSeconds !== savedSnapshot.llmTimeoutSeconds) n += 1;
     if (llmAssist.maxBatchSize !== savedSnapshot.llmMaxBatchSize) n += 1;
+    if (llmAssist.maxConcurrency !== savedSnapshot.llmMaxConcurrency) n += 1;
+    if (llmAssist.maxRetries !== savedSnapshot.llmMaxRetries) n += 1;
+    if (llmAssist.tokenBudget !== savedSnapshot.llmTokenBudget) n += 1;
     if (llmAssist.allowFallbackExtract !== savedSnapshot.llmAllowFallbackExtract) n += 1;
     if (smtpPassword.trim().length > 0) n += 1;
     return n;
@@ -559,6 +584,7 @@ export function WorkbenchSettingsPanel({
     scanPrefix,
     oldSourceMode,
     oldScanPrefix,
+    fileRetentionDays,
     alerts,
     llmAssist,
     smtpPassword,
@@ -584,11 +610,15 @@ export function WorkbenchSettingsPanel({
       pairingWaitingThreshold: savedSnapshot.pairingWaitingThreshold,
       attachSourceJson: savedSnapshot.attachSourceJson,
     }));
+    setFileRetentionDays(savedSnapshot.fileRetentionDays);
     setLlmAssist((prev) => ({
       ...prev,
       enabled: savedSnapshot.llmEnabled,
       timeoutSeconds: savedSnapshot.llmTimeoutSeconds,
       maxBatchSize: savedSnapshot.llmMaxBatchSize,
+      maxConcurrency: savedSnapshot.llmMaxConcurrency,
+      maxRetries: savedSnapshot.llmMaxRetries,
+      tokenBudget: savedSnapshot.llmTokenBudget,
       allowFallbackExtract: savedSnapshot.llmAllowFallbackExtract,
     }));
     setSmtpPassword('');
@@ -685,6 +715,7 @@ export function WorkbenchSettingsPanel({
           scanPrefix,
           oldSourceMode,
           oldScanPrefix,
+          fileRetentionDays,
           alerts: alertsPayload,
           llmAssist,
         }),
@@ -712,6 +743,12 @@ export function WorkbenchSettingsPanel({
         1,
         Math.min(1440, Number(settings.scheduleIntervalMinutes ?? scheduleIntervalMinutes) || 60)
       );
+      const resolvedRetention = Math.max(
+        0,
+        Math.min(365, Number(settings.fileRetentionDays ?? fileRetentionDays) || 0)
+      );
+      setFileRetentionDays(resolvedRetention);
+      setSettingsUpdatedAt(settings.updatedAt || '');
       setScheduleIntervalMinutes(resolvedInterval);
       setSavedSnapshot({
         focusFields: [...settings.focusFields],
@@ -729,9 +766,13 @@ export function WorkbenchSettingsPanel({
         recipients: [...mergedAlerts.recipients],
         pairingWaitingThreshold: mergedAlerts.pairingWaitingThreshold,
         attachSourceJson: Boolean(mergedAlerts.attachSourceJson),
+        fileRetentionDays: resolvedRetention,
         llmEnabled: mergedLlm.enabled,
         llmTimeoutSeconds: mergedLlm.timeoutSeconds,
         llmMaxBatchSize: mergedLlm.maxBatchSize,
+        llmMaxConcurrency: mergedLlm.maxConcurrency,
+        llmMaxRetries: mergedLlm.maxRetries,
+        llmTokenBudget: mergedLlm.tokenBudget,
         llmAllowFallbackExtract: mergedLlm.allowFallbackExtract,
       });
       onSaved?.(settings);
@@ -753,6 +794,7 @@ export function WorkbenchSettingsPanel({
     scanPrefix,
     oldSourceMode,
     oldScanPrefix,
+    fileRetentionDays,
     onSaved,
   ]);
 
@@ -826,31 +868,19 @@ export function WorkbenchSettingsPanel({
 
   const normalizedQuery = fieldQuery.trim().toLowerCase();
 
-  const isFocusedRoute = Boolean(routeSection && routeSection !== 'all');
-  const effectiveShowDiagnostics = isFocusedRoute
-    ? routeSection === 'diagnostics'
-    : settingsTab === 'diagnostics';
-  const effectiveShowFields = isFocusedRoute
-    ? routeSection === 'rules'
-    : settingsTab === 'all' || settingsTab === 'fields';
-  const effectiveShowBatch = isFocusedRoute
-    ? routeSection === 'schedules' || routeSection === 'datasources'
-    : settingsTab === 'all' || settingsTab === 'batch';
-  const effectiveShowWhitelist = isFocusedRoute
-    ? routeSection === 'rules'
-    : settingsTab === 'all' || settingsTab === 'whitelist';
-  const effectiveShowAlerts = isFocusedRoute
-    ? routeSection === 'alerts'
-    : settingsTab === 'all' || settingsTab === 'alerts';
-  const effectiveShowLlm = isFocusedRoute
-    ? false
-    : settingsTab === 'all' || settingsTab === 'llm';
+  const isGeneralHub = !routeSection || routeSection === 'all';
+  const effectiveShowDiagnostics = routeSection === 'diagnostics';
+  const effectiveShowFields = routeSection === 'rules';
+  const effectiveShowSchedule = routeSection === 'schedules';
+  const effectiveShowDatasources = routeSection === 'datasources';
+  const effectiveShowWhitelist = routeSection === 'rules';
+  const effectiveShowAlerts = routeSection === 'alerts';
   const hasEditableSection =
+    isGeneralHub ||
     effectiveShowFields ||
-    effectiveShowBatch ||
-    effectiveShowWhitelist ||
-    effectiveShowAlerts ||
-    effectiveShowLlm;
+    effectiveShowSchedule ||
+    effectiveShowDatasources ||
+    effectiveShowAlerts;
 
   const routeHeaderMeta: { title: string; subtitle?: string } = (() => {
     switch (routeSection) {
@@ -883,7 +913,8 @@ export function WorkbenchSettingsPanel({
       default:
         return {
           title: '系统设置',
-          subtitle: undefined,
+          subtitle:
+            '统一治理全局 AI 推理护栏、本地文件留存与缓存清理策略及个人工作台默认偏好；核验规则、数据源、调度与告警已归口至各自专页。',
         };
     }
   })();
@@ -916,25 +947,30 @@ export function WorkbenchSettingsPanel({
             <CtaArrowButton label="查看操作审计日志" onClick={openAudit} />
           </div>
         </div>
-        {!isFocusedRoute && (
-          <div className="overflow-x-auto pb-1">
-            <GlassRadioGroup
-              ariaLabel="系统设置分区切换"
-              value={settingsTab}
-              onChange={(v) => setSettingsTab(v as SettingsTabId)}
-              options={[
-                { value: 'all', label: '全部配置' },
-                { value: 'fields', label: '核验字段' },
-                { value: 'batch', label: '批量调度' },
-                { value: 'whitelist', label: '忽略白名单' },
-                { value: 'alerts', label: '告警与推送' },
-                { value: 'llm', label: 'AI 辅助' },
-                { value: 'diagnostics', label: '系统诊断' },
-              ]}
-            />
-          </div>
-        )}
       </header>
+
+      {isGeneralHub && (
+        <SystemSettingsHub
+          focusFields={focusFields}
+          ignoreRules={ignoreRules}
+          scheduleEnabled={scheduleEnabled}
+          scheduleTime={scheduleTime}
+          scheduleIntervalMinutes={scheduleIntervalMinutes}
+          oldSourceMode={oldSourceMode}
+          scanPrefix={scanPrefix}
+          oldScanPrefix={oldScanPrefix}
+          alerts={alerts}
+          llmAssist={llmAssist}
+          onChangeLlmAssist={setLlmAssist}
+          fileRetentionDays={fileRetentionDays}
+          onChangeFileRetentionDays={setFileRetentionDays}
+          updatedAt={settingsUpdatedAt}
+          capabilities={capabilities}
+          capabilitiesStatus={capabilitiesStatus}
+          onNavigatePath={onNavigatePath}
+          onOpenAuditLogs={openAudit}
+        />
+      )}
 
       {effectiveShowDiagnostics && (
         <SystemDiagnosticsSection
@@ -1180,8 +1216,90 @@ export function WorkbenchSettingsPanel({
       </section>
       )}
 
-      {/* Section 2: Batch Jobs (Linked Schedule State) */}
-      {effectiveShowBatch && (
+      {/* Section 2A: Datasource Prefix & Baseline Source Mode (Dedicated /settings/datasources) */}
+      {effectiveShowDatasources && (
+      <section
+        id="settings-datasources"
+        className="glass-panel rounded-none scroll-mt-32"
+        aria-label="数据源扫描前缀配置"
+      >
+        <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="wb-subtitle">对象存储与基准源配置</h3>
+              <span className="wb-badge wb-badge-brand">
+                {oldSourceMode === 'S3_PREFIX' ? '基准源：S3 / OBS 前缀' : '基准源：本地基准目录'}
+              </span>
+              <span className="wb-badge">修改后需点击底部保存</span>
+            </div>
+            <p className="wb-meta">
+              配置批量跑批的新平台扫描前缀与旧平台基准源读取模式；源 PDF 严格保持原位只读，凭证密钥仅由服务端环境变量托管且永不回显。
+            </p>
+          </div>
+        </div>
+
+        <div className="divide-y divide-border-subtle">
+          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-0.5 max-w-xl">
+              <div className="text-[14px] font-medium text-ink-900">新平台对象存储扫描前缀（scanPrefix）</div>
+              <p className="wb-meta text-[12.5px]">
+                留空时默认按当天日期自动拼接 <span className="wb-mono">ppf/new/mm/dd/</span>；指定前缀后将优先扫描该路径。
+              </p>
+            </div>
+            <input
+              type="text"
+              aria-label="新平台对象存储扫描前缀"
+              value={scanPrefix}
+              onChange={(e) => setScanPrefix(e.target.value)}
+              placeholder="例如：ppf/new/12/19/（留空按当日自动扫描）"
+              className="wb-input wb-mono h-9 w-full sm:w-[320px] px-3 text-[13px]"
+            />
+          </div>
+
+          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-0.5 max-w-xl">
+              <div className="text-[14px] font-medium text-ink-900">旧平台基准文件读取模式</div>
+              <p className="wb-meta text-[12.5px]">
+                选择批量配对时旧版基准文档的来源位置：服务器本地挂载目录或对象存储指定前缀。
+              </p>
+            </div>
+            <GlassRadioGroup
+              ariaLabel="旧平台基准文件读取模式"
+              value={oldSourceMode}
+              onChange={(val) => setOldSourceMode(val as 'LOCAL_DIR' | 'S3_PREFIX')}
+              options={[
+                { value: 'LOCAL_DIR', label: '本地基准目录' },
+                { value: 'S3_PREFIX', label: 'S3 / OBS 前缀' },
+              ]}
+            />
+          </div>
+
+          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-0.5 max-w-xl">
+              <div className="text-[14px] font-medium text-ink-900">
+                {oldSourceMode === 'S3_PREFIX' ? '旧平台 S3 基准前缀（oldScanPrefix）' : '旧平台本地子目录前缀（可选）'}
+              </div>
+              <p className="wb-meta text-[12.5px]">
+                {oldSourceMode === 'S3_PREFIX'
+                  ? '填写对象存储中旧版基准 PDF 所在前缀路径，禁止包含 .. 等路径穿越字符。'
+                  : '留空时读取后端配置的默认本地基准目录，填写后将限定在该相对子目录下检索。'}
+              </p>
+            </div>
+            <input
+              type="text"
+              aria-label="旧平台基准扫描前缀"
+              value={oldScanPrefix}
+              onChange={(e) => setOldScanPrefix(e.target.value)}
+              placeholder={oldSourceMode === 'S3_PREFIX' ? '例如：ppf/old/baseline/' : '留空使用默认本地基准目录'}
+              className="wb-input wb-mono h-9 w-full sm:w-[320px] px-3 text-[13px]"
+            />
+          </div>
+        </div>
+      </section>
+      )}
+
+      {/* Section 2B: Batch Jobs (Linked Schedule State - Dedicated /tasks/schedules) */}
+      {effectiveShowSchedule && (
       <section
         id="settings-batch"
         className="glass-panel scroll-mt-32"
@@ -1627,95 +1745,6 @@ export function WorkbenchSettingsPanel({
           </div>
         </div>
       </section>
-      )}
-
-      {/* Section 5: Default-On Guardrailed Batch LLM Assist */}
-      {effectiveShowLlm && (
-      <section
-        id="settings-llm-assist"
-        className="glass-panel scroll-mt-32"
-        aria-label="Batch LLM 辅助分析"
-      >
-        <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h3 className="wb-subtitle">Batch LLM 辅助分析</h3>
-              <span className={`wb-badge ${llmAssist.enabled ? 'wb-badge-brand' : ''}`}>
-                {llmAssist.enabled ? '默认开启（只读建议）' : '已全局关闭'}
-              </span>
-            </div>
-            <p className="wb-meta">
-              仅提供只读辅助摘要与建议，不删除/降级任何确定性差异，不修改最终裁定（Deterministic-First）。
-            </p>
-          </div>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={llmAssist.enabled}
-            onClick={() => setLlmAssist((prev) => ({ ...prev, enabled: !prev.enabled }))}
-            className={`wb-switch ${llmAssist.enabled ? 'is-on' : ''}`}
-          >
-            <span className="wb-switch-knob" aria-hidden="true" />
-            <span>{llmAssist.enabled ? '已启用' : '已关闭'}</span>
-          </button>
-        </div>
-
-        <div className="px-6 sm:px-8 py-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <label className="space-y-1.5 block">
-            <span className="wb-meta block">单次调用超时（秒，1–120）</span>
-            <input
-              type="number"
-              min={1}
-              max={120}
-              value={llmAssist.timeoutSeconds}
-              onChange={(e) =>
-                setLlmAssist((prev) => ({
-                  ...prev,
-                  timeoutSeconds: Math.max(1, Math.min(120, Number(e.target.value) || 30)),
-                }))
-              }
-              className="wb-input h-9 w-full px-3 wb-num text-[13.5px]"
-            />
-          </label>
-          <label className="space-y-1.5 block">
-            <span className="wb-meta block">核心矩阵行数上限（1–50）</span>
-            <input
-              type="number"
-              min={1}
-              max={50}
-              value={llmAssist.maxBatchSize}
-              onChange={(e) =>
-                setLlmAssist((prev) => ({
-                  ...prev,
-                  maxBatchSize: Math.max(1, Math.min(50, Number(e.target.value) || 12)),
-                }))
-              }
-              className="wb-input h-9 w-full px-3 wb-num text-[13.5px]"
-            />
-          </label>
-          <label className="space-y-1.5 block">
-            <span className="wb-meta block">缺失字段补抽</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={llmAssist.allowFallbackExtract}
-              disabled
-              className={`wb-switch ${llmAssist.allowFallbackExtract ? 'is-on' : ''}`}
-            >
-              <span className="wb-switch-knob" aria-hidden="true" />
-              <span>已暂停</span>
-            </button>
-          </label>
-        </div>
-      </section>
-      )}
-
-      {settingsTab === 'all' && (
-        <SystemDiagnosticsSection
-          initialCapabilities={capabilities}
-          capabilitiesStatus={capabilitiesStatus}
-        />
       )}
 
       {/* Global Sticky Bottom Dirty-State Save Bar (hidden on read-only diagnostics view) */}
