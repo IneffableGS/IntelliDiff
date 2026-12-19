@@ -215,13 +215,29 @@ test('formatReadableDiffText replaces raw SHA256 hex prefixes with readable Chin
   assert.equal(formatReadableDiffText(textDiff, 'new'), '保额 10001 元');
 });
 
-test('sidebar diff cards stay gated until comparison succeeds', () => {
+test('sidebar diff cards stay gated until comparison and AI base verification settle', () => {
   const task = makeMinimalTask();
   assert.equal(shouldShowSidebarDiffPanel('idle', null), false);
   assert.equal(shouldShowSidebarDiffPanel('running', null), false);
   assert.equal(shouldShowSidebarDiffPanel('running', task), false);
   assert.equal(shouldShowSidebarDiffPanel('failed', null), false);
   assert.equal(shouldShowSidebarDiffPanel('succeeded', null), false);
+  assert.equal(
+    shouldShowSidebarDiffPanel('succeeded', makeMinimalTask({ llmAssist: { enabled: true, status: 'pending' } })),
+    false,
+  );
+  assert.equal(
+    shouldShowSidebarDiffPanel('succeeded', makeMinimalTask({ llmAssist: { enabled: true, status: 'running' } })),
+    false,
+  );
+  assert.equal(
+    shouldShowSidebarDiffPanel('succeeded', makeMinimalTask({ llmAssist: { enabled: true, status: 'completed' } })),
+    true,
+  );
+  assert.equal(
+    shouldShowSidebarDiffPanel('succeeded', makeMinimalTask({ llmAssist: { enabled: true, status: 'degraded_unconfigured' } })),
+    true,
+  );
   assert.equal(shouldShowSidebarDiffPanel('succeeded', task), true);
 });
 
@@ -535,6 +551,7 @@ test('shouldHideEmptyUnanchoredDiff hides reflow-verified uncertain markers but 
     false,
   );
 });
+
 
 
 

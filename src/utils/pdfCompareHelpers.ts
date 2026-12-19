@@ -74,13 +74,17 @@ export function shouldIncludeLocalComparisonDiffs(
 /**
  * Whether the sidebar may render concrete diff cards.
  * Search box and category filters stay visible even before comparison finishes;
- * only the card list / empty-result copy wait for a succeeded engine task.
+ * the card list and empty-result copy wait until both deterministic comparison
+ * and the AI base fallback verification have settled.
  */
 export function shouldShowSidebarDiffPanel(
   enginePhase: 'idle' | 'running' | 'succeeded' | 'failed',
   engineTask: PdfCompareTask | null | undefined,
 ): boolean {
-  return enginePhase === 'succeeded' && Boolean(engineTask);
+  if (enginePhase !== 'succeeded' || !engineTask) return false;
+  const llmStatus = engineTask.llmAssist?.status;
+  if (llmStatus === 'pending' || llmStatus === 'running') return false;
+  return true;
 }
 
 export function isInformationalDiff(diff: Pick<PdfCompareDiff, 'risk' | 'evidence'>): boolean {
