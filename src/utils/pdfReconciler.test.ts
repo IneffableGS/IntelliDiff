@@ -886,3 +886,95 @@ test('reconcileThreeWay accurately extracts AppntBankAccNo from grid-box rows ev
 
 
 
+
+test('reconcileThreeWay treats empty cover-page 投保险种 as missing (no fallback to later tables or 【利益演示】) and strips 《》', () => {
+  const parsed = parseInsuranceXml('');
+  const oldPages: PdfPageData[] = [
+    {
+      pageNumber: 3,
+      lines: [
+        '个人保险合同',
+        '保险合同编号： 8808128327101488 投保险种',
+        '瑞众福临门（少儿3.0版）年金保险（分红型）',
+        '投保人姓名： 陈一',
+        '被保险人姓名： 陈小八',
+      ],
+      fullText: '个人保险合同\n保险合同编号： 8808128327101488 投保险种\n瑞众福临门（少儿3.0版）年金保险（分红型）\n投保人姓名： 陈一\n被保险人姓名： 陈小八',
+      items: [],
+      hasEmbeddedImages: false,
+      imageOpCount: 0,
+    },
+  ];
+  const newPages: PdfPageData[] = [
+    {
+      pageNumber: 3,
+      lines: [
+        '个人保险合同',
+        '保险合同编号： 8808128327101488 投保险种',
+        '投保人姓名： 陈一',
+        '被保险人姓名： 陈小八',
+        '瑞众人寿保险有限责任公司签章',
+      ],
+      fullText: '个人保险合同\n保险合同编号： 8808128327101488 投保险种\n投保人姓名： 陈一\n被保险人姓名： 陈小八\n瑞众人寿保险有限责任公司签章',
+      items: [],
+      hasEmbeddedImages: false,
+      imageOpCount: 0,
+    },
+    {
+      pageNumber: 6,
+      lines: [
+        '险种名称 基本保险金额 每期保险费 保险期间 交费年期',
+        '瑞众福临门（少儿3.0版）年金保险（分红型） RMB1345.10 RMB10000.00 终身 至18周岁',
+      ],
+      fullText: '险种名称 基本保险金额 每期保险费 保险期间 交费年期\n瑞众福临门（少儿3.0版）年金保险（分红型） RMB1345.10 RMB10000.00 终身 至18周岁',
+      items: [],
+      hasEmbeddedImages: false,
+      imageOpCount: 0,
+    },
+    {
+      pageNumber: 28,
+      lines: [
+        '【利益演示】',
+        '被保险人：小瑞，男，10周岁',
+        '投保产品：《瑞众福临门（少儿3.0版）年金保险（分红型）》',
+      ],
+      fullText: '【利益演示】\n被保险人：小瑞，男，10周岁\n投保产品：《瑞众福临门（少儿3.0版）年金保险（分红型）》',
+      items: [],
+      hasEmbeddedImages: false,
+      imageOpCount: 0,
+    },
+  ];
+
+  const res = reconcileThreeWay(parsed, '', oldPages, newPages);
+  const risk = res.checks.find((c) => c.fieldKey === 'RiskName');
+  assert.equal(risk?.oldPdfValue, '瑞众福临门（少儿3.0版）年金保险（分红型）');
+  assert.equal(risk?.newPdfValue, '');
+  assert.equal(risk?.status, 'NEW_PLATFORM_ERR');
+
+  // Strip book title marks 《》 on valid cover-page RiskName
+  const bookOld: PdfPageData[] = [
+    {
+      pageNumber: 3,
+      lines: ['投保险种：《瑞众福临门（少儿3.0版）年金保险（分红型）》'],
+      fullText: '投保险种：《瑞众福临门（少儿3.0版）年金保险（分红型）》',
+      items: [],
+      hasEmbeddedImages: false,
+      imageOpCount: 0,
+    },
+  ];
+  const bookNew: PdfPageData[] = [
+    {
+      pageNumber: 3,
+      lines: ['投保险种：瑞众福临门（少儿3.0版）年金保险（分红型）'],
+      fullText: '投保险种：瑞众福临门（少儿3.0版）年金保险（分红型）',
+      items: [],
+      hasEmbeddedImages: false,
+      imageOpCount: 0,
+    },
+  ];
+  const bookRes = reconcileThreeWay(parsed, '', bookOld, bookNew);
+  const bookRisk = bookRes.checks.find((c) => c.fieldKey === 'RiskName');
+  assert.equal(bookRisk?.oldPdfValue, '瑞众福临门（少儿3.0版）年金保险（分红型）');
+  assert.equal(bookRisk?.newPdfValue, '瑞众福临门（少儿3.0版）年金保险（分红型）');
+  assert.equal(bookRisk?.status, 'MATCH');
+});
