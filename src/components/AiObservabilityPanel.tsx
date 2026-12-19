@@ -514,7 +514,7 @@ export const AiObservabilityPanel: React.FC<AiObservabilityPanelProps> = ({
 
           {mergedObs.calls.length === 0 ? (
             <div className="wb-glass-well border border-surface-200/90 p-4 text-[13px] text-ink-600">
-              当前比对任务暂无 AI 模型调用记录。上传双版 PDF 完成比对或触发「本页核对 / 终验归档」后，所有真实模型请求与降级事件将自动记录于此。
+              当前比对任务暂无 AI 模型调用记录。上传双版 PDF 完成比对（含 AI 基座兜底核对）或触发「终验归档」后，所有真实模型请求与降级事件将自动记录于此。
             </div>
           ) : (
             <div className="space-y-2.5">
