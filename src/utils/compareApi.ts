@@ -120,3 +120,13 @@ export async function reviewCompareDiff(
   }
   return data.data.task;
 }
+
+export async function cancelCompareTask(taskId: string): Promise<void> {
+  const { response, data } = await apiJson<ApiEnvelope<{ cancelled?: boolean }>>(
+    `/api/v1/compare/tasks/${encodeURIComponent(taskId)}/cancel`,
+    { method: 'POST' }
+  );
+  if (!response.ok) {
+    throw new Error(extractErr(response, data, '取消对比任务失败'));
+  }
+}
