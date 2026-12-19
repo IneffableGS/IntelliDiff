@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ChevronDown,
-  Clock,
   Eye,
   EyeOff,
   Loader2,
@@ -22,6 +21,7 @@ import { CtaArrowButton } from './CtaArrowButton';
 import { IgnoreRulesSection } from './IgnoreRulesSection';
 import { SystemDiagnosticsSection } from './SystemDiagnosticsSection';
 import { SystemSettingsHub } from './SystemSettingsHub';
+import { BatchSchedulesPanel } from './BatchSchedulesPanel';
 import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
 import type { SettingsRouteSection } from '../workbenchRoutes';
 
@@ -202,56 +202,6 @@ const FIELD_GROUPS: Array<{ id: string; title: string; keys: string[] }> = [
 ];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-const SCHEDULE_INTERVAL_PRESETS: Array<{ value: number; label: string }> = [
-  { value: 15, label: '每隔 15 分钟' },
-  { value: 30, label: '每隔 30 分钟' },
-  { value: 60, label: '每隔 1 小时' },
-  { value: 120, label: '每隔 2 小时' },
-  { value: 180, label: '每隔 3 小时' },
-  { value: 240, label: '每隔 4 小时' },
-  { value: 360, label: '每隔 6 小时' },
-  { value: 720, label: '每隔 12 小时' },
-  { value: 1440, label: '每天执行一次（24 小时）' },
-];
-
-function computeNextScheduleBadge(timeStr: string, intervalMinutes = 60): string {
-  const match = /^(\d{1,2}):(\d{2})$/.exec((timeStr || '').trim());
-  if (!match) return `今日 ${timeStr || '08:00'}`;
-  const hh = Number(match[1]);
-  const mm = Number(match[2]);
-  const mins = Math.max(1, Math.min(1440, Math.round(intervalMinutes || 60)));
-  const now = new Date();
-  const dayStart = new Date(now);
-  dayStart.setHours(hh, mm, 0, 0);
-
-  let target: Date;
-  if (mins >= 1440) {
-    target = dayStart.getTime() > now.getTime() ? dayStart : new Date(dayStart.getTime() + 86400_000);
-  } else if (now.getTime() < dayStart.getTime()) {
-    target = dayStart;
-  } else {
-    const stepMs = mins * 60_000;
-    const steps = Math.floor((now.getTime() - dayStart.getTime()) / stepMs) + 1;
-    const candidate = new Date(dayStart.getTime() + steps * stepMs);
-    if (
-      candidate.getFullYear() === now.getFullYear() &&
-      candidate.getMonth() === now.getMonth() &&
-      candidate.getDate() === now.getDate()
-    ) {
-      target = candidate;
-    } else {
-      target = new Date(dayStart);
-      target.setDate(target.getDate() + 1);
-    }
-  }
-  const sameDay =
-    target.getFullYear() === now.getFullYear() &&
-    target.getMonth() === now.getMonth() &&
-    target.getDate() === now.getDate();
-  const dayLabel = sameDay ? '今日' : '明日';
-  return `${dayLabel} ${String(target.getHours()).padStart(2, '0')}:${String(target.getMinutes()).padStart(2, '0')}`;
-}
 
 function sameSortedStrings(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
@@ -1298,113 +1248,18 @@ export function WorkbenchSettingsPanel({
       </section>
       )}
 
-      {/* Section 2B: Batch Jobs (Linked Schedule State - Dedicated /tasks/schedules) */}
+      {/* Section 2B: Dedicated Schedule Orchestration Console (/tasks/schedules) */}
       {effectiveShowSchedule && (
-      <section
-        id="settings-batch"
-        className="glass-panel scroll-mt-32"
-        aria-label="批量任务"
-      >
-        <div className="px-6 sm:px-8 py-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-1">
-              <h3 className="wb-subtitle">批量任务</h3>
-              <p className="wb-meta">
-                配置每日首次执行时间与执行间隔（按当天扫描青云 <span className="wb-mono">ppf/new/mm/dd/</span> 并按对象标识去重缓存）；源 PDF 保持原位只读，比对结果写入 <span className="wb-mono">pdf-verify/</span>。
-              </p>
-            </div>
-            <span className={`wb-badge ${scheduleEnabled ? 'wb-badge-brand' : ''}`}>
-              {scheduleEnabled ? '定时已开启' : '定时已关闭'}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 pt-1">
-            <GlassRadioGroup
-              ariaLabel="定时调度开关"
-              value={scheduleEnabled ? 'ON' : 'OFF'}
-              onChange={(val) => setScheduleEnabled(val === 'ON')}
-              options={[
-                { value: 'ON', label: '定时已开启' },
-                { value: 'OFF', label: '定时已关闭' },
-              ]}
-            />
-
-            <label
-              className={`wb-meta flex items-center gap-2.5 transition-opacity ${
-                scheduleEnabled ? 'opacity-100' : 'opacity-55'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5 text-ink-500" />
-              <span>首次执行时间</span>
-              <input
-                type="time"
-                disabled={!scheduleEnabled}
-                value={scheduleTime}
-                onChange={(event) => setScheduleTime(event.target.value)}
-                className="wb-input wb-num h-9 px-3"
-              />
-            </label>
-
-            <label
-              className={`wb-meta flex items-center gap-2.5 transition-opacity ${
-                scheduleEnabled ? 'opacity-100' : 'opacity-55'
-              }`}
-            >
-              <span>执行间隔</span>
-              <select
-                aria-label="批量任务执行间隔"
-                disabled={!scheduleEnabled}
-                value={
-                  SCHEDULE_INTERVAL_PRESETS.some((p) => p.value === scheduleIntervalMinutes)
-                    ? String(scheduleIntervalMinutes)
-                    : 'custom'
-                }
-                onChange={(event) => {
-                  const raw = event.target.value;
-                  if (raw !== 'custom') {
-                    setScheduleIntervalMinutes(Number(raw));
-                  }
-                }}
-                className="wb-input h-9 px-3 pr-8"
-              >
-                {SCHEDULE_INTERVAL_PRESETS.map((preset) => (
-                  <option key={preset.value} value={String(preset.value)}>
-                    {preset.label}
-                  </option>
-                ))}
-                {!SCHEDULE_INTERVAL_PRESETS.some((p) => p.value === scheduleIntervalMinutes) && (
-                  <option value="custom">自定义 ({scheduleIntervalMinutes} 分钟)</option>
-                )}
-              </select>
-              <input
-                type="number"
-                aria-label="自定义执行间隔分钟"
-                min={1}
-                max={1440}
-                disabled={!scheduleEnabled}
-                value={scheduleIntervalMinutes}
-                onChange={(event) => {
-                  const val = Number(event.target.value);
-                  if (!Number.isNaN(val)) {
-                    setScheduleIntervalMinutes(Math.max(1, Math.min(1440, Math.round(val))));
-                  }
-                }}
-                className="wb-input wb-num h-9 w-[88px] px-2.5"
-                title="执行间隔（分钟，1–1440；1440 表示每天仅执行一次）"
-              />
-              <span className="text-[12.5px] text-ink-500">分钟</span>
-            </label>
-
-            {scheduleEnabled ? (
-              <span className="wb-badge wb-badge-brand wb-num">
-                下次自动触发 · {computeNextScheduleBadge(scheduleTime, scheduleIntervalMinutes)}
-              </span>
-            ) : (
-              <span className="wb-badge">已暂停自动触发</span>
-            )}
-          </div>
-        </div>
-      </section>
+        <BatchSchedulesPanel
+          scheduleEnabled={scheduleEnabled}
+          scheduleTime={scheduleTime}
+          scheduleIntervalMinutes={scheduleIntervalMinutes}
+          onChangeScheduleEnabled={setScheduleEnabled}
+          onChangeScheduleTime={setScheduleTime}
+          onChangeScheduleIntervalMinutes={setScheduleIntervalMinutes}
+          onGoToBatchJobs={onGoToBatchJobs}
+          onNavigatePath={onNavigatePath}
+        />
       )}
 
       {/* Section 3: Tolerance & Ignore Whitelist (Extracted dedicated component) */}
