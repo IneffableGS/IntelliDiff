@@ -505,10 +505,29 @@ function hasUnclosedParen(text: string): boolean {
   return opens > closes;
 }
 
+export function isDemoIllustrationPageText(text: string): boolean {
+  const s = text || '';
+  return (
+    /(?:【\s*利益演示\s*】|保单利益演示|投保举例|利益演示表|演示假设)/.test(s) &&
+    !/(?:个人保险合同|保险合同编号|保单合同号)/.test(s)
+  );
+}
+
+export function hasExplicitCoverRiskLabel(lines: string[]): boolean {
+  for (const raw of lines || []) {
+    const line = sanitizePdfText(raw);
+    if (!line || /[。？！；]/.test(line)) continue;
+    if (/(?:^|[\s|｜])(?:投保险种|主险产品)(?:[：:]|\s*$)/.test(line)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function cleanRiskCandidateText(raw: string): string {
   return sanitizePdfText(raw)
-    .replace(/^[：:\s|｜]+/, '')
-    .replace(/[。，、；.,;\s|｜]+$/, '')
+    .replace(/^[：:\s|｜《〈]+/, '')
+    .replace(/[。，、；.,;\s|｜》〉]+$/, '')
     .trim();
 }
 
