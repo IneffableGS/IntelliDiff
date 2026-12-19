@@ -169,7 +169,7 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
                   aria-checked={llmEnabled}
                   onClick={() => onToggleLlmEnabled(!llmEnabled)}
                   className={`wb-switch ${llmEnabled ? 'is-on' : ''}`}
-                  title="开启后由 Batch LLM 生成只读辅助分析，绝不改写确定性差异与裁定"
+                  title="默认开启：所有比对均调用 AI 基座进行兜底核对，完成后侧边差异栏展示全部差异结果"
                 >
                   <span className="wb-switch-knob" aria-hidden="true" />
                   <span>AI 辅助</span>
@@ -213,7 +213,7 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
                 aria-checked={llmEnabled}
                 onClick={() => onToggleLlmEnabled(!llmEnabled)}
                 className={`wb-switch ${llmEnabled ? 'is-on' : ''}`}
-                title="开启后由 Batch LLM 生成只读辅助分析，绝不改写确定性差异与裁定"
+                title="默认开启：所有比对均调用 AI 基座进行兜底核对，完成后侧边差异栏展示全部差异结果"
               >
                 <span className="wb-switch-knob" aria-hidden="true" />
                 <span>AI 辅助</span>
