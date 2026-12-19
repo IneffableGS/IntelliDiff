@@ -4,7 +4,7 @@
  *
  * Architecture:
  *  - Primary backend: Hardware-accelerated WebGL two-pass pipeline:
- *      Pass 1 (1024x576 offscreen FBO): Live animated sky clouds (dual-phase
+ *      Pass 1 (up to 3840x2160 4K offscreen FBO): Live animated sky clouds (dual-phase
  *        advection + soft FBM), 3-layer depth-occluded mountain mist,
  *        perspective-scaled lake water ripples strictly inside the water mask,
  *        subtle natural breathing radiance, and live right-to-left flying
@@ -61,6 +61,8 @@ export interface LoginSceneDiagnostics {
   effectiveFps: number;
   dpr: number;
   viewport: { width: number; height: number };
+  sceneResolution: { width: number; height: number };
+  canvasResolution: { width: number; height: number };
   cover: CoverTransform;
   cardRect: CardRectCss;
   bevelPx: number;
@@ -96,7 +98,7 @@ void main() {
 
 /**
  * Pass 1 Fragment Shader: Live Dynamic Oriental Shan-Shui Scene
- * Renders to 1024x576 offscreen FBO in exact native wallpaper coordinates.
+ * Renders to up to 3840x2160 (4K UHD) offscreen FBO in exact native wallpaper coordinates.
  */
 const SCENE_FS = `
 precision highp float;
@@ -130,7 +132,7 @@ float fbm(vec2 p) {
   float v = 0.0;
   float amp = 0.52;
   mat2 rot = mat2(0.82, 0.57, -0.57, 0.82);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 5; i++) {
     v += amp * vnoise(p);
     p = rot * p * 2.03 + vec2(17.1, 9.7);
     amp *= 0.5;
@@ -222,13 +224,14 @@ void main() {
     float perspY = mix(115.0, 38.0, sqrt(depth));
     float perspX = mix(24.0, 9.5, depth);
 
-    // 4 incommensurate wave components (periods ~8.5s to 14.5s)
+    // 4 incommensurate wave components (periods ~8.5s to 14.5s) + fine 4K capillary shimmer
     float w1 = sin(uv.y * perspY + uv.x * perspX + uTime * 0.72);
     float w2 = sin(uv.y * (perspY * 1.42) - uv.x * (perspX * 1.35) - uTime * 0.56 + 1.4);
     float w3 = cos(uv.y * (perspY * 0.68) + uv.x * (perspX * 0.72) + uTime * 0.44 + 2.7);
     float w4 = sin(uv.y * (perspY * 2.15) + uv.x * (perspX * 1.90) - uTime * 0.88 + 0.6);
+    float w5 = sin(uv.y * (perspY * 3.40) - uv.x * (perspX * 2.60) + uTime * 1.12 + 2.1);
 
-    float waveH = w1 * 0.42 + w2 * 0.30 + w3 * 0.18 + w4 * 0.10;
+    float waveH = w1 * 0.40 + w2 * 0.28 + w3 * 0.17 + w4 * 0.10 + w5 * 0.05;
     float waveV = cos(uv.y * (perspY * 0.95) - uv.x * (perspX * 0.60) + uTime * 0.52) * 0.65
                 + sin(uv.y * (perspY * 1.60) + uTime * 0.67) * 0.35;
 
@@ -292,7 +295,7 @@ void main() {
 `;
 
 const BIRD_FS = `
-precision mediump float;
+precision highp float;
 
 varying vec2 vTexUv;
 varying vec2 vSceneUv;
@@ -606,6 +609,9 @@ export class LandscapeLiquidGlassRenderer {
   private texBirdAtlas: WebGLTexture | null = null;
   private texSceneFbo: WebGLTexture | null = null;
   private sceneFbo: WebGLFramebuffer | null = null;
+  private sceneFboW = SCENE_NATIVE_WIDTH;
+  private sceneFboH = SCENE_NATIVE_HEIGHT;
+  private maxTextureSize = 4096;
 
   // Cached WebGL uniform/attrib locations
   private locScene: {
@@ -639,6 +645,8 @@ export class LandscapeLiquidGlassRenderer {
   private ctx2d: CanvasRenderingContext2D | null = null;
   private scene2dCanvas: HTMLCanvasElement | null = null;
   private scene2dCtx: CanvasRenderingContext2D | null = null;
+  private scene2dW = 1920;
+  private scene2dH = 1080;
   private brandOverlayCanvas: HTMLCanvasElement | null = null;
   private glassWorkCanvas: HTMLCanvasElement | null = null;
   private glassWorkCtx: CanvasRenderingContext2D | null = null;
@@ -719,6 +727,9 @@ export class LandscapeLiquidGlassRenderer {
         return;
       }
 
+      // Re-apply viewport backing size now that active backend & GPU limits are known
+      this.updateViewportSize();
+
       this.lastTickPerfMs = performance.now();
       this.lastRenderPerfMs = 0;
 
@@ -778,6 +789,10 @@ export class LandscapeLiquidGlassRenderer {
         this.avgFrameMs > 0 ? Number((1000 / Math.max(this.avgFrameMs, this.targetFrameIntervalMs)).toFixed(1)) : 0,
       dpr: this.dpr,
       viewport: { width: this.viewportW, height: this.viewportH },
+      sceneResolution: this.mode === 'canvas2d'
+        ? { width: this.scene2dW, height: this.scene2dH }
+        : { width: this.sceneFboW, height: this.sceneFboH },
+      canvasResolution: { width: this.canvas.width, height: this.canvas.height },
       cover: this.cover,
       cardRect: { ...this.lastCardRect },
       bevelPx: this.bevelPx,
@@ -859,17 +874,20 @@ export class LandscapeLiquidGlassRenderer {
     const rect = this.canvas.getBoundingClientRect();
     const cssW = Math.max(1, Math.round(rect.width || window.innerWidth || 1440));
     const cssH = Math.max(1, Math.round(rect.height || window.innerHeight || 900));
-    // Cap DPR at 1.5 for crisp visuals without excessive GPU fillrate on 4K displays
+    // Support full 4K UHD (3840x2160) physical pixel output on HiDPI/Retina/4K displays
     const rawDpr = window.devicePixelRatio || 1;
-    const cappedDpr = Math.min(rawDpr, this.mode === 'canvas2d' ? 1.25 : 1.5);
+    const maxDpr = this.mode === 'canvas2d' ? 1.5 : 2.0;
+    const maxDim = Math.min(SCENE_NATIVE_WIDTH, this.maxTextureSize);
+    const maxDprByRes = Math.min(maxDim / cssW, SCENE_NATIVE_HEIGHT / cssH);
+    const cappedDpr = Math.max(1, Math.min(rawDpr, maxDpr, Math.max(1, maxDprByRes)));
 
     this.viewportW = cssW;
     this.viewportH = cssH;
     this.dpr = cappedDpr;
     this.cover = computeCoverTransform(cssW, cssH, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
 
-    const targetW = Math.max(1, Math.round(cssW * cappedDpr));
-    const targetH = Math.max(1, Math.round(cssH * cappedDpr));
+    const targetW = Math.max(1, Math.min(maxDim, Math.round(cssW * cappedDpr)));
+    const targetH = Math.max(1, Math.min(SCENE_NATIVE_HEIGHT, Math.round(cssH * cappedDpr)));
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
@@ -947,8 +965,17 @@ export class LandscapeLiquidGlassRenderer {
       this.texBrandMask = createTexture2D(gl, this.brandMaskImg);
       this.texBirdAtlas = createTexture2D(gl, this.birdAtlasCanvas);
 
-      // Offscreen FBO at native 1024x576 scene resolution
-      this.texSceneFbo = createTexture2D(gl, null, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
+      // Offscreen FBO at native 4K (3840x2160), safely bounded by GPU MAX_TEXTURE_SIZE
+      const gpuMaxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096;
+      this.maxTextureSize = gpuMaxTex;
+      if (gpuMaxTex >= SCENE_NATIVE_WIDTH) {
+        this.sceneFboW = SCENE_NATIVE_WIDTH;
+        this.sceneFboH = SCENE_NATIVE_HEIGHT;
+      } else {
+        this.sceneFboW = Math.max(1024, Math.min(SCENE_NATIVE_WIDTH, gpuMaxTex));
+        this.sceneFboH = Math.round((this.sceneFboW * SCENE_NATIVE_HEIGHT) / SCENE_NATIVE_WIDTH);
+      }
+      this.texSceneFbo = createTexture2D(gl, null, this.sceneFboW, this.sceneFboH);
       this.sceneFbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
       gl.framebufferTexture2D(
@@ -1012,9 +1039,9 @@ export class LandscapeLiquidGlassRenderer {
       return;
     }
 
-    // ---- Pass 1A: Dynamic Landscape to 1024x576 FBO ----
+    // ---- Pass 1A: Dynamic Landscape to 4K Offscreen FBO ----
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
-    gl.viewport(0, 0, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
+    gl.viewport(0, 0, this.sceneFboW, this.sceneFboH);
     gl.disable(gl.BLEND);
 
     gl.useProgram(this.sceneProg);
@@ -1188,28 +1215,31 @@ export class LandscapeLiquidGlassRenderer {
 
     this.ctx2d = ctx;
 
+    this.scene2dW = 1920;
+    this.scene2dH = 1080;
+
     this.scene2dCanvas = document.createElement('canvas');
-    this.scene2dCanvas.width = SCENE_NATIVE_WIDTH;
-    this.scene2dCanvas.height = SCENE_NATIVE_HEIGHT;
+    this.scene2dCanvas.width = this.scene2dW;
+    this.scene2dCanvas.height = this.scene2dH;
     this.scene2dCtx = this.scene2dCanvas.getContext('2d', { alpha: false });
     if (!this.scene2dCtx) return false;
 
     // Build reusable crisp Brand Protection Overlay canvas (Logo + Calligraphy only)
     const bCanvas = document.createElement('canvas');
-    bCanvas.width = SCENE_NATIVE_WIDTH;
-    bCanvas.height = SCENE_NATIVE_HEIGHT;
+    bCanvas.width = this.scene2dW;
+    bCanvas.height = this.scene2dH;
     const bCtx = bCanvas.getContext('2d');
     if (bCtx) {
-      bCtx.drawImage(this.cleanBgImg, 0, 0, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
-      const baseImg = bCtx.getImageData(0, 0, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
+      bCtx.drawImage(this.cleanBgImg, 0, 0, this.scene2dW, this.scene2dH);
+      const baseImg = bCtx.getImageData(0, 0, this.scene2dW, this.scene2dH);
 
       const mCanvas = document.createElement('canvas');
-      mCanvas.width = SCENE_NATIVE_WIDTH;
-      mCanvas.height = SCENE_NATIVE_HEIGHT;
+      mCanvas.width = this.scene2dW;
+      mCanvas.height = this.scene2dH;
       const mCtx = mCanvas.getContext('2d');
       if (mCtx) {
-        mCtx.drawImage(this.brandMaskImg, 0, 0, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
-        const maskImg = mCtx.getImageData(0, 0, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
+        mCtx.drawImage(this.brandMaskImg, 0, 0, this.scene2dW, this.scene2dH);
+        const maskImg = mCtx.getImageData(0, 0, this.scene2dW, this.scene2dH);
         const bd = baseImg.data;
         const md = maskImg.data;
         for (let i = 0; i < bd.length; i += 4) {
@@ -1274,23 +1304,32 @@ export class LandscapeLiquidGlassRenderer {
 
     const t = this.simTimeSec;
 
-    // ---- Pass 1: Composite Live Dynamic Landscape on 1024x576 scene2dCanvas ----
+    // ---- Pass 1: Composite Live Dynamic Landscape on Hi-Res scene2dCanvas ----
+    const sw = this.scene2dW;
+    const sh = this.scene2dH;
+    const sx = sw / 1024;
+    const sy = sh / 576;
+    const srcImgW = this.cleanBgImg.naturalWidth || sw;
+    const srcImgH = this.cleanBgImg.naturalHeight || sh;
+
     sCtx.globalCompositeOperation = 'source-over';
     sCtx.globalAlpha = 1;
-    sCtx.drawImage(this.cleanBgImg, 0, 0, SCENE_NATIVE_WIDTH, SCENE_NATIVE_HEIGHT);
+    sCtx.imageSmoothingEnabled = true;
+    sCtx.imageSmoothingQuality = 'high';
+    sCtx.drawImage(this.cleanBgImg, 0, 0, sw, sh);
 
-    // 1. Subtle sky cloud wisps drifting right-to-left (upper sky y: 12..210)
+    // 1. Subtle sky cloud wisps drifting right-to-left
     sCtx.save();
     for (let i = 0; i < 5; i++) {
-      const span = SCENE_NATIVE_WIDTH + 440;
+      const span = sw + 440 * sx;
       const cx =
-        SCENE_NATIVE_WIDTH +
-        200 -
-        (((t * (6.2 + i * 1.4) + i * 245) % span) + span) % span;
-      const cy = 58 + i * 32 + Math.sin(t * 0.14 + i * 1.3) * 6;
-      const rx = 145 + (i % 3) * 52;
-      const ry = 26 + (i % 2) * 14;
-      const grad = sCtx.createRadialGradient(cx, cy, 8, cx, cy, rx);
+        sw +
+        200 * sx -
+        (((t * (6.2 + i * 1.4) * sx + i * 245 * sx) % span) + span) % span;
+      const cy = (58 + i * 32 + Math.sin(t * 0.14 + i * 1.3) * 6) * sy;
+      const rx = (145 + (i % 3) * 52) * sx;
+      const ry = (26 + (i % 2) * 14) * sy;
+      const grad = sCtx.createRadialGradient(cx, cy, 8 * sx, cx, cy, rx);
       grad.addColorStop(0, 'rgba(252, 254, 255, 0.16)');
       grad.addColorStop(0.55, 'rgba(244, 250, 255, 0.07)');
       grad.addColorStop(1, 'rgba(244, 250, 255, 0)');
@@ -1301,19 +1340,19 @@ export class LandscapeLiquidGlassRenderer {
     }
     sCtx.restore();
 
-    // 2. Multi-layer mountain valley mist ribbons (y: 265..445)
+    // 2. Multi-layer mountain valley mist ribbons
     sCtx.save();
     for (let i = 0; i < 6; i++) {
-      const layerSpeed = i < 3 ? 9.5 + i * 2.1 : 15.0 + (i - 3) * 2.8;
-      const span = SCENE_NATIVE_WIDTH + 520;
+      const layerSpeed = (i < 3 ? 9.5 + i * 2.1 : 15.0 + (i - 3) * 2.8) * sx;
+      const span = sw + 520 * sx;
       const mx =
-        SCENE_NATIVE_WIDTH +
-        240 -
-        (((t * layerSpeed + i * 210) % span) + span) % span;
-      const my = 295 + i * 26 + Math.sin(t * 0.22 + i * 1.7) * 5;
-      const rx = 180 + (i % 3) * 45;
-      const ry = 18 + (i % 2) * 9;
-      const grad = sCtx.createRadialGradient(mx, my, 6, mx, my, rx);
+        sw +
+        240 * sx -
+        (((t * layerSpeed + i * 210 * sx) % span) + span) % span;
+      const my = (295 + i * 26 + Math.sin(t * 0.22 + i * 1.7) * 5) * sy;
+      const rx = (180 + (i % 3) * 45) * sx;
+      const ry = (18 + (i % 2) * 9) * sy;
+      const grad = sCtx.createRadialGradient(mx, my, 6 * sx, mx, my, rx);
       grad.addColorStop(0, 'rgba(245, 250, 255, 0.22)');
       grad.addColorStop(0.6, 'rgba(238, 246, 255, 0.08)');
       grad.addColorStop(1, 'rgba(238, 246, 255, 0)');
@@ -1324,24 +1363,27 @@ export class LandscapeLiquidGlassRenderer {
     }
     sCtx.restore();
 
-    // 3. Lake water horizontal perspective ripple strips strictly below shoreline (y >= 464)
-    const waterTop = 466;
-    const stripH = 2;
-    for (let y = waterTop; y < SCENE_NATIVE_HEIGHT; y += stripH) {
-      const depth = (y - waterTop) / (SCENE_NATIVE_HEIGHT - waterTop);
+    // 3. Lake water horizontal perspective ripple strips strictly below shoreline
+    const waterTop = Math.round(466 * sy);
+    const stripH = Math.max(2, Math.round(2 * sy));
+    for (let y = waterTop; y < sh; y += stripH) {
+      const refY = y / sy;
+      const depth = (y - waterTop) / (sh - waterTop);
       const wave =
-        Math.sin(y * (0.28 - depth * 0.14) + t * 0.85) * 0.6 +
-        Math.cos(y * 0.16 - t * 0.58 + depth * 4.0) * 0.4;
-      const dx = wave * (0.5 + depth * 3.2);
+        Math.sin(refY * (0.28 - depth * 0.14) + t * 0.85) * 0.6 +
+        Math.cos(refY * 0.16 - t * 0.58 + depth * 4.0) * 0.4;
+      const dx = wave * (0.5 + depth * 3.2) * sx;
+      const srcY = (y / sh) * srcImgH;
+      const srcStripH = (stripH / sh) * srcImgH;
       sCtx.drawImage(
         this.cleanBgImg,
         0,
-        y,
-        SCENE_NATIVE_WIDTH,
-        stripH,
+        srcY,
+        srcImgW,
+        srcStripH,
         dx,
         y,
-        SCENE_NATIVE_WIDTH,
+        sw,
         stripH
       );
     }
@@ -1351,10 +1393,10 @@ export class LandscapeLiquidGlassRenderer {
       if (b.u < -0.10 || b.u > 1.10) continue;
       const col = Math.floor(b.wingFrame) % SPRITE_COLS;
       const row = b.species === 'crane' ? 0 : 1;
-      const dw = b.widthU * SCENE_NATIVE_WIDTH;
-      const dh = b.heightV * SCENE_NATIVE_HEIGHT;
-      const dx = b.u * SCENE_NATIVE_WIDTH;
-      const dy = b.v * SCENE_NATIVE_HEIGHT;
+      const dw = b.widthU * sw;
+      const dh = b.heightV * sh;
+      const dx = b.u * sw;
+      const dy = b.v * sh;
 
       sCtx.save();
       sCtx.globalAlpha = b.alpha;
@@ -1432,10 +1474,10 @@ export class LandscapeLiquidGlassRenderer {
 
     srcCtx.drawImage(
       this.scene2dCanvas,
-      Math.max(0, u0 * SCENE_NATIVE_WIDTH),
-      Math.max(0, v0 * SCENE_NATIVE_HEIGHT),
-      Math.max(1, uSpan * SCENE_NATIVE_WIDTH),
-      Math.max(1, vSpan * SCENE_NATIVE_HEIGHT),
+      Math.max(0, u0 * sw),
+      Math.max(0, v0 * sh),
+      Math.max(1, uSpan * sw),
+      Math.max(1, vSpan * sh),
       0,
       0,
       srcW,
