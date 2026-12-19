@@ -7,8 +7,8 @@
  * across all viewport sizes, aspect ratios, zoom levels, and DPR values.
  */
 
-export const SCENE_NATIVE_WIDTH = 1024;
-export const SCENE_NATIVE_HEIGHT = 576;
+export const SCENE_NATIVE_WIDTH = 3840;
+export const SCENE_NATIVE_HEIGHT = 2160;
 
 export interface CoverTransform {
   /** Scale factor applied to native image dimensions to cover the viewport. */
@@ -288,7 +288,7 @@ export function evaluateBirdFlocks(tSec: number): BirdFrameState[] {
   // Primary crane flock: start near original composition (leader u ≈ 0.65 at t = 0)
   // so cranes are immediately recognizable & glide smoothly leftward across the glass card!
   const craneSpan = 1.62;
-  const craneSpeed = craneSpan / CRANE_FLIGHT_PERIOD_SEC; // ~0.0368 UV/sec (~38px/sec on 1024px)
+  const craneSpeed = craneSpan / CRANE_FLIGHT_PERIOD_SEC; // ~0.0368 UV/sec (~141px/sec at 4K 3840px)
   const craneStartU = 0.64;
 
   for (const b of PRIMARY_CRANE_FLOCK) {
@@ -324,7 +324,7 @@ export function evaluateBirdFlocks(tSec: number): BirdFrameState[] {
     const dv = Math.cos(tSec * b.bobFreq + b.phase) * b.bobAmp * b.bobFreq;
     const tiltRad = Math.max(-0.14, Math.min(0.14, dv * 12.0));
 
-    // Base crane dimensions in wallpaper UV space (1024x576 aspect 16:9)
+    // Base crane dimensions in wallpaper UV space (3840x2160 4K aspect 16:9)
     const widthU = 0.037 * b.scale;
     const heightV = widthU * (SCENE_NATIVE_WIDTH / SCENE_NATIVE_HEIGHT) * 0.86;
 
