@@ -44,6 +44,8 @@ interface AcceptanceAnalyticsSectionProps {
   activeFilter: LedgerActiveFilterState;
   onApplyFilter: (patch: LedgerInPlaceFilterPatch) => void;
   onGoToBatchJobs?: () => void;
+  onGoToLedger?: () => void;
+  standalone?: boolean;
   onLoadingChange?: (loading: boolean) => void;
 }
 
@@ -81,8 +83,11 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
   activeFilter,
   onApplyFilter,
   onGoToBatchJobs,
+  onGoToLedger,
+  standalone = false,
   onLoadingChange,
 }) => {
+  const isExpanded = standalone ? true : expanded;
   const [overview, setOverview] = useState<AnalyticsOverviewPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -283,9 +288,9 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
               className={`wb-btn-ghost h-8 px-3 text-[13px] inline-flex items-center gap-1 shrink-0 ${
                 trackSelected ? 'text-brand-700 font-semibold' : 'text-brand-700'
               }`}
-              title={`在下方台账中筛选${title}记录`}
+              title={standalone ? `下钻至验收台账查看${title}记录` : `在下方台账中筛选${title}记录`}
             >
-              <span>{trackSelected ? '已筛选此轨道' : '筛选此轨道'}</span>
+              <span>{standalone ? '下钻查看明细' : trackSelected ? '已筛选此轨道' : '筛选此轨道'}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -729,6 +734,16 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 lg:border-l border-border-subtle/75 lg:pl-4">
+          {onGoToLedger && standalone && (
+            <button
+              type="button"
+              onClick={onGoToLedger}
+              className="wb-btn-secondary"
+            >
+              <span>前往验收台账</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
           {onGoToBatchJobs && (
             <button
               type="button"
@@ -739,20 +754,22 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={onToggleExpanded}
-            aria-expanded={expanded}
-            aria-controls="ledger-deep-analytics-panel"
-            className={`wb-btn-secondary ${expanded ? 'is-active' : ''}`}
-          >
-            <span>{expanded ? '收起深度分析' : '展开深度分析'}</span>
-            <ChevronDown
-              className={`w-4 h-4 transition-transform duration-200 ${
-                expanded ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
+          {!standalone && (
+            <button
+              type="button"
+              onClick={onToggleExpanded}
+              aria-expanded={isExpanded}
+              aria-controls="ledger-deep-analytics-panel"
+              className={`wb-btn-secondary ${isExpanded ? 'is-active' : ''}`}
+            >
+              <span>{isExpanded ? '收起深度分析' : '展开深度分析'}</span>
+              <ChevronDown
+                className={`w-4 h-4 transition-transform duration-200 ${
+                  isExpanded ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          )}
         </div>
       </div>
 
@@ -760,8 +777,8 @@ export const AcceptanceAnalyticsSection: React.FC<AcceptanceAnalyticsSectionProp
       <div
         id="ledger-deep-analytics-panel"
         aria-label="深度质量分析区"
-        aria-hidden={!expanded}
-        className={`wb-collapse-panel ${expanded ? 'is-open' : ''}`}
+        aria-hidden={!isExpanded}
+        className={`wb-collapse-panel ${isExpanded ? 'is-open' : ''}`}
       >
         <div className="wb-collapse-inner space-y-5 pt-1">
           {/* Row A: Left Manual Track vs Right Batch object-storage Track */}
