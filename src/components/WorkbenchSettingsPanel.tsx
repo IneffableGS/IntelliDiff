@@ -6,18 +6,20 @@ import {
   Eye,
   EyeOff,
   Loader2,
-  Plus,
   RotateCcw,
+  ShieldCheck,
   X,
 } from 'lucide-react';
-import { IgnoreRule, IgnoreRuleType } from '../types/contract';
+import { IgnoreRule } from '../types/contract';
 import { BatchEmailAttachmentSummary, BatchJob } from '../types/batch';
 import { apiJson } from '../utils/api';
 import { CORE_FIELD_OPTIONS, defaultCoreFieldKeys } from '../utils/coreFields';
+import { isProtectedFieldKey } from '../utils/ignoreRules';
 import { AuditLogsModal } from './AuditLogsModal';
 import { BatchEmailAttachmentSummaryCard } from './BatchEmailAttachmentSummaryCard';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import { CtaArrowButton } from './CtaArrowButton';
+import { IgnoreRulesSection } from './IgnoreRulesSection';
 import { SystemDiagnosticsSection } from './SystemDiagnosticsSection';
 import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
 import type { SettingsRouteSection } from '../workbenchRoutes';
@@ -307,20 +309,6 @@ export function WorkbenchSettingsPanel({
   const [recipientError, setRecipientError] = useState<string | null>(null);
 
   const [ignoreRules, setIgnoreRules] = useState<IgnoreRule[]>([]);
-  const [addRuleOpen, setAddRuleOpen] = useState(false);
-  const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
-  const [ruleType, setRuleType] = useState<IgnoreRuleType>('field');
-  const [ruleName, setRuleName] = useState('');
-  const [rulePrefix, setRulePrefix] = useState('');
-  const [ruleFieldKey, setRuleFieldKey] = useState('');
-  const [rulePage, setRulePage] = useState('1');
-  const [ruleX1, setRuleX1] = useState('0.05');
-  const [ruleY1, setRuleY1] = useState('0.05');
-  const [ruleX2, setRuleX2] = useState('0.95');
-  const [ruleY2, setRuleY2] = useState('0.18');
-  const [ruleTol, setRuleTol] = useState('1.0');
-  const [ruleReason, setRuleReason] = useState('');
-  const [ruleSaving, setRuleSaving] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -823,93 +811,13 @@ export function WorkbenchSettingsPanel({
     }
   };
 
-  const reloadRules = async () => {
+  const reloadRules = useCallback(async () => {
     const res = await apiJson<{ data?: { items?: IgnoreRule[] } }>('/api/v1/ignore-rules');
     if (res.response.ok && res.data?.data?.items) {
       setIgnoreRules(res.data.data.items);
       onIgnoreRulesChanged?.();
     }
-  };
-
-  const handleAddIgnoreRule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setRuleSaving(true);
-    setError(null);
-    try {
-      const payload =
-        ruleType === 'field'
-          ? {
-              ruleType: 'field',
-              name: ruleName.trim() || `字段豁免 · ${ruleFieldKey.trim()}`,
-              templatePrefix: rulePrefix.trim(),
-              fieldKey: ruleFieldKey.trim(),
-              reason: ruleReason.trim() || '预期合理字段变化',
-            }
-          : {
-              ruleType: 'region',
-              name: ruleName.trim() || `区域豁免 · P.${rulePage || 'ALL'}`,
-              templatePrefix: rulePrefix.trim(),
-              page: rulePage.trim() ? Number(rulePage) : null,
-              x1: Number(ruleX1),
-              y1: Number(ruleY1),
-              x2: Number(ruleX2),
-              y2: Number(ruleY2),
-              tolerance: Number(ruleTol),
-              reason: ruleReason.trim() || '坐标区域容差豁免',
-            };
-      const { response, data } = await apiJson<{ error?: { message?: string } }>(
-        '/api/v1/ignore-rules',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }
-      );
-      if (!response.ok) {
-        throw new Error(data?.error?.message || '新增白名单规则失败');
-      }
-      setRuleName('');
-      setRuleFieldKey('');
-      setRuleReason('');
-      setAddRuleOpen(false);
-      await reloadRules();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '新增白名单规则失败');
-    } finally {
-      setRuleSaving(false);
-    }
-  };
-
-  const handleToggleRule = async (rule: IgnoreRule) => {
-    setError(null);
-    const { response, data } = await apiJson<{ error?: { message?: string } }>(
-      `/api/v1/ignore-rules/${rule.id}`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !rule.enabled }),
-      }
-    );
-    if (!response.ok) {
-      setError(data?.error?.message || '切换规则状态失败');
-      return;
-    }
-    await reloadRules();
-  };
-
-  const handleDeleteRule = async (id: string) => {
-    setError(null);
-    const { response, data } = await apiJson<{ error?: { message?: string } }>(
-      `/api/v1/ignore-rules/${id}`,
-      { method: 'DELETE' }
-    );
-    if (!response.ok) {
-      setError(data?.error?.message || '删除白名单规则失败');
-      return;
-    }
-    setConfirmDeleteRuleId(null);
-    await reloadRules();
-  };
+  }, [onIgnoreRulesChanged]);
 
   const openAudit = () => {
     if (onOpenAuditLogs) onOpenAuditLogs();
@@ -949,7 +857,8 @@ export function WorkbenchSettingsPanel({
       case 'rules':
         return {
           title: '核验规则',
-          subtitle: '集中治理默认关注的核心业务字段与字段/坐标区域忽略白名单，变更实时写入操作审计。',
+          subtitle:
+            '集中治理 PDF 单份核验、验收台账与批量跑批默认关注的核心业务字段及字段/坐标区域忽略白名单，变更实时写入操作审计。',
         };
       case 'schedules':
         return {
@@ -1034,11 +943,67 @@ export function WorkbenchSettingsPanel({
         />
       )}
 
+      {/* 4-Cell KPI Overview Strip on dedicated Rules route (Parity with PDF & Multi-Format pages) */}
+      {routeSection === 'rules' && (() => {
+        const enabledRules = ignoreRules.filter((r) => r.enabled).length;
+        const fieldRulesCount = ignoreRules.filter((r) => r.ruleType === 'field').length;
+        const regionRulesCount = ignoreRules.filter((r) => r.ruleType === 'region').length;
+        const coreSixSelected = CORE_SIX_FIELD_KEYS.filter((k) => focusFields.includes(k)).length;
+        return (
+          <section className="glass-panel rounded-none" aria-label="核验规则概览">
+            <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4">
+              <div className="wb-hairline-cell px-5 py-4 space-y-1">
+                <div className="wb-meta">默认关注字段</div>
+                <div className="wb-kpi-value wb-num text-[21px] text-ink-900">
+                  {focusFields.length}
+                  <span className="wb-meta font-normal ml-1.5">/ {CORE_FIELD_OPTIONS.length} 项</span>
+                </div>
+                <div className="wb-meta wb-num text-[12px]">
+                  含核心 6 项中的 {coreSixSelected} 项
+                </div>
+              </div>
+
+              <div className="wb-hairline-cell px-5 py-4 space-y-1">
+                <div className="wb-meta">容差与忽略白名单</div>
+                <div className="wb-kpi-value wb-num text-[21px] text-ink-900">
+                  {enabledRules}
+                  <span className="wb-meta font-normal ml-1.5">/ {ignoreRules.length} 条启用</span>
+                </div>
+                <div className="wb-meta wb-num text-[12px]">
+                  字段级 {fieldRulesCount} · 坐标区域 {regionRulesCount}
+                </div>
+              </div>
+
+              <div className="wb-hairline-cell px-5 py-4 space-y-1">
+                <div className="wb-meta">高风险硬护栏</div>
+                <div className="wb-kpi-value text-[18px] text-ink-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-success shrink-0" />
+                  <span>Fail-Closed 生效</span>
+                </div>
+                <div className="wb-meta text-[12px]">
+                  11 类金额/日期/印章/极性差异不可豁免
+                </div>
+              </div>
+
+              <div className="wb-hairline-cell px-5 py-4 space-y-1">
+                <div className="wb-meta">保存与生效机制</div>
+                <div className="text-[14px] font-semibold text-ink-900 pt-0.5">
+                  分区独立生效
+                </div>
+                <div className="wb-meta text-[12px]">
+                  关注字段需底部保存 · 白名单即时生效
+                </div>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* Section 1: Default Focus Fields (2x2 Hairline Semantic Grid, Zero Checkmarks) */}
       {effectiveShowFields && (
       <section
         id="settings-fields"
-        className="glass-panel scroll-mt-32"
+        className="glass-panel rounded-none scroll-mt-32"
         aria-label="默认关注字段"
       >
         <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4">
@@ -1048,9 +1013,10 @@ export function WorkbenchSettingsPanel({
               <span className="wb-badge wb-badge-brand wb-num">
                 已选 {focusFields.length} / {CORE_FIELD_OPTIONS.length} 项
               </span>
+              <span className="wb-badge">修改后需点击底部保存</span>
             </div>
             <p className="wb-meta">
-              作为手工归档默认勾选与批量终验重点核查字段；单次归档时仍可临时调整。
+              作用于 PDF 单份核验、验收台账归档与批量跑批重点核查；取消勾选不会解除高风险硬护栏，单次归档时仍可临时调整。
             </p>
           </div>
 
@@ -1107,73 +1073,110 @@ export function WorkbenchSettingsPanel({
         )}
 
         {/* 2x2 Hairline Grid without nested boxes */}
-        <div className="grid grid-cols-1 md:grid-cols-2 border-t border-border-strong/75">
-          {FIELD_GROUPS.map((group, idx) => {
-            const options = group.keys
-              .map((k) => fieldOptionMap.get(k))
-              .filter((o): o is NonNullable<typeof o> => Boolean(o));
-            const filtered = normalizedQuery
-              ? options.filter(
-                  (o) =>
-                    o.fieldLabel.toLowerCase().includes(normalizedQuery) ||
-                    o.fieldKey.toLowerCase().includes(normalizedQuery)
-                )
-              : options;
-            const selectedInGroup = options.filter((o) => focusFields.includes(o.fieldKey)).length;
-            const allInGroupSelected = selectedInGroup === options.length;
-            const borderCls = [
-              idx >= 2 ? 'md:border-t md:border-border-strong/75' : '',
-              idx % 2 === 1 ? 'md:border-l md:border-border-strong/75' : '',
-              idx > 0 ? 'max-md:border-t max-md:border-border-strong/75' : '',
-            ]
-              .filter(Boolean)
-              .join(' ');
+        {(() => {
+          const totalMatches = normalizedQuery
+            ? CORE_FIELD_OPTIONS.filter(
+                (o) =>
+                  o.fieldLabel.toLowerCase().includes(normalizedQuery) ||
+                  o.fieldKey.toLowerCase().includes(normalizedQuery)
+              ).length
+            : CORE_FIELD_OPTIONS.length;
 
+          if (normalizedQuery && totalMatches === 0) {
             return (
-              <div key={group.id} className={`px-6 sm:px-8 py-5 space-y-3.5 ${borderCls}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="wb-card-title text-[14.5px] text-ink-900">
-                      {group.title}
-                    </span>
-                    <span className="wb-num text-[12.5px] text-ink-500">
-                      {selectedInGroup}/{options.length}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => toggleGroupFields(group.keys)}
-                    className="wb-meta text-[12.5px] text-brand-700 hover:text-brand-600 transition-colors"
-                  >
-                    {allInGroupSelected ? '取消本组' : '全选本组'}
-                  </button>
-                </div>
-
-                {filtered.length === 0 ? (
-                  <p className="wb-meta text-[12.5px] text-ink-400">当前搜索词在本组无匹配字段</p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {filtered.map((option) => {
-                      const on = focusFields.includes(option.fieldKey);
-                      return (
-                        <button
-                          key={option.fieldKey}
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() => toggleField(option.fieldKey)}
-                          className={`wb-field-chip ${on ? 'is-selected' : ''}`}
-                          title={`${option.fieldLabel} (${option.fieldKey})`}
-                        >
-                          {option.fieldLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+              <div className="border-t border-border-strong/75 px-6 sm:px-8 py-8 text-center space-y-2">
+                <p className="wb-meta text-[13px]">
+                  未找到包含「<span className="text-ink-900 font-medium">{fieldQuery.trim()}</span>」的核心字段
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setFieldQuery('')}
+                  className="wb-btn-secondary h-8 px-3 text-[12px]"
+                >
+                  清空搜索
+                </button>
               </div>
             );
-          })}
-        </div>
+          }
+
+          return (
+            <div className="grid grid-cols-1 md:grid-cols-2 border-t border-border-strong/75">
+              {FIELD_GROUPS.map((group, idx) => {
+                const options = group.keys
+                  .map((k) => fieldOptionMap.get(k))
+                  .filter((o): o is NonNullable<typeof o> => Boolean(o));
+                const filtered = normalizedQuery
+                  ? options.filter(
+                      (o) =>
+                        o.fieldLabel.toLowerCase().includes(normalizedQuery) ||
+                        o.fieldKey.toLowerCase().includes(normalizedQuery)
+                    )
+                  : options;
+                const selectedInGroup = options.filter((o) => focusFields.includes(o.fieldKey)).length;
+                const allInGroupSelected = selectedInGroup === options.length;
+                const borderCls = [
+                  idx >= 2 ? 'md:border-t md:border-border-strong/75' : '',
+                  idx % 2 === 1 ? 'md:border-l md:border-border-strong/75' : '',
+                  idx > 0 ? 'max-md:border-t max-md:border-border-strong/75' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+
+                return (
+                  <div key={group.id} className={`px-6 sm:px-8 py-5 space-y-3.5 ${borderCls}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="wb-card-title text-[14.5px] text-ink-900">
+                          {group.title}
+                        </span>
+                        <span className="wb-num text-[12.5px] text-ink-500">
+                          {selectedInGroup}/{options.length}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupFields(group.keys)}
+                        className="wb-meta text-[12.5px] text-brand-700 hover:text-brand-600 transition-colors"
+                      >
+                        {allInGroupSelected ? '取消本组' : '全选本组'}
+                      </button>
+                    </div>
+
+                    {filtered.length === 0 ? (
+                      <p className="wb-meta text-[12.5px] text-ink-400">本组无匹配项</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {filtered.map((option) => {
+                          const on = focusFields.includes(option.fieldKey);
+                          const isCoreSix = CORE_SIX_FIELD_KEYS.includes(option.fieldKey);
+                          const isProtected = isProtectedFieldKey(option.fieldKey);
+                          return (
+                            <button
+                              key={option.fieldKey}
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() => toggleField(option.fieldKey)}
+                              className={`wb-field-chip inline-flex items-center gap-1.5 ${on ? 'is-selected' : ''}`}
+                              title={`${option.fieldLabel} (${option.fieldKey})${isCoreSix ? ' · 核心 6 项' : ''}${isProtected ? ' · 受高风险硬护栏保护，不可豁免' : ''}`}
+                            >
+                              <span>{option.fieldLabel}</span>
+                              {isCoreSix && (
+                                <span className="text-[12px] opacity-70">核心</span>
+                              )}
+                              {!isCoreSix && isProtected && (
+                                <span className="text-[12px] opacity-65">护栏</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
       </section>
       )}
 
@@ -1286,269 +1289,9 @@ export function WorkbenchSettingsPanel({
       </section>
       )}
 
-      {/* Section 3: Tolerance & Ignore Whitelist (Rules First + Collapsible Add Form + 2-Step Delete) */}
+      {/* Section 3: Tolerance & Ignore Whitelist (Extracted dedicated component) */}
       {effectiveShowWhitelist && (
-      <section
-        id="settings-whitelist"
-        className="glass-panel wb-sheet-pad space-y-5 scroll-mt-32"
-        aria-label="容差与忽略白名单"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1.5">
-            <h3 className="wb-subtitle flex flex-wrap items-center gap-2.5">
-              <span>容差与忽略白名单</span>
-              <span className="wb-badge wb-badge-brand wb-num">
-                {ignoreRules.filter((r) => r.enabled).length} / {ignoreRules.length} 条启用
-              </span>
-            </h3>
-            <p className="wb-meta">
-              命中的低风险差异将降级标为「已豁免」，不计入阻断/不一致判定，并保留审计追溯（高风险数值/金额/日期/比例/否定词/印章/签名/QR 不可豁免）。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAddRuleOpen((prev) => !prev)}
-            aria-expanded={addRuleOpen}
-            className={addRuleOpen ? 'wb-btn-secondary' : 'wb-btn-primary'}
-          >
-            {addRuleOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-            <span>{addRuleOpen ? '收起新增表单' : '新增白名单规则'}</span>
-          </button>
-        </div>
-
-        {/* Collapsible Add Rule Form (On-Demand) */}
-        <div
-          className={`wb-collapse-panel ${addRuleOpen ? 'is-open' : ''}`}
-          aria-hidden={!addRuleOpen}
-        >
-          <div className="wb-collapse-inner px-1 pb-1">
-            <form
-              onSubmit={handleAddIgnoreRule}
-              className="wb-glass-well p-4 sm:p-5 space-y-4 text-[14px]"
-            >
-              <div className="flex flex-wrap items-center gap-3">
-                <GlassRadioGroup
-                  ariaLabel="忽略规则类型"
-                  value={ruleType}
-                  onChange={(val) => setRuleType(val)}
-                  options={[
-                    { value: 'field', label: '字段级忽略' },
-                    { value: 'region', label: '坐标区域容差' },
-                  ]}
-                />
-                <input
-                  type="text"
-                  value={ruleName}
-                  onChange={(e) => setRuleName(e.target.value)}
-                  placeholder="规则名称（可选）"
-                  className="wb-input flex-1 min-w-[160px]"
-                />
-                <input
-                  type="text"
-                  value={rulePrefix}
-                  onChange={(e) => setRulePrefix(e.target.value)}
-                  placeholder="模板/险种前缀（留空=全局）"
-                  className="wb-input flex-1 min-w-[170px]"
-                />
-              </div>
-
-              {ruleType === 'field' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    required={addRuleOpen}
-                    value={ruleFieldKey}
-                    onChange={(e) => setRuleFieldKey(e.target.value)}
-                    placeholder="字段名 / 文本关键字（如 PrintTime、流水号）"
-                    className="wb-input"
-                  />
-                  <input
-                    type="text"
-                    value={ruleReason}
-                    onChange={(e) => setRuleReason(e.target.value)}
-                    placeholder="豁免理由说明"
-                    className="wb-input"
-                  />
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      value={rulePage}
-                      onChange={(e) => setRulePage(e.target.value)}
-                      placeholder="页码(0=全)"
-                      className="wb-input wb-num"
-                      title="适用页码，0 或留空为全部页面"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={1}
-                      value={ruleX1}
-                      onChange={(e) => setRuleX1(e.target.value)}
-                      placeholder="x1"
-                      className="wb-input wb-num"
-                      title="归一化左边界 x1 (0..1)"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={1}
-                      value={ruleY1}
-                      onChange={(e) => setRuleY1(e.target.value)}
-                      placeholder="y1"
-                      className="wb-input wb-num"
-                      title="归一化上边界 y1 (0..1)"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={1}
-                      value={ruleX2}
-                      onChange={(e) => setRuleX2(e.target.value)}
-                      placeholder="x2"
-                      className="wb-input wb-num"
-                      title="归一化右边界 x2 (0..1)"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={1}
-                      value={ruleY2}
-                      onChange={(e) => setRuleY2(e.target.value)}
-                      placeholder="y2"
-                      className="wb-input wb-num"
-                      title="归一化下边界 y2 (0..1)"
-                    />
-                    <input
-                      type="number"
-                      step="0.05"
-                      min={0}
-                      max={1}
-                      value={ruleTol}
-                      onChange={(e) => setRuleTol(e.target.value)}
-                      placeholder="容差(0~1)"
-                      className="wb-input wb-num"
-                      title="区域内相似度偏差阈值 (1.0=完全忽略)"
-                    />
-                  </div>
-                  <input
-                    type="text"
-                    value={ruleReason}
-                    onChange={(e) => setRuleReason(e.target.value)}
-                    placeholder="区域豁免理由（如：电子签章动态生成时间戳区块）"
-                    className="wb-input w-full"
-                  />
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAddRuleOpen(false)}
-                  className="wb-btn-ghost"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={ruleSaving || (ruleType === 'field' && !ruleFieldKey.trim())}
-                  className="wb-btn-primary"
-                >
-                  {ruleSaving ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Plus className="w-3.5 h-3.5" />
-                  )}
-                  <span>确认新增规则</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-
-        {/* Active Rules Front-and-Center */}
-        {ignoreRules.length === 0 ? (
-          <div className="wb-glass-well px-5 py-8 text-center space-y-1.5">
-            <p className="wb-meta font-medium text-ink-800">暂无容差或忽略白名单规则</p>
-            <p className="wb-meta text-[13px]">
-              点击右上角「新增白名单规则」配置，或在对比验证与验收台账中一键加入豁免。
-            </p>
-          </div>
-        ) : (
-          <div className="border border-border-strong/75 divide-y divide-border-subtle max-h-80 overflow-y-auto">
-            {ignoreRules.map((rule) => {
-              const confirming = confirmDeleteRuleId === rule.id;
-              return (
-                <div
-                  key={rule.id}
-                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-surface-0/26 hover:bg-surface-0/42 transition-colors"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="wb-badge wb-badge-brand">
-                        {rule.ruleType === 'field' ? '字段' : '区域'}
-                      </span>
-                      <span className="wb-card-title text-[14px] text-ink-900">{rule.name}</span>
-                      {rule.templatePrefix && (
-                        <span className="wb-badge wb-num">前缀：{rule.templatePrefix}</span>
-                      )}
-                      <span className="wb-mono text-[12.5px] text-ink-600">
-                        {rule.ruleType === 'field'
-                          ? `关键字：${rule.fieldKey}`
-                          : `P.${rule.page || '全'} (${rule.x1?.toFixed(2)},${rule.y1?.toFixed(2)})~(${rule.x2?.toFixed(2)},${rule.y2?.toFixed(2)}) · 容差 ${rule.tolerance}`}
-                      </span>
-                    </div>
-                    {rule.reason && <p className="wb-meta text-[13px] truncate">{rule.reason}</p>}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleRule(rule)}
-                      className={rule.enabled ? 'wb-chip wb-chip-active' : 'wb-chip'}
-                    >
-                      {rule.enabled ? '已启用' : '已停用'}
-                    </button>
-                    {confirming ? (
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteRule(rule.id)}
-                          className="wb-btn-danger h-8 px-2.5 text-[12px]"
-                        >
-                          确认删除?
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteRuleId(null)}
-                          className="wb-btn-ghost h-8 px-2 text-[12px]"
-                        >
-                          取消
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteRuleId(rule.id)}
-                        className="wb-btn-danger-ghost h-8 px-2.5 text-[12px]"
-                        title="删除规则"
-                      >
-                        删除
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+        <IgnoreRulesSection rules={ignoreRules} onReload={reloadRules} />
       )}
 
       {/* Section 4: Alerts & Push (Default Expanded Smooth Accordion + Smart Validation) */}
