@@ -346,8 +346,6 @@ interface RealPdfDualViewerProps {
   aiAuditMap: Record<number, AiPageAuditState>;
   onSelectDiff: (id: string) => void;
   onRecognizeSinglePage?: (pageNumber: number) => void;
-  onVerifySinglePage: (pageNumber: number) => void;
-  onOneClickVerify: () => void;
   onSaveVerificationRecord?: () => void;
   onGoToRecords?: () => void;
   onQuickExempt?: (draft: QuickExemptDraft) => Promise<void>;
@@ -486,8 +484,6 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   aiAuditMap,
   onSelectDiff,
   onRecognizeSinglePage: _onRecognizeSinglePage,
-  onVerifySinglePage,
-  onOneClickVerify,
   onSaveVerificationRecord,
   onGoToRecords,
   onQuickExempt: _onQuickExempt,
@@ -1059,30 +1055,6 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={ocrInProgress.active || Boolean(aiAuditMap[currentPage]?.loading)}
-                onClick={() => void onVerifySinglePage(currentPage)}
-                className="wb-btn-secondary h-10"
-                title={`对当前第 ${currentPage} 页执行识别与核对`}
-              >
-                {aiAuditMap[currentPage]?.loading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                ) : null}
-                <span>本页核对</span>
-              </button>
-              <button
-                type="button"
-                disabled={ocrInProgress.active}
-                onClick={() => void onOneClickVerify()}
-                className={`h-10 ${verifyDone ? 'wb-btn-secondary' : 'wb-btn-primary'}`}
-                title="对整份文档逐页识别并核对"
-              >
-                {ocrInProgress.active ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                ) : null}
-                <span>全部页核对</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => onSaveVerificationRecord?.()}
                 className={`h-10 ${verifyDone ? 'wb-btn-primary' : 'wb-btn-secondary'}`}
                 title={
@@ -1349,7 +1321,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                   </div>
                 ) : (
                   <p className="px-3 py-8 text-center wb-meta">
-                    上传基准与目标文档后，将在此实时呈现各阶段解析、分析与比对过程。
+                    上传基准与目标文档后，将在此实时呈现各阶段解析、比对与 AI 基座兜底核对过程，完成后展示全部差异结果。
                   </p>
                 )
               ) : visibleCards.length === 0 ? (
