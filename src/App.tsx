@@ -87,6 +87,7 @@ import {
   mapEngineCoreChecksToThreeWay,
   resolveArchiveIdentityPayload,
   resolveCompareVerdictDisplay,
+  shouldShowSidebarDiffPanel,
 } from './utils/pdfCompareHelpers';
 import { RealPdfDualViewer } from './components/RealPdfDualViewer';
 import { MultiFormatWorkbench } from './components/MultiFormatWorkbench';
@@ -317,7 +318,6 @@ export default function App() {
   const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
   const [activeComparePage, setActiveComparePage] = useState<number>(1);
   const [compareDurationMs, setCompareDurationMs] = useState<number | null>(null);
-  const [verifySettled, setVerifySettled] = useState(false);
   const [latestAuditLog, setLatestAuditLog] = useState<{
     action: string;
     actor: string;
@@ -731,10 +731,8 @@ export default function App() {
       setEngineElapsedSec(0);
       setEngineProgressText('');
       setEngineProgress(null);
-      setVerifySettled(false);
       return;
     }
-    setVerifySettled(false);
     const token = engineToken.current + 1;
     engineToken.current = token;
     setEnginePhase('running');
@@ -996,7 +994,7 @@ export default function App() {
       setDoc(parsed);
       setSlot({ phase: 'done', percent: 100 });
       // 上传后不做自动 OCR：PRODUCT.md 仅允许纯图片页“可走”浏览器 Tesseract，
-      // 识别由「本页核对 / 全部页核对 / 识别本页图像」显式触发。
+      // 全量比对默认由后端引擎与 AI 基座自动完成兜底核对；单页视觉识别可按需触发。
     } catch (err) {
       const message =
         err instanceof Error ? `${failureLabel}: ${err.message}` : failureLabel;
@@ -1059,268 +1057,6 @@ export default function App() {
       setOcrError(
         err instanceof Error ? err.message : '页面本地 OCR 识别失败'
       );
-    } finally {
-      setOcrInProgress({ active: false, current: 0, total: 0, label: '' });
-    }
-  };
-
-  const handleBatchRecognizePending = async () => {
-    setOcrError(null);
-    const queue: Array<{
-      side: 'old' | 'new';
-      pageNumber: number;
-      doc: UploadedPdfDoc;
-    }> = [];
-
-    // Force all contract pages (vector + image), not image-only pending pages.
-    if (oldPdf) {
-      for (const pg of oldPdf.pages) {
-        queue.push({ side: 'old', pageNumber: pg.pageNumber, doc: oldPdf });
-      }
-    }
-    if (newPdf) {
-      for (const pg of newPdf.pages) {
-        queue.push({ side: 'new', pageNumber: pg.pageNumber, doc: newPdf });
-      }
-    }
-
-    if (queue.length === 0) return;
-
-    const batchTotal = queue.length;
-    let completedCount = 0;
-    const failedPages: string[] = [];
-    const dedupResultsByImage = new Map<string, VisionPageRecognitionResult>();
-
-    setOcrInProgress({
-      active: true,
-      current: 0,
-      total: batchTotal,
-      label: '正在启动内置本地 OCR 全页识别',
-    });
-
-    try {
-      const { renderPdfPageToBase64Image } = await import('./utils/pdfBrowser');
-
-      // 复用可靠的原生文字层，仅为缺失或乱码的页面运行本地 OCR。
-      for (let index = queue.length - 1; index >= 0; index -= 1) {
-        const item = queue[index];
-        const pageEl = item.doc.pages.find((p) => p.pageNumber === item.pageNumber)?.elements;
-        if (pageHasReliableVectorText(pageEl)) {
-          const vectorRes = await recognizePdfPageLocally(item.doc, item.pageNumber);
-          if (item.side === 'old') {
-            setOldPdf((prev) =>
-              prev ? applyVisionResultToDoc(prev, item.pageNumber, vectorRes) : prev
-            );
-          } else {
-            setNewPdf((prev) =>
-              prev ? applyVisionResultToDoc(prev, item.pageNumber, vectorRes) : prev
-            );
-          }
-          completedCount += 1;
-          setOcrInProgress((st) => ({ ...st, current: completedCount }));
-          queue.splice(index, 1);
-        }
-      }
-      if (queue.length === 0) {
-        return;
-      }
-
-      for (const item of queue) {
-        try {
-          setOcrInProgress({
-            active: true,
-            current: completedCount,
-            total: batchTotal,
-            label: `本地 OCR 识别 ${item.side === 'old' ? '旧' : '新'}P.${item.pageNumber}`,
-          });
-
-          const { base64 } = await renderPdfPageToBase64Image(
-            item.doc.arrayBuffer,
-            item.pageNumber
-          );
-          let ocrRes = dedupResultsByImage.get(base64);
-          if (ocrRes) {
-            ocrRes = { ...ocrRes, pageNumber: item.pageNumber };
-          } else {
-            ocrRes = await recognizePdfPageLocally(
-              item.doc,
-              item.pageNumber,
-              (statusText) =>
-                setOcrInProgress({
-                  active: true,
-                  current: completedCount,
-                  total: batchTotal,
-                  label: `${item.side === 'old' ? '旧' : '新'}P.${item.pageNumber}: ${statusText}`,
-                })
-            );
-            dedupResultsByImage.set(base64, ocrRes);
-          }
-
-          if (ocrRes.modelUsed) {
-            const tag = ocrRes.providerUsed
-              ? `${ocrRes.providerUsed} (${ocrRes.modelUsed})`
-              : ocrRes.modelUsed;
-            setUsedVisionModels((prev) =>
-              prev.includes(tag) ? prev : [...prev, tag]
-            );
-          }
-
-          if (item.side === 'old') {
-            setOldPdf((prev) =>
-              prev
-                ? applyVisionResultToDoc(prev, item.pageNumber, ocrRes!)
-                : prev
-            );
-          } else {
-            setNewPdf((prev) =>
-              prev
-                ? applyVisionResultToDoc(prev, item.pageNumber, ocrRes!)
-                : prev
-            );
-          }
-          completedCount += 1;
-          setOcrInProgress((st) => ({ ...st, current: completedCount }));
-        } catch (localErr) {
-          failedPages.push(
-            `${item.side === 'old' ? '旧' : '新'}第${item.pageNumber}页`
-          );
-          if (failedPages.length === 1) {
-            setOcrError(
-              localErr instanceof Error ? localErr.message : String(localErr)
-            );
-          }
-        }
-      }
-
-      if (failedPages.length > 0) {
-        setOcrError(
-          `已完成 ${completedCount}/${batchTotal} 页本地 OCR 识别；以下页面未完成：${failedPages.join('、')}`
-        );
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : '批量本地 OCR 识别中途发生异常';
-      setOcrError(
-        completedCount > 0
-          ? `已成功识别 ${completedCount}/${batchTotal} 页，后续暂停：${msg}`
-          : msg
-      );
-    } finally {
-      setOcrInProgress({ active: false, current: 0, total: 0, label: '' });
-    }
-  };
-
-  const runLocalPageAuditWithElements = (
-    pageNumber: number,
-    oldEl: PageComparableElements,
-    newEl: PageComparableElements
-  ) => {
-    const cmp = comparePageElements(pageNumber, oldEl, newEl, parsedData);
-    const hasBlocker = cmp.diffs.some((d) => d.severity === 'blocker');
-    const verdict = hasBlocker ? 'CRITICAL_DIFF' : 'NEEDS_REVIEW';
-    setAiAuditMap((prev) => ({
-      ...prev,
-      [pageNumber]: {
-        loading: false,
-        result: {
-          pageNumber,
-          verdict,
-          summary:
-            cmp.diffCount === 0
-              ? `本地规则预审完成：第 ${pageNumber} 页（${cmp.sectionName}）共比对 ${cmp.comparableCount} 个结构化要素。整页图像待复核。`
-              : `本地规则预审发现第 ${pageNumber} 页（${cmp.sectionName}）存在 ${cmp.diffCount} 项要素级差异，请重点核查目标文档对应内容。`,
-          keyFindings:
-            cmp.diffs.length > 0
-              ? cmp.diffs
-                  .slice(0, 8)
-                  .map(
-                    (d) =>
-                      `[${d.category}] ${d.elementLabel}：基准「${d.oldValue}」vs 目标「${d.newValue}」`
-                  )
-              : [
-                  `已核对键值对 ${Math.max(oldEl.keyValues.length, newEl.keyValues.length)} 项、表格 ${Math.max(oldEl.tables.length, newEl.tables.length)} 张，未发现异常。`,
-                ],
-          templateFixSuggestion:
-            cmp.diffs.length > 0
-              ? `核对目标文档第 ${pageNumber} 页（${cmp.sectionName}）涉及差异内容的排版、数据映射或导出配置。`
-              : '页图 AI 能力已关闭，未覆盖的图像要素待复核。',
-          providerUsed: '本地规则预审引擎',
-          modelUsed: 'Rule Audit',
-        },
-      },
-    }));
-    setLiveAiTimeline((prev) => [
-      ...prev,
-      {
-        id: `tl-local-page-audit-${pageNumber}-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        stage: 'page_audit',
-        stageLabel: `第 ${pageNumber} 页规则预审`,
-        role: 'deterministic_engine',
-        engine: 'browser_rule_audit',
-        verdict,
-        summary:
-          cmp.diffCount === 0
-            ? `第 ${pageNumber} 页本地规则预审完成（共 ${cmp.comparableCount} 项结构化要素，页图待复核）`
-            : `第 ${pageNumber} 页本地规则预审发现 ${cmp.diffCount} 项要素差异，页图待复核`,
-        adopted: true,
-        adoptionReason: '页级 AI 复核已暂停，由前端规则执行结构化要素预审',
-      },
-    ]);
-  };
-
-  const handleVerifySinglePage = async (pageNumber: number) => {
-    await handleRecognizeSinglePage(pageNumber);
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
-    const oldEl = oldPdfRef.current?.pages.find((p) => p.pageNumber === pageNumber)?.elements;
-    const newEl = newPdfRef.current?.pages.find((p) => p.pageNumber === pageNumber)?.elements;
-    if (!oldEl || !newEl) return;
-    runLocalPageAuditWithElements(pageNumber, oldEl, newEl);
-    setVerifySettled(true);
-  };
-
-  const handleOneClickVerify = async () => {
-    // 全部页核对 = 全页识别后逐页 audit，与本页核对同一编排；不再走合包 one_click 场景。
-    setOcrError(null);
-    await handleBatchRecognizePending();
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
-    const latestOld = oldPdfRef.current;
-    const latestNew = newPdfRef.current;
-    const maxPages = Math.max(
-      latestOld?.pageCount ?? 0,
-      latestNew?.pageCount ?? 0,
-      0
-    );
-    if (maxPages === 0) return;
-    setOcrInProgress({
-      active: true,
-      current: 0,
-      total: maxPages,
-      label: '正在逐页语义核对',
-    });
-    try {
-      for (let page = 1; page <= maxPages; page += 1) {
-        const oldEl = latestOld?.pages.find((p) => p.pageNumber === page)
-          ?.elements;
-        const newEl = latestNew?.pages.find((p) => p.pageNumber === page)
-          ?.elements;
-        setOcrInProgress({
-          active: true,
-          current: page,
-          total: maxPages,
-          label: `正在语义核对第 ${page} 页`,
-        });
-        if (oldEl && newEl) {
-          runLocalPageAuditWithElements(page, oldEl, newEl);
-        }
-      }
-      setVerifySettled(true);
-    } catch (err) {
-      setOcrError(err instanceof Error ? err.message : '全部页核对失败');
     } finally {
       setOcrInProgress({ active: false, current: 0, total: 0, label: '' });
     }
@@ -2030,7 +1766,7 @@ export default function App() {
               ? `${(compareDurationMs / 1000).toFixed(1)}s`
               : `${compareDurationMs}ms`;
           })();
-          const verifyDone = verifySettled && !ocrInProgress.active;
+          const verifyDone = shouldShowSidebarDiffPanel(enginePhase, engineTask) && !ocrInProgress.active;
           const scrollTo = (id: string) => {
             document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           };
@@ -2204,8 +1940,6 @@ export default function App() {
                   onActivePageChange={setActiveComparePage}
                   onSelectDiff={(id) => setSelectedDiffId(id)}
                   onRecognizeSinglePage={handleRecognizeSinglePage}
-                  onVerifySinglePage={handleVerifySinglePage}
-                  onOneClickVerify={handleOneClickVerify}
                   onSaveVerificationRecord={handleQuickSaveRecordClick}
                   onGoToRecords={() => openLedger('records')}
                   onQuickExempt={handleQuickExempt}
