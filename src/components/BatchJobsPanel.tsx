@@ -338,6 +338,7 @@ export function BatchJobsPanel({
     getDefaultEndTimeInTimezone('Asia/Shanghai')
   );
   const [manualEndIs24, setManualEndIs24] = useState<boolean>(false);
+  const [manualRangeExpanded, setManualRangeExpanded] = useState<boolean>(false);
 
 
   const load = useCallback(async () => {
@@ -971,15 +972,38 @@ export function BatchJobsPanel({
         </div>
       </header>
 
-      {/* Manual Batch Scan Time-Range Configuration Bar */}
-      <section aria-label="手动跑批时间范围配置" className="glass-panel p-5 sm:p-6 space-y-4">
-        <div className="space-y-1">
-          <h3 className="wb-card-title">手动跑批扫描时间范围</h3>
+      {/* Manual Batch Scan Time-Range Configuration Bar (Collapsible so KPI + Queue stay above the fold) */}
+      <section aria-label="手动跑批时间范围配置" className="glass-panel rounded-none px-5 sm:px-6 py-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <span className="wb-card-title text-[14.5px] text-ink-900">手动跑批扫描窗口</span>
+            <span className={`wb-badge wb-num ${manualTimeValidation.valid ? 'wb-badge-brand' : 'wb-badge-danger'}`}>
+              {manualTimeValidation.valid ? manualTimeValidation.summary : manualTimeValidation.error}
+            </span>
+            <span className="wb-meta text-[12.5px] hidden md:inline">
+              全量重比范围内保单并独立归档
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setManualRangeExpanded((prev) => !prev)}
+            aria-expanded={manualRangeExpanded || !manualTimeValidation.valid}
+            className="wb-btn-secondary h-8 px-3 text-[12.5px] inline-flex items-center gap-1.5 shrink-0"
+          >
+            <span>{manualRangeExpanded || !manualTimeValidation.valid ? '收起时间范围' : '自定义时间范围'}</span>
+            {manualRangeExpanded || !manualTimeValidation.valid ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </button>
+        </div>
+
+        {(manualRangeExpanded || !manualTimeValidation.valid) && (
+        <div className="space-y-4 pt-3 border-t border-border-subtle">
           <p className="wb-meta text-ink-600">
             按业务日期与左闭右开时间窗口精准扫描青云对象存储文件，手动执行将强制重新对比范围内全部保单（不跳过历史已核对记录），并独立归档新记录；定时跑批的增量去重与跨批补齐机制保持不变。
           </p>
-        </div>
-
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <label className="space-y-1.5 block">
             <span className="wb-meta font-medium text-ink-800 flex items-center gap-1">
@@ -1119,6 +1143,8 @@ export function BatchJobsPanel({
             </button>
           </div>
         </div>
+        </div>
+        )}
       </section>
 
       {/* Module 2: 4-Cell Running KPI Strip + 1.75fr / 1fr Trend & Distribution Row */}
@@ -1214,87 +1240,38 @@ export function BatchJobsPanel({
         </div>
       </section>
 
-      {/* Module 3: Scheduled Orchestration & Runtime Infrastructure Well */}
+      {/* Module 3: Compact Orchestration Status Ribbon (Full schedule console lives in /tasks/schedules) */}
       {health && (
         <section
           aria-label="定时调度与执行底座"
-          className="glass-panel p-5 sm:p-6 space-y-3"
+          className="glass-panel rounded-none px-5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-              <span className="wb-card-title text-ink-900">定时调度与执行底座</span>
-              <span className={`wb-badge ${health.scheduleEnabled ? 'wb-badge-success' : ''}`}>
-                {health.scheduleEnabled ? `定时已开启 · 每天 ${health.scheduleTime || health.cron || '—'}` : '定时已关闭'}
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <span className="wb-meta font-medium text-ink-800">定时调度</span>
+            <span className={`wb-badge ${health.scheduleEnabled ? 'wb-badge-success' : ''}`}>
+              {health.scheduleEnabled ? `已开启 · ${health.scheduleTime || health.cron || '—'}` : '已暂停'}
+            </span>
+            {health.scheduleEnabled && nextScheduledLabel && (
+              <span className="wb-badge wb-badge-brand wb-num">
+                下次触发 · {nextScheduledLabel}
               </span>
-              {health.scheduleEnabled && nextScheduledLabel && (
-                <span className="wb-badge wb-badge-brand wb-num">
-                  下次自动触发 · {nextScheduledLabel}（到点生成任务）
-                </span>
-              )}
-              {health.workerMode && (
-                <span className="wb-badge">
-                  {health.workerMode === 'process_pool'
-                    ? `独立子进程池 · ${health.concurrency ?? 2} 并发 · ${health.itemTimeoutSeconds ?? 300}s 超时隔离`
-                    : `线程池执行器 · ${health.concurrency ?? 2} 并发`}
-                </span>
-              )}
-            </div>
-            {onGoToSettings ? (
-              <CtaArrowButton label="配置调度策略" onClick={onGoToSettings} />
-            ) : (
-              <span className="wb-meta">请在「系统设置」中修改定时与扫描前缀</span>
+            )}
+            <span className={`wb-badge ${batchReady ? 'wb-badge-success' : 'wb-badge-warning'}`}>
+              {batchReady ? '执行底座就绪' : '执行底座待检查'}
+            </span>
+            {health.workerMode && (
+              <span className="wb-meta text-[12.5px] hidden sm:inline">
+                {health.workerMode === 'process_pool'
+                  ? `进程池 ${health.concurrency ?? 2} 并发`
+                  : `线程池 ${health.concurrency ?? 2} 并发`}
+              </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-border-subtle/75 pt-2.5 wb-meta text-[13px]">
-            {health.pipelineMode === 'QINGCLOUD_LOCAL' ? (
-              <>
-                <span className="inline-flex items-center gap-1.5">
-                  基准文档（青云）：
-                  <span className={`wb-badge ${health.s3Configured ? 'wb-badge-success' : 'wb-badge-warning'}`}>
-                    {health.s3Configured ? '已配置' : '未配置'}
-                  </span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  目标文档（本地目录）：
-                  <span className={`wb-badge ${health.vendorPdfDirReady ? 'wb-badge-success' : 'wb-badge-warning'}`}>
-                    {health.vendorPdfDirReady ? '已就绪' : '目录不可用'}
-                  </span>
-                </span>
-              </>
-            ) : health.pipelineMode === 'QINGCLOUD_ORACLE' ? (
-              <>
-                <span className="inline-flex items-center gap-1.5">
-                  基准文档（青云）：
-                  <span className={`wb-badge ${health.s3Configured ? 'wb-badge-success' : 'wb-badge-warning'}`}>
-                    {health.s3Configured ? '已配置' : '未配置'}
-                  </span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  目标文档（Oracle）：
-                  <span
-                    className={`wb-badge ${
-                      health.oracleConfigured && health.oracleDriverAvailable
-                        ? 'wb-badge-success'
-                        : 'wb-badge-warning'
-                    }`}
-                  >
-                    {!health.oracleDriverAvailable
-                      ? '缺少驱动'
-                      : health.oracleConfigured
-                        ? '已配置'
-                        : '未配置'}
-                  </span>
-                </span>
-              </>
-            ) : (
-              <>
-                <span>
-                  扫描前缀：<span className="wb-mono text-ink-800">{health.scanPrefix?.trim() ? health.scanPrefix : '（按当天）'}</span>
-                </span>
-                <span>存储契约：比对结果 JSON 仅写入 Qingstore</span>
-              </>
-            )}
-          </div>
+          {onGoToSettings ? (
+            <CtaArrowButton label="管理定时调度" onClick={onGoToSettings} />
+          ) : (
+            <span className="wb-meta text-[12.5px]">前往「调度管理」调整定时策略</span>
+          )}
         </section>
       )}
 
