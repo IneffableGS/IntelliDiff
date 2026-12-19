@@ -170,6 +170,7 @@ _PROGRESS_STAGE_LABELS: dict[str, str] = {
     "visual_verify": "OCR 像素级视觉复核",
     "visual_compare": "全页配准与局部视觉比对",
     "finalize": "核验结论与核心字段生成",
+    "llm_assist": "AI 基座兜底核对",
 }
 
 
