@@ -15,6 +15,9 @@ FIELD_KEYS = {
         'BenefitScope', 'Exclusions', 'PayoutFormula', 'DisclaimerNote', 'VersionOrFiling',
         'BenefitTableSummary',
     }),
+    'generic_doc': frozenset({
+        'DocumentDiffSummary',
+    }),
 }
 STATUSES = frozenset({'MATCH', 'OLD_MATCH_XML_ONLY', 'NEW_MATCH_XML_ONLY', 'XML_ONLY',
                       'BOTH_DIFF', 'OLD_PLATFORM_DIFF', 'NEW_PLATFORM_ERR'})

@@ -82,3 +82,20 @@ def test_all_match_core_fields_still_trigger_matrix_ai_review(scene_server):
     assert final["aiUsed"] is True
     assert final["aiTrace"]["status"] == "succeeded"
     assert len(business(events)) == 2
+
+
+def test_generic_doc_and_empty_core_checks_still_invoke_ai_base(scene_server):
+    _state, events = scene_server
+    result = run_batch_llm_assist(
+        [{"id": "DIFF-0001", "risk": "high", "diffType": "text"}],
+        policy_id="generic_doc",
+        core_checks=[],
+    )
+    assert result["status"] == "completed"
+    assert len(result["aiCalls"]) == 1
+    assert result["aiCalls"][0]["status"] == "succeeded"
+    assert len(business(events)) == 1
+    sent = assert_matrix_http(business(events)[0])
+    assert sent["documentType"] == "generic_doc"
+    assert sent["checks"][0]["fieldKey"] == "DocumentDiffSummary"
+    assert sent["checks"][0]["status"] == "BOTH_DIFF"
