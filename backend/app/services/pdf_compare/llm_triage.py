@@ -113,14 +113,29 @@ def run_batch_llm_assist(
 ) -> dict[str, Any]:
     """Review changed core fields as a read-only supplement to the detector."""
     from app.services import model_scene
-    from app.services.ai_matrix import FIELD_KEYS, MatrixInput, different_policy_numbers
+    from app.services.ai_matrix import FIELD_KEYS, MatrixInput, MatrixRow, different_policy_numbers
 
     cfg = normalize_llm_assist_config(config)
     all_rows = [row for row in (core_checks or []) if isinstance(row, dict)]
     non_match_rows = [row for row in all_rows if row.get("status") != "MATCH"]
     selected_rows = non_match_rows if non_match_rows else all_rows
     matrix = MatrixInput.from_core_checks(policy_id, selected_rows)
-    effective_max_rows = max(cfg["maxBatchSize"], len(FIELD_KEYS.get(policy_id, ())))
+    if not matrix.rows or policy_id not in FIELD_KEYS:
+        high_cnt = sum(1 for d in diffs if isinstance(d, dict) and d.get("risk") == "high")
+        summary_old = f"基准文档确定性比对完成（文档类型 {policy_id}，总差异 {len(diffs)} 处）"
+        summary_new = f"目标文档确定性比对完成（高风险 {high_cnt} 处，总差异 {len(diffs)} 处）"
+        matrix = MatrixInput(
+            "generic_doc",
+            (
+                MatrixRow(
+                    "DocumentDiffSummary",
+                    summary_old,
+                    summary_new,
+                    "BOTH_DIFF" if diffs else "MATCH",
+                ),
+            ),
+        )
+    effective_max_rows = max(cfg["maxBatchSize"], len(FIELD_KEYS.get(matrix.document_type, ())))
     started = time.monotonic()
     called_at = datetime.now(timezone.utc).isoformat()
     status = "completed"
@@ -153,21 +168,6 @@ def run_batch_llm_assist(
                 error_code="policy_identity_conflict",
                 error_message=reason,
                 failure_stage="precheck",
-            )
-        elif not matrix.rows or policy_id not in FIELD_KEYS:
-            status = "skipped_no_complex_diffs"
-            reason = (
-                f"当前文档类型（{policy_id}）无核心字段矩阵定义，未触发矩阵 AI 复核"
-                if policy_id not in FIELD_KEYS
-                else "当前任务无可供矩阵 AI 复核的核心字段"
-            )
-            model_scene.record_ai_event(
-                stage="matrix_review",
-                status="skipped",
-                input_summary=f"文档类型 {policy_id}，差异 {len(diffs)} 条，可用核心字段 0 项",
-                adopted=False,
-                adoption_reason=reason,
-                error_code="skipped_no_complex_diffs",
             )
         elif client is None and not model_scene.configured():
             status = "degraded_unconfigured"
@@ -316,4 +316,3 @@ def annotate_controlled_semantic_hints(
         primary = diff_by_id.get(str(card.get("primaryDiffId") or ""))
         if primary and primary.get("llmSemanticHint"):
             card["llmSemanticHint"] = dict(primary["llmSemanticHint"])
-

@@ -114,7 +114,7 @@ def test_audit_c1_policy_contract_and_generic_doc_never_crash_with_active_llm() 
     )
     assert res_gen["status"] == "succeeded"
     assert res_gen["verdict"] == "存在异常"
-    assert res_gen["llmAssist"]["status"] == "skipped_no_complex_diffs"
+    assert res_gen["llmAssist"]["status"] == "degraded_error"
 
 
 def test_audit_c3_h1_h4_h5_m5_product_manual_ascii_parens_whitespace_footer_and_routing() -> None:

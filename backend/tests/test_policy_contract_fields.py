@@ -245,11 +245,129 @@ def test_grid_box_bank_account_extraction() -> None:
     assert masked_acc["status"] == "MATCH"
 
 
+
+
+def test_cover_page_missing_risk_name_does_not_fallback_and_strips_book_title_marks() -> None:
+    old_pages = [
+        (
+            3,
+            "\n".join(
+                [
+                    "个人保险合同",
+                    "保单验真&时空保单",
+                    "保险合同编号： 8808128327101488 投保险种",
+                    "瑞众福临门（少儿3.0版）年金保险（分红型）",
+                    "投保人姓名： 陈一",
+                    "被保险人姓名： 陈小八",
+                    "瑞众人寿保险有限责任公司签章",
+                ]
+            ),
+        ),
+        (
+            6,
+            "险种名称 基本保险金额 每期保险费 保险期间 交费年期\n"
+            "瑞众福临门（少儿3.0版）年金保险（分红型） RMB1345.10 RMB10000.00 终身 至18周岁",
+        ),
+        (
+            28,
+            "\n".join(
+                [
+                    "【利益演示】",
+                    "被保险人：小瑞，男，10周岁",
+                    "投保产品：《瑞众福临门（少儿3.0版）年金保险（分红型）》",
+                    "保单利益演示：采用保证利益演示和红利利益演示两档，详见如下案例。",
+                ]
+            ),
+        ),
+    ]
+    # New PDF: Page 3 has 投保险种 label but NO product name underneath;
+    # later pages still have Page 6 schedule table, Page 7 cash value table, and Page 28 【利益演示】.
+    new_pages = [
+        (
+            3,
+            "\n".join(
+                [
+                    "个人保险合同",
+                    "保单验真&时空保单",
+                    "保险合同编号： 8808128327101488 投保险种",
+                    "投保人姓名： 陈一",
+                    "被保险人姓名： 陈小八",
+                    "瑞众人寿保险有限责任公司签章",
+                ]
+            ),
+        ),
+        (
+            6,
+            "险种名称 基本保险金额 每期保险费 保险期间 交费年期\n"
+            "瑞众福临门（少儿3.0版）年金保险（分红型） RMB1345.10 RMB10000.00 终身 至18周岁",
+        ),
+        (
+            7,
+            "保险合同编号：8808128327101488 险种名称：瑞众福临门（少儿3.0版）年金保险（分红型）",
+        ),
+        (
+            28,
+            "\n".join(
+                [
+                    "【利益演示】",
+                    "被保险人：小瑞，男，10周岁",
+                    "投保产品：《瑞众福临门（少儿3.0版）年金保险（分红型）》",
+                    "保单利益演示：采用保证利益演示和红利利益演示两档，详见如下案例。",
+                ]
+            ),
+        ),
+    ]
+
+    checks, _, _, _ = extract_policy_core_checks(
+        policy_no="8808128327101488",
+        old_pages=old_pages,
+        new_pages=new_pages,
+    )
+    risk = _check_map(checks)["RiskName"]
+    assert risk["oldPdfValue"] == "瑞众福临门（少儿3.0版）年金保险（分红型）"
+    assert risk["newPdfValue"] == ""
+    assert risk["newPage"] == 3
+    assert risk["status"] == "NEW_PLATFORM_ERR"
+
+    # Book title marks 《》 must be stripped both in extraction and canonicalization
+    assert (
+        canonicalize_policy_field_value("RiskName", "《瑞众福临门（少儿3.0版）年金保险（分红型）》")
+        == "瑞众福临门（少儿3.0版）年金保险（分红型）"
+    )
+    book_checks, _, _, _ = extract_policy_core_checks(
+        policy_no="8808128327101488",
+        old_pages=[(3, "投保险种：《瑞众福临门（少儿3.0版）年金保险（分红型）》")],
+        new_pages=[(3, "投保险种：瑞众福临门（少儿3.0版）年金保险（分红型）")],
+    )
+    book_risk = _check_map(book_checks)["RiskName"]
+    assert book_risk["oldPdfValue"] == "瑞众福临门（少儿3.0版）年金保险（分红型）"
+    assert book_risk["newPdfValue"] == "瑞众福临门（少儿3.0版）年金保险（分红型）"
+    assert book_risk["status"] == "MATCH"
+
+    # Demo illustration page must never supply RiskName even when no cover page exists
+    demo_checks, _, _, _ = extract_policy_core_checks(
+        policy_no="8808128327101488",
+        old_pages=[
+            (
+                28,
+                "【利益演示】\n被保险人：小瑞，男，10周岁\n投保产品：《瑞众福临门（少儿3.0版）年金保险（分红型）》",
+            )
+        ],
+        new_pages=[
+            (
+                6,
+                "险种名称 基本保险金额\n瑞众福临门（少儿3.0版）年金保险（分红型） RMB1345.10",
+            )
+        ],
+    )
+    assert _check_map(demo_checks)["RiskName"]["oldPdfValue"] == ""
+    assert _check_map(demo_checks)["RiskName"]["newPdfValue"] == "瑞众福临门（少儿3.0版）年金保险（分红型）"
+
+
 if __name__ == "__main__":
     test_pay_intv_years_bnf_and_valid_date_semantic_parity()
     test_bnf_table_multi_beneficiary_order_independent_and_canonicalization()
     test_cover_page_stacked_risk_name_and_spaced_cjk_labels()
     test_grid_box_bank_account_extraction()
+    test_cover_page_missing_risk_name_does_not_fallback_and_strips_book_title_marks()
     print("ALL PYTHON POLICY CONTRACT TESTS PASSED")
-
-
