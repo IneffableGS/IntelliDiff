@@ -15,6 +15,8 @@ import {
   extractBankAccountFromLines,
   extractStackedRiskPlansFromItems,
   extractStackedRiskPlansFromLines,
+  hasExplicitCoverRiskLabel,
+  isDemoIllustrationPageText,
   sanitizePdfText,
 } from './pageElements';
 
@@ -532,7 +534,10 @@ function canonicalizeFieldValue(fieldKey: string, val: string): string {
   const norm = normalizeForMatch(val).replace(/[。，、；.,;]+$/, '');
   if (!norm) return '';
   if (fieldKey === 'RiskName') {
-    return norm.replace(/\(/g, '（').replace(/\)/g, '）');
+    return norm
+      .replace(/^[《〈]+|[》〉]+$/g, '')
+      .replace(/\(/g, '（')
+      .replace(/\)/g, '）');
   }
   if (fieldKey === 'AppntBankAccNo') {
     return norm.replace(/[-—–|｜·•]/g, '');
@@ -1538,6 +1543,10 @@ function extractRiskNameFromPages(
 ): { value: string; page: number } | null {
   // Pass 1: Cover-page / two-column stacked or inline 投保险种 / 主险产品 / 投保产品
   for (const p of pages) {
+    const pageText = p.fullText || p.lines.join('\n');
+    if (isDemoIllustrationPageText(pageText)) {
+      continue;
+    }
     if (p.items && p.items.length > 0) {
       const fromItems = extractStackedRiskPlansFromItems(p.items);
       if (fromItems.length > 0) {
@@ -1547,6 +1556,12 @@ function extractRiskNameFromPages(
     const fromLines = extractStackedRiskPlansFromLines(p.lines);
     if (fromLines.length > 0) {
       return { value: fromLines[0], page: p.pageNumber };
+    }
+    // Fail-closed: if the cover/contract page explicitly has 投保险种 / 主险产品
+    // with no product name underneath, report it as missing instead of falling
+    // back to later schedule tables or product-manual illustration pages.
+    if (hasExplicitCoverRiskLabel(p.lines)) {
+      return { value: '', page: p.pageNumber };
     }
   }
 
@@ -1652,7 +1667,10 @@ function extractValueFromPdfPages(
       for (const rx of spec.labelPatterns) {
         const m = line.match(rx);
         if (m && m[1]) {
-          const val = m[1].trim().replace(/[。，、；.,;]+$/, '');
+          let val = m[1].trim().replace(/[。，、；.,;]+$/, '');
+          if (spec.fieldKey === 'RiskName') {
+            val = val.replace(/^[《〈]+|[》〉]+$/g, '').trim();
+          }
           if (isPlaceholderExtractedValue(val)) {
             if (!placeholderMatch) placeholderMatch = { value: val, page: p.pageNumber };
             continue;
@@ -1667,7 +1685,10 @@ function extractValueFromPdfPages(
       let m: RegExpExecArray | null;
       while ((m = re.exec(p.fullText)) !== null) {
         if (!m[1]) continue;
-        const val = m[1].trim().replace(/[。，、；.,;]+$/, '');
+        let val = m[1].trim().replace(/[。，、；.,;]+$/, '');
+        if (spec.fieldKey === 'RiskName') {
+          val = val.replace(/^[《〈]+|[》〉]+$/g, '').trim();
+        }
         if (
           (spec.fieldKey === 'PayIntv' || spec.fieldKey === 'Years' || spec.fieldKey === 'PayYears') &&
           isProductGuideOptionListText(lineContainingMatch(p.fullText, m.index))
