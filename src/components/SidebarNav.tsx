@@ -495,6 +495,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     readInitialGroupCollapse
   );
   const [compactTooltip, setCompactTooltip] = useState<CompactTooltipState | null>(null);
+  const [brandHovered, setBrandHovered] = useState(false);
 
   const visibleItems = useMemo(
     () => filterNavItemsByRole(SIDEBAR_NAV_ITEMS, userRole),
@@ -529,8 +530,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     });
   }, [normalizedRoute, visibleItems, isItemActive]);
 
-  // Dismiss compact tooltip whenever sidebar expands
+  // Dismiss compact tooltip & hover icon swap whenever sidebar expands/collapses
   useEffect(() => {
+    setBrandHovered(false);
     if (!collapsed) {
       setCompactTooltip(null);
     }
@@ -600,43 +602,82 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         {/* Top Brand Lockup */}
         <div
           className={`wb-sidebar-brand relative z-10 flex items-center shrink-0 overflow-hidden ${
-            collapsed ? 'h-14 justify-center px-2' : 'min-h-[4.75rem] py-2.5 justify-start px-3.5'
+            collapsed
+              ? 'h-14 justify-center px-2'
+              : 'min-h-[4.75rem] py-2.5 justify-between gap-2 px-3.5'
           }`}
         >
-          <button
-            type="button"
-            onClick={() => handleSelectItem(SIDEBAR_NAV_ITEMS[0])}
-            onMouseEnter={(e) =>
-              collapsed &&
-              handleShowTooltip(e.currentTarget, '瑞智核芯 • 智核比对', '返回双版 PDF 比对工作台')
-            }
-            onMouseLeave={handleHideTooltip}
-            onFocus={(e) =>
-              collapsed &&
-              handleShowTooltip(e.currentTarget, '瑞智核芯 • 智核比对', '返回双版 PDF 比对工作台')
-            }
-            onBlur={handleHideTooltip}
-            className="wb-sidebar-brand-btn flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none"
-            title="瑞智核芯 • 智核比对（IntelliDiff）企业级内容对比与核验平台"
-          >
-            <img
-              src="/assets/rui-insurance-logo.jpg"
-              alt="瑞智核芯"
-              className={`wb-sidebar-logo w-auto object-contain shrink-0 ${
-                collapsed ? 'h-10 max-w-[2.75rem]' : 'h-12'
+          {collapsed ? (
+            <button
+              type="button"
+              onClick={() => {
+                setBrandHovered(false);
+                handleHideTooltip();
+                onToggleCollapsed();
+              }}
+              onMouseEnter={(e) => {
+                setBrandHovered(true);
+                handleShowTooltip(e.currentTarget, '展开导航栏');
+              }}
+              onMouseLeave={() => {
+                setBrandHovered(false);
+                handleHideTooltip();
+              }}
+              onFocus={(e) => {
+                setBrandHovered(true);
+                handleShowTooltip(e.currentTarget, '展开导航栏');
+              }}
+              onBlur={() => {
+                setBrandHovered(false);
+                handleHideTooltip();
+              }}
+              className={`wb-sidebar-brand-btn w-10 h-10 flex items-center justify-center text-ink-700 hover:text-brand-700 hover:bg-brand-600/8 transition-colors focus-visible:outline-none ${
+                brandHovered ? 'bg-brand-600/8 text-brand-700' : ''
               }`}
-            />
-            {!collapsed && (
-              <span
-                className="wb-sidebar-brand-stack min-w-0 overflow-hidden"
+              aria-label="展开导航栏"
+              aria-expanded={false}
+            >
+              {brandHovered ? (
+                <PanelLeftOpen className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
+              ) : (
+                <img
+                  src="/assets/rui-insurance-logo.jpg"
+                  alt="瑞智核芯"
+                  className="wb-sidebar-logo w-auto object-contain shrink-0 h-10 max-w-[2.75rem]"
+                />
+              )}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => handleSelectItem(SIDEBAR_NAV_ITEMS[0])}
+                className="wb-sidebar-brand-btn flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none"
                 aria-label="瑞智核芯 • 智核比对"
               >
-                <span className="wb-sidebar-brand-title">瑞智核芯</span>
-                <span className="wb-sidebar-brand-line">智核比对</span>
-                <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
-              </span>
-            )}
-          </button>
+                <img
+                  src="/assets/rui-insurance-logo.jpg"
+                  alt="瑞智核芯"
+                  className="wb-sidebar-logo w-auto object-contain shrink-0 h-12"
+                />
+                <span className="wb-sidebar-brand-stack min-w-0 overflow-hidden">
+                  <span className="wb-sidebar-brand-title">瑞智核芯</span>
+                  <span className="wb-sidebar-brand-line">智核比对</span>
+                  <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleCollapsed}
+                className="wb-sidebar-close-btn p-1.5 text-ink-500 hover:text-brand-700 shrink-0 focus-visible:outline-none"
+                aria-label="收起导航栏"
+                aria-expanded={true}
+                title="收起导航栏 (快捷键 [)"
+              >
+                <PanelLeftClose className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+              </button>
+            </>
+          )}
         </div>
 
         <SidebarNavRailBody
@@ -651,34 +692,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           onHideTooltip={handleHideTooltip}
         />
 
-        {/* Minimalist Right-Angle Footer Toggle */}
-        <div className="wb-sidebar-footer relative z-10 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleCollapsed}
-            onMouseEnter={(e) =>
-              collapsed && handleShowTooltip(e.currentTarget, '展开导航栏', '快捷键 [')
-            }
-            onMouseLeave={handleHideTooltip}
-            onFocus={(e) =>
-              collapsed && handleShowTooltip(e.currentTarget, '展开导航栏', '快捷键 [')
-            }
-            onBlur={handleHideTooltip}
-            className={`wb-sidebar-toggle ${collapsed ? 'justify-center px-0' : 'justify-start px-3.5'}`}
-            aria-label={collapsed ? '展开左侧导航' : '收起左侧导航'}
-            aria-expanded={!collapsed}
-            title={collapsed ? '展开导航栏 (快捷键 [)' : '收起导航栏 (快捷键 [)'}
-          >
-            {collapsed ? (
-              <PanelLeftOpen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-            ) : (
-              <span className="inline-flex items-center gap-2 min-w-0">
-                <PanelLeftClose className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-                <span className="text-[13px] font-medium whitespace-nowrap truncate">收起导航栏</span>
-              </span>
-            )}
-          </button>
-        </div>
       </aside>
 
       {/* Fixed Right-Angle Architectural Tooltip for Collapsed Icon Rail (never clipped by overflow) */}
