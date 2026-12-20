@@ -738,21 +738,23 @@ def batch_job_detail(job_id: str, session: Session = Depends(get_session)) -> di
 def batch_job_report(
     job_id: str,
     download: bool = Query(default=False),
+    redacted: bool = Query(default=False),
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ):
     job = session.get(BatchJobRow, job_id)
     if job is None:
         raise ApiError(404, "not_found", "未找到批量任务")
-    report = build_batch_report(session, job, settings=settings)
+    report = build_batch_report(session, job, settings=settings, redacted=redacted)
     if download:
         safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
+        suffix = "-redacted" if redacted else ""
         content = json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8")
         return Response(
             content=content,
             media_type="application/json; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="batch-report-{safe_id}.json"'
+                "Content-Disposition": f'attachment; filename="batch-report-{safe_id}{suffix}.json"'
             },
         )
     return {"data": {"report": report}}
@@ -901,6 +903,7 @@ def batch_job_ledger_report(
     job_id: str,
     request: Request,
     inline: bool = Query(default=False),
+    redacted: bool = Query(default=False),
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ):
@@ -913,7 +916,13 @@ def batch_job_ledger_report(
     job = session.get(BatchJobRow, job_id)
     if job is None:
         raise ApiError(404, "not_found", "未找到批量任务")
-    report = build_batch_report(session, job, settings=settings, core_matrix_only=True)
+    report = build_batch_report(
+        session,
+        job,
+        settings=settings,
+        core_matrix_only=True,
+        redacted=redacted,
+    )
     record_ids = sorted(
         {
             str(pol.get("verificationRecordId") or "").strip()
@@ -941,22 +950,33 @@ def batch_job_ledger_report(
                 "roundNo": int(getattr(row, "round_no", None) or 1),
                 "checksSnapshot": list(row.checks_snapshot or []),
             }
-    content = build_batch_ledger_html(settings, report, records_by_id=records_by_id)
+    content = build_batch_ledger_html(
+        settings,
+        report,
+        records_by_id=records_by_id,
+        redacted=redacted,
+    )
     safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
+    suffix = "_redacted" if redacted else ""
     record_audit_log(
         session,
         operator=get_operator(request),
         action="VIEW_BATCH_LEDGER_REPORT" if inline else "EXPORT_BATCH_LEDGER_REPORT",
         target_type="batch_job",
         target_id=job.id,
-        detail={"policyCount": len(report.get("policies") or []), "format": "html", "inline": inline},
+        detail={
+            "policyCount": len(report.get("policies") or []),
+            "format": "html",
+            "inline": inline,
+            "redacted": redacted,
+        },
     )
     disposition = "inline" if inline else "attachment"
     return Response(
         content=content,
         media_type="text/html; charset=utf-8",
         headers={
-            "Content-Disposition": f'{disposition}; filename="batch_ledger_report_{safe_id}.html"'
+            "Content-Disposition": f'{disposition}; filename="batch_ledger_report_{safe_id}{suffix}.html"'
         },
     )
 
