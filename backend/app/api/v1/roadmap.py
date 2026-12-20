@@ -7,6 +7,7 @@ from app.api.deps import get_operator, get_session, require_admin_access
 from app.services.audit_logs import record_audit_log
 from app.services.records import ApiError
 from app.services.roadmap_seed_20261219 import ensure_seed_roadmap_entries_20261219
+from app.services.roadmap_seed_20261220 import ensure_seed_roadmap_entries_20261220
 from app.services.roadmap import (
     create_roadmap_entry,
     delete_roadmap_entry,
@@ -26,6 +27,7 @@ def read_roadmap_entries(
     session: Session = Depends(get_session),
 ) -> dict:
     ensure_seed_roadmap_entries_20261219(session)
+    ensure_seed_roadmap_entries_20261220(session)
     items = list_roadmap_entries(
         session,
         status=status,

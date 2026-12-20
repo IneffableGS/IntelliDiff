@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { RoadmapCategory, RoadmapEntry } from '../types/roadmap';
 import { ROADMAP_SEED_ENTRIES } from '../data/roadmapSeed';
 import { ROADMAP_SEED_20261219 } from '../data/roadmapSeed20261219';
+import { ROADMAP_SEED_20261220 } from '../data/roadmapSeed20261220';
 
 const ALL_ROADMAP_SEED_ENTRIES: RoadmapEntry[] = [
+  ...ROADMAP_SEED_20261220,
   ...ROADMAP_SEED_20261219,
   ...ROADMAP_SEED_ENTRIES,
 ];
