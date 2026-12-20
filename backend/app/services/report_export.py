@@ -1077,6 +1077,8 @@ def build_batch_ledger_html(
     settings: Settings,
     report: dict[str, Any],
     records_by_id: dict[str, dict[str, Any]] | None = None,
+    *,
+    redacted: bool = False,
 ) -> bytes:
     """Render one complete, DESIGN.md-compliant acceptance comparison HTML report per batch job.
 
@@ -1087,6 +1089,7 @@ def build_batch_ledger_html(
       Chinese conclusions), excluding non-core fields, full-document diffs, and other channels.
     """
     del settings
+    is_redacted = bool(redacted or report.get("redacted") or str(report.get("reportMode") or "").lower() == "redacted")
     now_str = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
     job = report.get("job") if isinstance(report.get("job"), dict) else {}
     raw_policies = [p for p in (report.get("policies") or []) if isinstance(p, dict)]
@@ -1271,6 +1274,17 @@ def build_batch_ledger_html(
             msg = error_msg or f"跳过原因：{skip_reason}"
             reason_html = f"<div class='callout callout-alert'><strong>执行说明</strong><div>{_escape(msg)}</div></div>"
 
+        def _fmt_chk_page(chk_item: dict[str, Any]) -> str:
+            op = chk_item.get("oldPage") if chk_item.get("oldPage") is not None else chk_item.get("page")
+            np = chk_item.get("newPage") if chk_item.get("newPage") is not None else chk_item.get("page")
+            if op and np:
+                return f"第 {op} 页" if op == np else f"基准 P{op} / 目标 P{np}"
+            if op:
+                return f"基准 P{op}"
+            if np:
+                return f"目标 P{np}"
+            return "—"
+
         if core_fields:
             field_rows: list[str] = []
             for chk in core_fields:
@@ -1279,35 +1293,102 @@ def build_batch_ledger_html(
                 is_diff_row = (not exempt) and bool(raw_st) and raw_st not in _CONSISTENT_CHECK_STATUSES
                 st_label = format_check_status_zh(chk.get("rawStatus") or chk.get("status"), exempted=exempt)
                 st_cls = "exempt" if exempt else ("fail" if is_diff_row else "pass")
-                old_val = _check_old_val(chk)
-                new_val = _check_new_val(chk)
-                exempt_reason = _check_exempt_reason(chk)
-                field_rows.append(
-                    f"<tr class='{'row-diff' if is_diff_row else ''}'>"
-                    f"<td><strong>{_escape(chk.get('fieldLabel') or chk.get('fieldKey'))}</strong>"
-                    f"<div class='sub mono'>{_escape(chk.get('fieldKey') or '')}</div></td>"
-                    f"<td>{_escape(old_val or '—')}</td>"
-                    f"<td>{_escape(new_val or '—')}</td>"
-                    f"<td><span class='badge {st_cls}'>{_escape(st_label)}</span>"
-                    + (f"<div class='sub'>{_escape(exempt_reason)}</div>" if exempt and exempt_reason else "")
-                    + "</td></tr>"
+                if is_redacted:
+                    field_rows.append(
+                        f"<tr class='{'row-diff' if is_diff_row else ''}'>"
+                        f"<td><strong>{_escape(chk.get('fieldLabel') or chk.get('fieldKey'))}</strong>"
+                        f"<div class='sub mono'>{_escape(chk.get('fieldKey') or '')}</div></td>"
+                        f"<td class='num'>{_escape(_fmt_chk_page(chk))}</td>"
+                        f"<td><span class='badge {st_cls}'>{_escape(st_label)}</span></td>"
+                        "</tr>"
+                    )
+                else:
+                    old_val = _check_old_val(chk)
+                    new_val = _check_new_val(chk)
+                    exempt_reason = _check_exempt_reason(chk)
+                    field_rows.append(
+                        f"<tr class='{'row-diff' if is_diff_row else ''}'>"
+                        f"<td><strong>{_escape(chk.get('fieldLabel') or chk.get('fieldKey'))}</strong>"
+                        f"<div class='sub mono'>{_escape(chk.get('fieldKey') or '')}</div></td>"
+                        f"<td>{_escape(old_val or '—')}</td>"
+                        f"<td>{_escape(new_val or '—')}</td>"
+                        f"<td><span class='badge {st_cls}'>{_escape(st_label)}</span>"
+                        + (f"<div class='sub'>{_escape(exempt_reason)}</div>" if exempt and exempt_reason else "")
+                        + "</td></tr>"
+                    )
+            if is_redacted:
+                body_html = (
+                    "<div class='table-wrap'>"
+                    "<table><thead><tr>"
+                    "<th style='width:52%'>核心字段</th>"
+                    "<th style='width:24%'>所在页码</th>"
+                    "<th style='width:24%'>是否一致结论</th>"
+                    "</tr></thead>"
+                    f"<tbody>{''.join(field_rows)}</tbody></table></div>"
                 )
-            body_html = (
-                "<div class='table-wrap'>"
-                "<table><thead><tr>"
-                "<th style='width:22%'>核心字段</th>"
-                "<th style='width:31%'>基准文档</th>"
-                "<th style='width:31%'>目标文档</th>"
-                "<th style='width:16%'>结论</th>"
-                "</tr></thead>"
-                f"<tbody>{''.join(field_rows)}</tbody></table></div>"
-            )
+            else:
+                body_html = (
+                    "<div class='table-wrap'>"
+                    "<table><thead><tr>"
+                    "<th style='width:22%'>核心字段</th>"
+                    "<th style='width:31%'>基准文档</th>"
+                    "<th style='width:31%'>目标文档</th>"
+                    "<th style='width:16%'>结论</th>"
+                    "</tr></thead>"
+                    f"<tbody>{''.join(field_rows)}</tbody></table></div>"
+                )
         else:
             body_html = (
                 "<div class='empty-state'>"
                 f"本保单执行状态为 <strong>{_escape(format_exec_status_zh(exec_status))}</strong>，未生成核心字段核对矩阵。"
                 "</div>"
             )
+
+        page_diff_html = ""
+        if is_redacted and exec_status == "SUCCESS":
+            page_summaries = [p for p in (pol.get("pageDiffSummaries") or []) if isinstance(p, dict)]
+            if page_summaries:
+                p_rows: list[str] = []
+                for ps in page_summaries:
+                    p_label = str(ps.get("pageLabel") or "未定位页码")
+                    p_cnt = int(ps.get("diffCount") or 0)
+                    p_high = int(ps.get("highRiskCount") or 0)
+                    cats = "、".join(str(c) for c in (ps.get("categories") or []) if c) or "内容差异"
+                    aff = "、".join(str(f) for f in (ps.get("affectedFields") or []) if f)
+                    desc = str(ps.get("description") or f"共 {p_cnt} 处差异（数值已脱敏）")
+                    p_rows.append(
+                        f"<tr class='{'row-diff' if p_high > 0 else ''}'>"
+                        f"<td class='num'><strong>{_escape(p_label)}</strong></td>"
+                        f"<td class='num'>{p_cnt}"
+                        + (f" <span class='sub' style='color:#dc2626'>(高风险 {p_high})</span>" if p_high > 0 else "")
+                        + "</td>"
+                        f"<td>{_escape(cats)}"
+                        + (f"<div class='sub'>涉及字段：{_escape(aff)}</div>" if aff else "")
+                        + "</td>"
+                        f"<td>{_escape(desc)}</td>"
+                        "</tr>"
+                    )
+                page_diff_html = (
+                    f"<div style='margin-top:14px'><div class='sub' style='font-weight:600;color:#0f172a;margin-bottom:6px'>"
+                    f"差异页说明（共 {len(page_summaries)} 个差异页，具体数值已脱敏）</div>"
+                    "<div class='table-wrap'><table><thead><tr>"
+                    "<th style='width:18%'>差异页码</th>"
+                    "<th style='width:14%'>差异数量</th>"
+                    "<th style='width:26%'>差异类型 / 涉及字段</th>"
+                    "<th style='width:42%'>差异说明（已脱敏）</th>"
+                    "</tr></thead>"
+                    f"<tbody>{''.join(p_rows)}</tbody></table></div></div>"
+                )
+            elif core_verdict == "PASS":
+                page_diff_html = (
+                    "<div class='sub' style='margin-top:10px;color:#059669'>"
+                    "差异页说明：全文档无差异页。</div>"
+                )
+            else:
+                page_diff_html = (
+                    "<div class='sub' style='margin-top:10px'>"
+                    "差异页说明：未记录逐页定位差异，请参见上方核心字段一致性结论。</div>"
+                )
 
         detail_cards.append(
             f"<article id='{anchor}' class='card policy-card'>"
@@ -1323,7 +1404,7 @@ def build_batch_ledger_html(
             f"<a class='top-link' href='#top'>返回总览</a>"
             f"</div>"
             f"</div>"
-            f"{reason_html}{body_html}"
+            f"{reason_html}{body_html}{page_diff_html}"
             "</article>"
         )
 
@@ -1338,16 +1419,42 @@ def build_batch_ledger_html(
         else ""
     )
 
+    report_title = (
+        f"批量任务脱敏版对比报告 · {job_name}"
+        if is_redacted
+        else f"批量任务核心核验矩阵台账报告 · {job_name}"
+    )
+    report_subtitle = (
+        "已启用脱敏模式：不展示任何保单字段具体数值与原文内容，仅展示核心字段是否一致的结论及每个差异页的差异说明"
+        if is_redacted
+        else "严格限定为核心核验矩阵字段及其对比结果，包含批次统计、逐单核心字段对比矩阵与结论"
+    )
+    redacted_badge = (
+        "<span class='badge neutral' style='margin-right:8px;background:#eef2ff;color:#1d4ed8;border-color:#bfdbfe'>脱敏版 · 不含数值</span>"
+        if is_redacted
+        else ""
+    )
+    detail_section_title = (
+        f"逐单脱敏核验结论与差异页说明（{len(detail_cards)} 份）"
+        if is_redacted
+        else f"逐单核心核验矩阵明细（{len(detail_cards)} 份）"
+    )
+    detail_section_sub = (
+        "隐藏所有字段数值，仅展示核心字段一致性结论与每个差异页的结构化差异说明"
+        if is_redacted
+        else "仅展示核心核验矩阵中定义的字段及其对比结果"
+    )
+
     html_doc = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
-        f"<title>批量任务核心核验矩阵台账报告 · {_escape(job_id)}</title>"
+        f"<title>{_escape(report_title)} · {_escape(job_id)}</title>"
         f"<style>{_SHARED_REPORT_CSS}</style></head><body id='top'><div class='wrap'>"
         "<header class='card'>"
         "<div class='brand-line'>瑞智核芯 • 智核比对（IntelliDiff）</div>"
         "<div class='head-row'>"
-        f"<div><h1>批量任务核心核验矩阵台账报告 · {_escape(job_name)}</h1>"
-        "<div class='sub'>严格限定为核心核验矩阵字段及其对比结果，包含批次统计、逐单核心字段对比矩阵与结论</div></div>"
-        f"<span class='badge {job_status_cls}'>{_escape(job_status_label)}</span>"
+        f"<div><h1>{_escape(report_title)}</h1>"
+        f"<div class='sub'>{_escape(report_subtitle)}</div></div>"
+        f"<div>{redacted_badge}<span class='badge {job_status_cls}'>{_escape(job_status_label)}</span></div>"
         "</div>"
         "<div class='meta-grid'>"
         f"<span>批次编号：<strong class='mono'>{_escape(job_id)}</strong></span>"
@@ -1385,8 +1492,8 @@ def build_batch_ledger_html(
             else "<div class='empty-state'>本批次暂无保单记录。</div>"
         )
         + "</section>"
-        f"<div class='section-title'><h2>逐单核心核验矩阵明细（{len(detail_cards)} 份）</h2>"
-        "<span class='sub'>仅展示核心核验矩阵中定义的字段及其对比结果</span></div>"
+        f"<div class='section-title'><h2>{_escape(detail_section_title)}</h2>"
+        f"<span class='sub'>{_escape(detail_section_sub)}</span></div>"
         + ("".join(detail_cards) if detail_cards else "<div class='card'><div class='empty-state'>暂无逐单明细。</div></div>")
         + f"<footer>瑞智核芯 • 智核比对（IntelliDiff）· 批次 {_escape(job_id)} 核心核验矩阵台账报告 · 导出于 {_escape(now_str)}</footer>"
         "</div></body></html>"
