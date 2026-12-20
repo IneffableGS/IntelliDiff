@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { UploadedPdfDoc } from '../types/contract';
 import { DocumentTypeOption } from '../types/pdfCompare';
+import { PdfWorkspaceMode } from '../utils/pdfWorkspaceHelpers';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import {
   Upload,
   AlertCircle,
   Trash2,
+  Lock,
 } from 'lucide-react';
 
 export type PdfSlotProgress = {
@@ -27,6 +29,7 @@ interface ThreeWayUploadPanelProps {
   onClearOldPdf: () => void;
   onClearNewPdf: () => void;
   onResetWorkspace: () => void;
+  workspaceMode?: PdfWorkspaceMode;
   documentType?: DocumentTypeOption;
   onChangeDocumentType?: (next: DocumentTypeOption) => void;
   llmEnabled?: boolean;
@@ -101,6 +104,7 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
   onClearOldPdf,
   onClearNewPdf,
   onResetWorkspace,
+  workspaceMode = 'generic-pdf',
   documentType = 'auto',
   onChangeDocumentType,
   llmEnabled = true,
@@ -113,6 +117,34 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
   const isDualReady = Boolean(oldPdf && newPdf);
   const hasAnyCustomPdf = Boolean(oldPdf || newPdf);
   const pageDelta = isDualReady && oldPdf && newPdf ? newPdf.pageCount - oldPdf.pageCount : 0;
+
+  const isGenericPdf = workspaceMode === 'generic-pdf';
+  const isPolicyVerify = workspaceMode === 'policy-verify';
+  const isManualVerify = workspaceMode === 'manual-verify';
+
+  const panelTitle = isPolicyVerify
+    ? '待核验电子保单文件'
+    : isManualVerify
+      ? '待核验产品说明书文件'
+      : '双版 PDF 对比文件';
+
+  const lockedStrategyLabel = isPolicyVerify
+    ? '已锁定策略：电子保单（16 项核心字段 + 国密签章）'
+    : isManualVerify
+      ? '已锁定策略：产品说明书（10 项核心字段 + 跨页续表）'
+      : null;
+
+  const oldSlotLabel = isPolicyVerify
+    ? '基准保单（旧版 / 生产基线）'
+    : isManualVerify
+      ? '基准说明书（旧版）'
+      : '基准文档（旧版 PDF）';
+
+  const newSlotLabel = isPolicyVerify
+    ? '目标保单（新版 / 待终验）'
+    : isManualVerify
+      ? '目标说明书（新版）'
+      : '目标文档（新版 PDF）';
 
   useEffect(() => {
     setExpanded(forceExpanded || !isDualReady);
@@ -131,12 +163,12 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
   };
 
   return (
-    <section aria-label="数据源上传">
+    <section aria-label={isGenericPdf ? 'PDF 对比文件上传' : '业务核验文件上传'}>
       <div className="glass-panel">
         {!expanded && isDualReady && oldPdf && newPdf ? (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 sm:px-5 py-3">
             <p className="min-w-0 flex-1 truncate wb-data text-ink-900" title={oldPdf.fileName}>
-              <span className="wb-meta mr-2">基准文档</span>
+              <span className="wb-meta mr-2">{isPolicyVerify ? '基准保单' : '基准文档'}</span>
               {oldPdf.fileName} · {oldPdf.pageCount} 页 · {formatFileSize(oldPdf.fileSize)}
             </p>
             {pageDelta !== 0 && (
@@ -145,11 +177,17 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
               </span>
             )}
             <p className="min-w-0 flex-1 truncate wb-data text-ink-900" title={newPdf.fileName}>
-              <span className="wb-meta mr-2">目标文档</span>
+              <span className="wb-meta mr-2">{isPolicyVerify ? '目标保单' : '目标文档'}</span>
               {newPdf.fileName} · {newPdf.pageCount} 页 · {formatFileSize(newPdf.fileSize)}
             </p>
             <div className="flex items-center gap-2 flex-wrap shrink-0">
-              {onChangeDocumentType && (
+              {lockedStrategyLabel && (
+                <span className="wb-badge wb-badge-brand inline-flex items-center gap-1">
+                  <Lock className="w-3 h-3" />
+                  <span>{isPolicyVerify ? '电子保单策略' : '产品说明书策略'}</span>
+                </span>
+              )}
+              {!isGenericPdf && !lockedStrategyLabel && onChangeDocumentType && (
                 <GlassRadioGroup
                   ariaLabel="紧凑模式文档类型切换"
                   value={documentType}
@@ -162,21 +200,21 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
                   ]}
                 />
               )}
-              {onToggleLlmEnabled && (
+              {!isGenericPdf && onToggleLlmEnabled && (
                 <button
                   type="button"
                   role="switch"
                   aria-checked={llmEnabled}
                   onClick={() => onToggleLlmEnabled(!llmEnabled)}
                   className={`wb-switch ${llmEnabled ? 'is-on' : ''}`}
-                  title="默认开启：所有比对均调用 AI 基座进行兜底核对，完成后侧边差异栏展示全部差异结果"
+                  title="默认开启：业务核验调用 AI 基座进行只读终验兜底，完成后侧边栏展示全部差异结果"
                 >
                   <span className="wb-switch-knob" aria-hidden="true" />
-                  <span>AI 辅助</span>
+                  <span>AI 只读终验</span>
                 </button>
               )}
               <button type="button" className="wb-btn-secondary" onClick={() => setExpanded(true)}>
-                更换 / 展开上传区
+                更换文件
               </button>
               <button type="button" className="wb-btn-secondary" onClick={onResetWorkspace}>
                 清空
@@ -187,13 +225,22 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
         <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="wb-subtitle">双版对比文件</h2>
-              <span className="wb-badge wb-badge-brand">已启用：PDF</span>
+              <h2 className="wb-subtitle">{panelTitle}</h2>
+              {isGenericPdf ? (
+                <span className="wb-badge wb-badge-brand">通用 PDF 引擎 · 文本 / 表格 / 视觉图层</span>
+              ) : lockedStrategyLabel ? (
+                <span className="wb-badge wb-badge-brand inline-flex items-center gap-1">
+                  <Lock className="w-3 h-3" />
+                  <span>{lockedStrategyLabel}</span>
+                </span>
+              ) : (
+                <span className="wb-badge wb-badge-brand">已启用：PDF</span>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {onChangeDocumentType && (
+            {!isGenericPdf && !lockedStrategyLabel && onChangeDocumentType && (
               <GlassRadioGroup
                 ariaLabel="文档类型选择"
                 value={documentType}
@@ -206,17 +253,17 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
                 ]}
               />
             )}
-            {onToggleLlmEnabled && (
+            {!isGenericPdf && onToggleLlmEnabled && (
               <button
                 type="button"
                 role="switch"
                 aria-checked={llmEnabled}
                 onClick={() => onToggleLlmEnabled(!llmEnabled)}
                 className={`wb-switch ${llmEnabled ? 'is-on' : ''}`}
-                title="默认开启：所有比对均调用 AI 基座进行兜底核对，完成后侧边差异栏展示全部差异结果"
+                title="默认开启：业务核验调用 AI 基座进行只读终验兜底，完成后侧边栏展示全部差异结果"
               >
                 <span className="wb-switch-knob" aria-hidden="true" />
-                <span>AI 辅助</span>
+                <span>AI 只读终验</span>
               </button>
             )}
             {hasAnyCustomPdf && (
@@ -249,7 +296,7 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2.5">
                   <div className="min-w-0 wb-card-title text-ink-900 truncate">
-                    基准文档
+                    {oldSlotLabel}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {oldPdf ? (
@@ -278,7 +325,13 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
                     {oldPdf.fileName} · {oldPdf.pageCount} 页 · {formatFileSize(oldPdf.fileSize)}
                   </p>
                 ) : (
-                  <p className="wb-meta">尚未上传，支持点击选择或直接拖拽 PDF 文件至此</p>
+                  <p className="wb-meta">
+                    {isPolicyVerify
+                      ? '拖入旧版/基线电子保单 PDF，作为核验比对基准'
+                      : isManualVerify
+                        ? '拖入旧版产品说明书 PDF，作为条款与续表基准'
+                        : '拖入任意基准 PDF（合同、标书、论文、设计稿、手册等）'}
+                  </p>
                 )}
               </div>
               {oldProgress && <UploadProgress progress={oldProgress} onRetry={onRetryOldPdf} />}
@@ -311,7 +364,7 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2.5">
                   <div className="min-w-0 wb-card-title text-ink-900 truncate">
-                    目标文档
+                    {newSlotLabel}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {newPdf ? (
@@ -340,7 +393,13 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
                     {newPdf.fileName} · {newPdf.pageCount} 页 · {formatFileSize(newPdf.fileSize)}
                   </p>
                 ) : (
-                  <p className="wb-meta">尚未上传，支持点击选择或直接拖拽 PDF 文件至此</p>
+                  <p className="wb-meta">
+                    {isPolicyVerify
+                      ? '拖入新版/待出单电子保单 PDF，自动执行字段、表格与国密签章核验'
+                      : isManualVerify
+                        ? '拖入新版产品说明书 PDF，自动校验上下标、条款与跨页续表'
+                        : '拖入新版/修订版 PDF，自动执行逐页文本、表格与视觉差异定位'}
+                  </p>
                 )}
               </div>
               {newProgress && <UploadProgress progress={newProgress} onRetry={onRetryNewPdf} />}
