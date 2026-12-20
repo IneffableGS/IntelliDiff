@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import type { AlignedLineRow } from '../types/unifiedCompare';
+import {
+  buildCodeMinimapSegments,
+  buildUnifiedDiffPatch,
+  collectCodeDiffHunks,
+  foldUnchangedCodeRows,
+  resolveEffectiveRowType,
+} from './codeDiffHelpers';
+
+function makeEqualRows(count: number, startLine = 1): AlignedLineRow[] {
+  return Array.from({ length: count }, (_, idx) => ({
+    type: 'equal',
+    baselineLine: startLine + idx,
+    targetLine: startLine + idx,
+    baselineText: `line ${startLine + idx}`,
+    targetText: `line ${startLine + idx}`,
+  }));
+}
+
+describe('codeDiffHelpers', () => {
+  it('folds long unchanged runs while preserving context lines around changes', () => {
+    const rows: AlignedLineRow[] = [
+      ...makeEqualRows(10, 1),
+      {
+        type: 'replace',
+        baselineLine: 11,
+        targetLine: 11,
+        baselineText: 'const x = 1;',
+        targetText: 'const x = 2;',
+      },
+      ...makeEqualRows(10, 12),
+    ];
+
+    const items = foldUnchangedCodeRows(rows, { enabled: true, contextLines: 2 });
+    const folded = items.filter((item) => item.kind === 'folded');
+    expect(folded.length).toBe(2);
+    expect(folded[0].kind === 'folded' && folded[0].hiddenCount).toBe(8);
+    expect(folded[1].kind === 'folded' && folded[1].hiddenCount).toBe(8);
+
+    // Expanding first region reveals its hidden lines
+    const firstId = folded[0].kind === 'folded' ? folded[0].id : '';
+    const expandedItems = foldUnchangedCodeRows(rows, {
+      enabled: true,
+      contextLines: 2,
+      expandedRegionIds: new Set([firstId]),
+    });
+    expect(expandedItems.filter((item) => item.kind === 'folded').length).toBe(1);
+  });
+
+  it('treats whitespace-only replace rows as equal when ignoreWhitespace is enabled', () => {
+    const row: AlignedLineRow = {
+      type: 'replace',
+      baselineLine: 1,
+      targetLine: 1,
+      baselineText: 'const a = 1;',
+      targetText: 'const   a   =   1;',
+    };
+    expect(resolveEffectiveRowType(row, false)).toBe('replace');
+    expect(resolveEffectiveRowType(row, true)).toBe('equal');
+  });
+
+  it('generates valid unified diff patch headers and hunks', () => {
+    const rows: AlignedLineRow[] = [
+      { type: 'equal', baselineLine: 1, targetLine: 1, baselineText: 'import os', targetText: 'import os' },
+      { type: 'replace', baselineLine: 2, targetLine: 2, baselineText: 'x = 1', targetText: 'x = 2' },
+      { type: 'insert', baselineLine: null, targetLine: 3, baselineText: '', targetText: 'y = 3' },
+    ];
+    const patch = buildUnifiedDiffPatch(rows, 'old.py', 'new.py', 1);
+    expect(patch).toContain('--- a/old.py');
+    expect(patch).toContain('+++ b/new.py');
+    expect(patch).toContain('@@ -1,2 +1,3 @@');
+    expect(patch).toContain('-x = 1');
+    expect(patch).toContain('+x = 2');
+    expect(patch).toContain('+y = 3');
+  });
+
+  it('collects contiguous diff hunks and builds minimap segments', () => {
+    const rows: AlignedLineRow[] = [
+      ...makeEqualRows(3, 1),
+      { type: 'insert', baselineLine: null, targetLine: 4, baselineText: '', targetText: 'added' },
+      { type: 'insert', baselineLine: null, targetLine: 5, baselineText: '', targetText: 'added 2' },
+      ...makeEqualRows(3, 6),
+      { type: 'delete', baselineLine: 9, targetLine: null, baselineText: 'removed', targetText: '' },
+    ];
+    const hunks = collectCodeDiffHunks(rows);
+    expect(hunks.length).toBe(2);
+    expect(hunks[0].lineNumber).toBe(4);
+    expect(hunks[1].lineNumber).toBe(9);
+
+    const segments = buildCodeMinimapSegments(rows, 9);
+    expect(segments.length).toBe(9);
+    expect(segments[3].type).toBe('insert');
+    expect(segments[8].type).toBe('delete');
+  });
+});
