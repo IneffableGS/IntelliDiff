@@ -586,3 +586,201 @@ def test_build_batch_report_core_matrix_only_renders_real_values_and_excludes_ch
             assert "非阻断未检查区域" not in html_text
             assert "条款正文旧" not in html_text
             assert "引擎差异与结构化证据" not in html_text
+
+
+def test_batch_ledger_html_redacted_hides_values_and_shows_page_diff_summaries(tmp_path) -> None:
+    settings = Settings(database_url=f"sqlite+pysqlite:///{(tmp_path / 'redacted.db').as_posix()}")
+    report = {
+        "reportMode": "redacted",
+        "redacted": True,
+        "job": {
+            "id": "BJ-20261220-RED",
+            "name": "每日电子保单脱敏批核",
+            "status": "COMPLETED",
+            "trigger": "MANUAL",
+            "startedAt": "2026-12-20T01:00:00Z",
+            "finishedAt": "2026-12-20T01:01:00Z",
+            "durationMs": 60000,
+        },
+        "summary": {
+            "totalPolicies": 2,
+            "comparedPolicies": 2,
+            "passPolicies": 1,
+            "consistentPolicies": 1,
+            "failPolicies": 1,
+            "inconsistentPolicies": 1,
+            "reviewRequiredPolicies": 0,
+            "incompletePolicies": 0,
+            "abnormalPolicies": 0,
+            "failedPolicies": 0,
+            "skippedPolicies": 0,
+            "interruptedPolicies": 0,
+            "totalCoreFieldsChecked": 4,
+            "diffCoreFields": 1,
+        },
+        "policies": [
+            {
+                "policyNo": "POL-RED-001",
+                "itemId": "BI-R1",
+                "verificationRecordId": "VR-R1",
+                "contractName": "传家宝终身寿险",
+                "executionStatus": "SUCCESS",
+                "finalVerdict": "PASS",
+                "finalVerdictLabel": "一致",
+                "coreFieldSummary": {"total": 2, "matched": 2, "diff": 0, "exempted": 0},
+                "coreFields": [
+                    {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldValue": "SECRET_VAL_1", "newValue": "SECRET_VAL_1", "consistent": True, "status": "MATCH", "rawStatus": "MATCH", "exempted": False, "oldPage": 1, "newPage": 1},
+                    {"fieldKey": "Amnt", "fieldLabel": "基本保额", "oldValue": "999888", "newValue": "999888", "consistent": True, "status": "MATCH", "rawStatus": "MATCH", "exempted": False, "oldPage": 1, "newPage": 1},
+                ],
+                "diffCoreFields": [],
+                "diffPageCount": 0,
+                "pageDiffSummaries": [],
+                "oldPageCount": 6,
+                "newPageCount": 6,
+                "durationMs": 1200,
+            },
+            {
+                "policyNo": "POL-RED-002",
+                "itemId": "BI-R2",
+                "verificationRecordId": "VR-R2",
+                "contractName": "鑫享年金保险",
+                "executionStatus": "SUCCESS",
+                "finalVerdict": "FAIL",
+                "finalVerdictLabel": "不一致",
+                "coreFieldSummary": {"total": 2, "matched": 1, "diff": 1, "exempted": 0},
+                "coreFields": [
+                    {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldValue": "SECRET_POL_2", "newValue": "SECRET_POL_2", "consistent": True, "status": "MATCH", "rawStatus": "MATCH", "exempted": False, "oldPage": 1, "newPage": 1},
+                    {"fieldKey": "Amnt", "fieldLabel": "基本保额", "oldValue": "123456.78", "newValue": "654321.00", "consistent": False, "status": "BOTH_DIFF", "rawStatus": "BOTH_DIFF", "exempted": False, "oldPage": 2, "newPage": 2},
+                ],
+                "diffCoreFields": [
+                    {"fieldKey": "Amnt", "fieldLabel": "基本保额", "consistent": False, "status": "BOTH_DIFF", "rawStatus": "BOTH_DIFF", "exempted": False, "oldPage": 2, "newPage": 2},
+                ],
+                "diffPageCount": 2,
+                "pageDiffSummaries": [
+                    {
+                        "pageLabel": "第 2 页",
+                        "oldPage": 2,
+                        "newPage": 2,
+                        "diffCount": 2,
+                        "highRiskCount": 1,
+                        "categories": ["文字内容差异", "表格结构/单元格差异"],
+                        "affectedFields": ["基本保额"],
+                        "description": "共 2 处差异（含高风险 1 处）：文字内容差异 1 处、表格结构/单元格差异 1 处；涉及字段：基本保额",
+                    },
+                    {
+                        "pageLabel": "第 5 页",
+                        "oldPage": 5,
+                        "newPage": 5,
+                        "diffCount": 1,
+                        "highRiskCount": 0,
+                        "categories": ["排版/样式差异"],
+                        "affectedFields": [],
+                        "description": "共 1 处差异：排版/样式差异 1 处",
+                    },
+                ],
+                "oldPageCount": 8,
+                "newPageCount": 8,
+                "durationMs": 2400,
+            },
+        ],
+    }
+
+    html = build_batch_ledger_html(settings, report, redacted=True).decode("utf-8")
+    assert "脱敏版" in html
+    assert "是否一致结论" in html
+    assert "差异页说明（共 2 个差异页" in html
+    assert "第 2 页" in html
+    assert "第 5 页" in html
+    assert "文字内容差异" in html
+    assert "全文档无差异页" in html
+    # Zero raw field values leaked into redacted HTML
+    for secret in ("SECRET_VAL_1", "999888", "SECRET_POL_2", "123456.78", "654321.00"):
+        assert secret not in html
+
+
+def test_batch_report_api_redacted_json_and_ledger_html(tmp_path) -> None:
+    settings = Settings(database_url=f"sqlite+pysqlite:///{(tmp_path / 'api_red.db').as_posix()}")
+    app = create_app(settings)
+    client = TestClient(app)
+
+    SessionLocal = sessionmaker(bind=app.state.engine, future=True)
+    with SessionLocal() as session:
+        now = datetime.now(timezone.utc)
+        rec = VerificationRecordRow(
+            id="VR-RED-1",
+            policy_no="POL-API-RED-1",
+            contract_name="测试人寿保单",
+            reviewer="系统批量核验",
+            verdict="存在异常",
+            checks_snapshot=[
+                {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-API-RED-1", "newPdfValue": "POL-API-RED-1", "status": "MATCH", "oldPage": 1, "newPage": 1},
+                {"fieldKey": "Prem", "fieldLabel": "保险费", "oldPdfValue": "88888.88", "newPdfValue": "99999.99", "status": "BOTH_DIFF", "oldPage": 3, "newPage": 3},
+            ],
+            compare_diffs_snapshot=[
+                {"id": "D1", "fieldKey": "Prem", "fieldLabel": "保险费", "diffType": "text", "risk": "high", "oldPage": 3, "newPage": 3, "oldText": "88888.88", "newText": "99999.99"},
+                {"id": "D2", "diffType": "table", "risk": "medium", "oldPage": 6, "newPage": 6, "oldText": "旧表内容", "newText": "新表内容"},
+            ],
+            created_at=now,
+        )
+        job = BatchJobRow(
+            id="BJ-API-RED-1",
+            name="脱敏API测试批次",
+            status="COMPLETED",
+            trigger="MANUAL",
+            actor="tester",
+            s3_prefix="pdf/",
+            created_at=now,
+            started_at=now,
+            finished_at=now,
+        )
+        item = BatchJobItemRow(
+            id="BI-API-RED-1",
+            job_id=job.id,
+            policy_no="POL-API-RED-1",
+            status="SUCCESS",
+            verification_record_id=rec.id,
+            contract_name="测试人寿保单",
+            old_page_count=6,
+            new_page_count=6,
+            created_at=now,
+            updated_at=now,
+            finished_at=now,
+        )
+        session.add_all([rec, job, item])
+        session.commit()
+
+    # 1. Redacted JSON endpoint
+    resp_json = client.get("/api/v1/batch/jobs/BJ-API-RED-1/report?redacted=true")
+    assert resp_json.status_code == 200
+    rep = resp_json.json()["data"]["report"]
+    assert rep["redacted"] is True
+    assert rep["reportMode"] == "redacted"
+    pol = rep["policies"][0]
+    assert pol["diffPageCount"] == 2
+    assert len(pol["pageDiffSummaries"]) == 2
+    assert pol["pageDiffSummaries"][0]["pageLabel"] == "第 3 页"
+    assert pol["pageDiffSummaries"][1]["pageLabel"] == "第 6 页"
+    for cf in pol["coreFields"]:
+        assert "oldValue" not in cf
+        assert "newValue" not in cf
+        assert "oldPdfValue" not in cf
+        assert "newPdfValue" not in cf
+    raw_dump = resp_json.text
+    for leaked in ("88888.88", "99999.99", "旧表内容", "新表内容"):
+        assert leaked not in raw_dump
+
+    # 2. Redacted JSON download filename
+    resp_dl = client.get("/api/v1/batch/jobs/BJ-API-RED-1/report?download=true&redacted=true")
+    assert resp_dl.status_code == 200
+    assert "batch-report-BJ-API-RED-1-redacted.json" in resp_dl.headers.get("content-disposition", "")
+
+    # 3. Redacted HTML ledger endpoint
+    resp_html = client.get("/api/v1/batch/jobs/BJ-API-RED-1/ledger-report?redacted=true")
+    assert resp_html.status_code == 200
+    assert "batch_ledger_report_BJ-API-RED-1_redacted.html" in resp_html.headers.get("content-disposition", "")
+    html_text = resp_html.text
+    assert "脱敏版" in html_text
+    assert "第 3 页" in html_text
+    assert "第 6 页" in html_text
+    for leaked in ("88888.88", "99999.99", "旧表内容", "新表内容"):
+        assert leaked not in html_text

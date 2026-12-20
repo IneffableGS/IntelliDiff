@@ -18,6 +18,7 @@ import {
   formatBatchTriggerLabel,
 } from '../utils/displayNaming';
 import { GlassRadioGroup } from './GlassRadioGroup';
+import type { BatchReportMode } from '../types/batch';
 
 export interface BatchLedgerReportSummary {
   totalPolicies: number;
@@ -138,6 +139,7 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [reportMode, setReportMode] = useState<BatchReportMode>('standard');
 
   const dateRangeInvalid = useMemo(() => {
     return dateMode === 'range' && Boolean(dateFrom && dateTo && dateFrom > dateTo);
@@ -244,14 +246,19 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
     singleDate || dateFrom || dateTo || statusFilter !== 'ALL' || searchQuery.trim()
   );
 
-  const openReportPreview = async (entry: BatchLedgerReportEntry) => {
+  const openReportPreview = async (
+    entry: BatchLedgerReportEntry,
+    modeOverride?: BatchReportMode
+  ) => {
+    const activeMode = modeOverride ?? reportMode;
+    const redactedParam = activeMode === 'redacted' ? '&redacted=true' : '';
     setPreviewEntry(entry);
     setPreviewHtml(null);
     setPreviewError(null);
     setPreviewLoading(true);
     try {
       const resp = await fetch(
-        apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(entry.jobId)}/ledger-report?inline=true`),
+        apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(entry.jobId)}/ledger-report?inline=true${redactedParam}`),
         { credentials: 'include' }
       );
       if (!resp.ok) {
@@ -273,12 +280,16 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
     }
   };
 
-  const downloadBatchHtml = async (jobId: string) => {
+  const downloadBatchHtml = async (jobId: string, modeOverride?: BatchReportMode) => {
+    const activeMode = modeOverride ?? reportMode;
+    const isRedacted = activeMode === 'redacted';
     setDownloadingId(`${jobId}:html`);
     setError(null);
     try {
       const resp = await fetch(
-        apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(jobId)}/ledger-report`),
+        apiUrl(
+          `/api/v1/batch/jobs/${encodeURIComponent(jobId)}/ledger-report${isRedacted ? '?redacted=true' : ''}`
+        ),
         { credentials: 'include' }
       );
       if (!resp.ok) {
@@ -289,7 +300,7 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `batch_ledger_report_${safeId}.html`;
+      link.download = `batch_ledger_report_${safeId}${isRedacted ? '_redacted' : ''}.html`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -299,12 +310,16 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
     }
   };
 
-  const downloadBatchJson = async (jobId: string) => {
+  const downloadBatchJson = async (jobId: string, modeOverride?: BatchReportMode) => {
+    const activeMode = modeOverride ?? reportMode;
+    const isRedacted = activeMode === 'redacted';
     setDownloadingId(`${jobId}:json`);
     setError(null);
     try {
       const resp = await fetch(
-        apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(jobId)}/report?download=true`),
+        apiUrl(
+          `/api/v1/batch/jobs/${encodeURIComponent(jobId)}/report?download=true${isRedacted ? '&redacted=true' : ''}`
+        ),
         { credentials: 'include' }
       );
       if (!resp.ok) {
@@ -315,7 +330,7 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `batch-report-${safeId}.json`;
+      link.download = `batch-report-${safeId}${isRedacted ? '-redacted' : ''}.json`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -325,9 +340,11 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
     }
   };
 
-  const openInNewTab = (jobId: string) => {
+  const openInNewTab = (jobId: string, modeOverride?: BatchReportMode) => {
+    const activeMode = modeOverride ?? reportMode;
+    const redactedParam = activeMode === 'redacted' ? '&redacted=true' : '';
     window.open(
-      apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(jobId)}/ledger-report?inline=true`),
+      apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(jobId)}/ledger-report?inline=true${redactedParam}`),
       '_blank',
       'noopener,noreferrer'
     );
@@ -388,7 +405,16 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <GlassRadioGroup
+              ariaLabel="批量任务报告版本"
+              value={reportMode}
+              options={[
+                { value: 'standard', label: '标准版' },
+                { value: 'redacted', label: '脱敏版（不含数值）' },
+              ]}
+              onChange={(mode) => setReportMode(mode as BatchReportMode)}
+            />
             {hasAnyFilter && (
               <button
                 type="button"
@@ -765,6 +791,19 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <GlassRadioGroup
+                    ariaLabel="预览报告版本切换"
+                    value={reportMode}
+                    options={[
+                      { value: 'standard', label: '标准版' },
+                      { value: 'redacted', label: '脱敏版' },
+                    ]}
+                    onChange={(mode) => {
+                      const next = mode as BatchReportMode;
+                      setReportMode(next);
+                      void openReportPreview(previewEntry, next);
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => openInNewTab(previewEntry.jobId)}
