@@ -26,10 +26,18 @@ import {
 import { AiPageAuditState } from './PageElementsInspector';
 import { comparePageElements } from '../utils/pageElements';
 import {
+  buildPageHeatOverview,
+  isBusinessVerifyMode,
+  PdfWorkspaceMode,
+} from '../utils/pdfWorkspaceHelpers';
+import {
   Loader2,
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   XCircle,
 } from 'lucide-react';
 
@@ -354,6 +362,10 @@ interface RealPdfDualViewerProps {
   onActivePageChange?: (pageNumber: number) => void;
   /** 当前选择的文档类型（产品说明书场景下侧边栏不显示 PDF 元数据与页面尺寸差异） */
   selectedDocumentType?: DocumentTypeOption;
+  /** 工作台模式：通用 PDF 对比 vs 业务核验（保单/产品说明书） */
+  workspaceMode?: PdfWorkspaceMode;
+  /** 通用 PDF 对比模式下的离线 HTML 对比报告导出回调 */
+  onExportHtmlReport?: () => void;
   /** 核对完成后「归档至验收台账」升为唯一纯蓝主按钮 */
   verifyDone?: boolean;
 }
@@ -491,8 +503,12 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   onToggleFocusField,
   onActivePageChange,
   selectedDocumentType = 'auto',
+  workspaceMode = 'generic-pdf',
+  onExportHtmlReport,
   verifyDone = false,
 }) => {
+  const isGenericPdf = !isBusinessVerifyMode(workspaceMode);
+  const [onlyChangedPages, setOnlyChangedPages] = useState(false);
   const [matrixFilter, setMatrixFilter] = useState<'ALL' | 'DIFF' | 'EXEMPTED'>('ALL');
   const [matrixQuery, setMatrixQuery] = useState('');
   const maxPages = Math.max(oldPdf?.pageCount ?? 0, newPdf?.pageCount ?? 0, 1);
@@ -805,6 +821,39 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
 
   const currentPageMeta = allPageComparisons.find((cmp) => cmp.pageNumber === currentPage);
 
+  const pageHeat = useMemo(
+    () => buildPageHeatOverview(allPageComparisons),
+    [allPageComparisons]
+  );
+
+  useEffect(() => {
+    if (onlyChangedPages && pageHeat.changedPageCount === 0) {
+      setOnlyChangedPages(false);
+    }
+  }, [onlyChangedPages, pageHeat.changedPageCount]);
+
+  const visibleHeatPages = useMemo(
+    () => (onlyChangedPages ? pageHeat.items.filter((item) => item.diffCount > 0) : pageHeat.items),
+    [onlyChangedPages, pageHeat]
+  );
+
+  const activeDiffIndex = useMemo(() => {
+    const activeId = pulseId || selectedDiffId;
+    if (!activeId) return -1;
+    return visibleCards.findIndex((card) => (card.engineId || card.id) === activeId);
+  }, [pulseId, selectedDiffId, visibleCards]);
+
+  const stepDiff = (delta: -1 | 1) => {
+    if (visibleCards.length === 0) return;
+    const nextIdx =
+      activeDiffIndex < 0
+        ? delta > 0
+          ? 0
+          : visibleCards.length - 1
+        : (activeDiffIndex + delta + visibleCards.length) % visibleCards.length;
+    focusCard(visibleCards[nextIdx]);
+  };
+
   const isFieldDiff = (chk: ThreeWayFieldCheck) => {
     if (chk.exempted) return false;
     return (
@@ -1053,18 +1102,31 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onSaveVerificationRecord?.()}
-                className={`h-10 ${verifyDone ? 'wb-btn-primary' : 'wb-btn-secondary'}`}
-                title={
-                  oldPdf && newPdf
-                    ? '归档当前双版比对结果至验收台账'
-                    : '上传文档 PDF 后可归档至验收台账'
-                }
-              >
-                <span>归档至验收台账</span>
-              </button>
+              {isGenericPdf ? (
+                <button
+                  type="button"
+                  onClick={() => onExportHtmlReport?.()}
+                  disabled={!oldPdf || !newPdf || !onExportHtmlReport}
+                  className={`h-10 ${verifyDone ? 'wb-btn-primary' : 'wb-btn-secondary'}`}
+                  title="导出离线可打印的双版 PDF 内容对比 HTML 报告"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>导出对比报告</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSaveVerificationRecord?.()}
+                  className={`h-10 ${verifyDone ? 'wb-btn-primary' : 'wb-btn-secondary'}`}
+                  title={
+                    oldPdf && newPdf
+                      ? '归档当前双版比对结果至验收台账'
+                      : '上传文档 PDF 后可归档至验收台账'
+                  }
+                >
+                  <span>归档至验收台账</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1114,7 +1176,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
           </div>
         )}
 
-        {engineTask && (engineTask.documentType || engineTask.documentIdentity?.documentKey) && (
+        {!isGenericPdf && engineTask && (engineTask.documentType || engineTask.documentIdentity?.documentKey) && (
           <div className="px-4 sm:px-5 pb-3">
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               {engineTask.documentType && (
@@ -1130,6 +1192,98 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
             </div>
           </div>
         )}
+
+        {/* Page Change Heat Strip + Diff Stepper (Draftable / Acrobat Compare pattern) */}
+        <div
+          aria-label="页面变更热力导航条"
+          className="px-4 sm:px-5 py-2.5 border-t border-border-subtle bg-surface-1/60 flex flex-wrap items-center justify-between gap-2.5"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-x-auto pb-0.5">
+            <span className="wb-meta shrink-0 text-[12px] font-medium text-ink-600">
+              页变更热力
+            </span>
+            {pageHeat.changedPageCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setOnlyChangedPages((v) => !v)}
+                className={`shrink-0 px-2 py-0.5 text-[11.5px] rounded-[2px] border transition-colors ${
+                  onlyChangedPages
+                    ? 'border-brand-600 bg-brand-50 text-brand-700 font-medium'
+                    : 'border-border-strong bg-surface-0 text-ink-600 hover:text-ink-900'
+                }`}
+              >
+                仅差异页 ({pageHeat.changedPageCount})
+              </button>
+            )}
+            <div className="flex items-center gap-1.5 min-w-0">
+              {visibleHeatPages.map((pg) => {
+                const isCurrent = pg.pageNumber === currentPage;
+                const dotClass =
+                  pg.heat === 'high'
+                    ? 'bg-danger'
+                    : pg.heat === 'medium'
+                      ? 'bg-warning'
+                      : pg.heat === 'low'
+                        ? 'bg-brand-500'
+                        : 'bg-ink-300';
+                return (
+                  <button
+                    key={pg.pageNumber}
+                    type="button"
+                    onClick={() => goToPage(pg.pageNumber)}
+                    title={`第 ${pg.pageNumber} 页${pg.sectionName ? ` · ${pg.sectionName}` : ''}：${pg.diffCount} 处差异`}
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[2px] border text-[12px] wb-num transition-colors ${
+                      isCurrent
+                        ? 'border-brand-600 bg-brand-600 text-white font-semibold'
+                        : pg.diffCount > 0
+                          ? 'border-border-strong bg-surface-0 text-ink-900 hover:border-brand-400'
+                          : 'border-border-subtle bg-surface-0/70 text-ink-500 hover:text-ink-800'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${isCurrent ? 'bg-white' : dotClass}`}
+                      aria-hidden="true"
+                    />
+                    <span>P.{pg.pageNumber}</span>
+                    {pg.diffCount > 0 && (
+                      <span className={`text-[11px] ${isCurrent ? 'text-white/90' : 'text-ink-500'}`}>
+                        {pg.diffCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="wb-meta wb-num text-[12px] text-ink-500 mr-1">
+              {visibleCards.length > 0
+                ? `差异 ${activeDiffIndex >= 0 ? activeDiffIndex + 1 : 0} / ${visibleCards.length}`
+                : '0 处差异'}
+            </span>
+            <button
+              type="button"
+              onClick={() => stepDiff(-1)}
+              disabled={visibleCards.length === 0}
+              className="wb-btn-secondary h-7 px-2 text-[12px]"
+              title="跳转到上一处差异"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>上一处</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => stepDiff(1)}
+              disabled={visibleCards.length === 0}
+              className="wb-btn-secondary h-7 px-2 text-[12px]"
+              title="跳转到下一处差异"
+            >
+              <span>下一处</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
 
         <div className="wb-bench">
           {viewMode === 'heatmap' ? renderHeatPane('old') : renderCanvasPane('old')}
@@ -1158,7 +1312,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                   { value: 'all', label: '全部' },
                   { value: 'text', label: '文本' },
                   { value: 'table', label: '表格' },
-                  { value: 'seal', label: '印章' },
+                  { value: 'seal', label: isGenericPdf ? '图像/版式' : '印章' },
                 ]}
               />
             </div>
@@ -1413,6 +1567,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
         </div>
       </section>
 
+      {!isGenericPdf && (
       <section id="core-field-matrix" className="glass-panel wb-sheet-pad space-y-4" aria-label="核心字段对照矩阵">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
@@ -1553,6 +1708,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
         </div>
         {diffs.length > 0 && <p className="wb-meta text-ink-600">当前有效字段差异 {diffs.length} 项，豁免后会从阻断结论中扣除并保留审计。</p>}
       </section>
+      )}
     </div>
   );
 };
