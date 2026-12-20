@@ -209,13 +209,27 @@ export interface BatchHealth {
   lastJobId: string | null;
 }
 
+export type BatchReportMode = 'standard' | 'redacted';
+
+export interface BatchReportPageDiffSummary {
+  pageLabel: string;
+  oldPage: number | null;
+  newPage: number | null;
+  diffCount: number;
+  highRiskCount: number;
+  categories: string[];
+  affectedFields: string[];
+  description: string;
+}
+
 export interface BatchReportCoreField {
   fieldKey: string;
   fieldLabel: string;
-  oldValue: string;
-  newValue: string;
+  oldValue?: string;
+  newValue?: string;
   consistent: boolean;
   status: string;
+  statusLabel?: string;
   rawStatus: string;
   exempted: boolean;
   oldPage?: number | null;
@@ -262,6 +276,8 @@ export interface BatchReportPolicyItem {
   coreFieldSummary: BatchReportCoreFieldSummary;
   coreFields: BatchReportCoreField[];
   diffCoreFields: BatchReportCoreField[];
+  diffPageCount?: number;
+  pageDiffSummaries?: BatchReportPageDiffSummary[];
   oldPdfName: string;
   newPdfName: string;
   oldPageCount: number;
@@ -313,6 +329,9 @@ export interface BatchReportSummary {
 
 export interface BatchJobReport {
   reportVersion: string;
+  reportMode?: BatchReportMode;
+  redacted?: boolean;
+  redactionNotice?: string;
   reportScope: 'unified_final_verdict' | 'core_fields_only' | string;
   scopeRule: string;
   generatedAt: string;
