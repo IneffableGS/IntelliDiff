@@ -22,6 +22,7 @@ import { IgnoreRulesSection } from './IgnoreRulesSection';
 import { SystemDiagnosticsSection } from './SystemDiagnosticsSection';
 import { SystemSettingsHub } from './SystemSettingsHub';
 import { BatchSchedulesPanel } from './BatchSchedulesPanel';
+import { DatasourcesPanel } from './DatasourcesPanel';
 import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
 import type { SettingsRouteSection } from '../workbenchRoutes';
 
@@ -1166,86 +1167,16 @@ export function WorkbenchSettingsPanel({
       </section>
       )}
 
-      {/* Section 2A: Datasource Prefix & Baseline Source Mode (Dedicated /settings/datasources) */}
+      {/* Section 2A: Dedicated Datasource Management Console (/settings/datasources) */}
       {effectiveShowDatasources && (
-      <section
-        id="settings-datasources"
-        className="glass-panel rounded-none scroll-mt-32"
-        aria-label="数据源扫描前缀配置"
-      >
-        <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h3 className="wb-subtitle">对象存储与基准源配置</h3>
-              <span className="wb-badge wb-badge-brand">
-                {oldSourceMode === 'S3_PREFIX' ? '基准源：S3 / OBS 前缀' : '基准源：本地基准目录'}
-              </span>
-              <span className="wb-badge">修改后需点击底部保存</span>
-            </div>
-            <p className="wb-meta">
-              配置批量跑批的新平台扫描前缀与旧平台基准源读取模式；源 PDF 严格保持原位只读，凭证密钥仅由服务端环境变量托管且永不回显。
-            </p>
-          </div>
-        </div>
-
-        <div className="divide-y divide-border-subtle">
-          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-0.5 max-w-xl">
-              <div className="text-[14px] font-medium text-ink-900">新平台对象存储扫描前缀（scanPrefix）</div>
-              <p className="wb-meta text-[12.5px]">
-                留空时默认按当天日期自动拼接 <span className="wb-mono">ppf/new/mm/dd/</span>；指定前缀后将优先扫描该路径。
-              </p>
-            </div>
-            <input
-              type="text"
-              aria-label="新平台对象存储扫描前缀"
-              value={scanPrefix}
-              onChange={(e) => setScanPrefix(e.target.value)}
-              placeholder="例如：ppf/new/12/19/（留空按当日自动扫描）"
-              className="wb-input wb-mono h-9 w-full sm:w-[320px] px-3 text-[13px]"
-            />
-          </div>
-
-          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-0.5 max-w-xl">
-              <div className="text-[14px] font-medium text-ink-900">旧平台基准文件读取模式</div>
-              <p className="wb-meta text-[12.5px]">
-                选择批量配对时旧版基准文档的来源位置：服务器本地挂载目录或对象存储指定前缀。
-              </p>
-            </div>
-            <GlassRadioGroup
-              ariaLabel="旧平台基准文件读取模式"
-              value={oldSourceMode}
-              onChange={(val) => setOldSourceMode(val as 'LOCAL_DIR' | 'S3_PREFIX')}
-              options={[
-                { value: 'LOCAL_DIR', label: '本地基准目录' },
-                { value: 'S3_PREFIX', label: 'S3 / OBS 前缀' },
-              ]}
-            />
-          </div>
-
-          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-0.5 max-w-xl">
-              <div className="text-[14px] font-medium text-ink-900">
-                {oldSourceMode === 'S3_PREFIX' ? '旧平台 S3 基准前缀（oldScanPrefix）' : '旧平台本地子目录前缀（可选）'}
-              </div>
-              <p className="wb-meta text-[12.5px]">
-                {oldSourceMode === 'S3_PREFIX'
-                  ? '填写对象存储中旧版基准 PDF 所在前缀路径，禁止包含 .. 等路径穿越字符。'
-                  : '留空时读取后端配置的默认本地基准目录，填写后将限定在该相对子目录下检索。'}
-              </p>
-            </div>
-            <input
-              type="text"
-              aria-label="旧平台基准扫描前缀"
-              value={oldScanPrefix}
-              onChange={(e) => setOldScanPrefix(e.target.value)}
-              placeholder={oldSourceMode === 'S3_PREFIX' ? '例如：ppf/old/baseline/' : '留空使用默认本地基准目录'}
-              className="wb-input wb-mono h-9 w-full sm:w-[320px] px-3 text-[13px]"
-            />
-          </div>
-        </div>
-      </section>
+        <DatasourcesPanel
+          scanPrefix={scanPrefix}
+          oldSourceMode={oldSourceMode}
+          oldScanPrefix={oldScanPrefix}
+          onChangeScanPrefix={setScanPrefix}
+          onChangeOldSourceMode={setOldSourceMode}
+          onChangeOldScanPrefix={setOldScanPrefix}
+        />
       )}
 
       {/* Section 2B: Dedicated Schedule Orchestration Console (/tasks/schedules) */}
