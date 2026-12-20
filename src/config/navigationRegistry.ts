@@ -403,7 +403,7 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     featureFlag: 'FEATURE_GENERAL_BUSINESS_VERIFY',
   },
 
-  // 04 任务中心
+  // 04 任务中心（3 项职责独立、零重叠：单次任务 / 批量任务 / 调度管理）
   {
     id: 'tasks-all',
     domain: 'tasks',
@@ -411,8 +411,8 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     tab: 'tasks',
     path: TASKS_PATH,
     aliases: [TASKS_HISTORY_PATH],
-    label: '全部任务',
-    shortHint: '统一对比任务列表、历史回溯、状态筛选与重新比对',
+    label: '单次任务',
+    shortHint: '多格式交互式单次对比队列、状态追踪、结果恢复与一键重比',
     iconKey: 'list-checks',
     minRole: 'viewer',
     status: 'active',
@@ -426,7 +426,7 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     path: TASKS_BATCH_PATH,
     aliases: [BATCH_JOBS_PATH],
     label: '批量任务',
-    shortHint: '对象存储与数据库批量扫描、配对、断点续跑与批次报告',
+    shortHint: '手动跑批触发、批次队列监控、断点续跑与分栏明细/报告导出',
     iconKey: 'layers',
     minRole: 'viewer',
     status: 'active',
@@ -440,7 +440,7 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     path: TASKS_SCHEDULES_PATH,
     aliases: [],
     label: '调度管理',
-    shortHint: '批量定时扫描计划、执行间隔与窗口调度配置',
+    shortHint: '批量定时扫描计划、首次时刻与滚动间隔及未来触发推演',
     iconKey: 'calendar-clock',
     minRole: 'admin',
     status: 'active',
