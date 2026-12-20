@@ -701,86 +701,93 @@ def test_batch_ledger_html_redacted_hides_values_and_shows_page_diff_summaries(t
 def test_batch_report_api_redacted_json_and_ledger_html(tmp_path) -> None:
     settings = Settings(database_url=f"sqlite+pysqlite:///{(tmp_path / 'api_red.db').as_posix()}")
     app = create_app(settings)
-    client = TestClient(app)
+    with TestClient(app) as client:
+        SessionLocal = sessionmaker(bind=app.state.engine, future=True)
+        with SessionLocal() as session:
+            now = datetime.now(timezone.utc)
+            rec = VerificationRecordRow(
+                id="VR-RED-1",
+                policy_no="POL-API-RED-1",
+                product_name="测试人寿保单",
+                mode="DUAL_PDF",
+                reviewer="系统批量核验",
+                verdict="存在异常",
+                stats={"totalChecks": 2, "matchedCount": 1, "diffCount": 1, "blockerCount": 1, "exemptedCount": 0},
+                vision_models_used=[],
+                top_diffs_summary=[],
+                checks_snapshot=[
+                    {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-API-RED-1", "newPdfValue": "POL-API-RED-1", "status": "MATCH", "oldPage": 1, "newPage": 1},
+                    {"fieldKey": "Prem", "fieldLabel": "保险费", "oldPdfValue": "88888.88", "newPdfValue": "99999.99", "status": "BOTH_DIFF", "oldPage": 3, "newPage": 3},
+                ],
+                compare_diffs_snapshot=[
+                    {"id": "D1", "fieldKey": "Prem", "fieldLabel": "保险费", "diffType": "text", "risk": "high", "oldPage": 3, "newPage": 3, "oldText": "88888.88", "newText": "99999.99"},
+                    {"id": "D2", "diffType": "table", "risk": "medium", "oldPage": 6, "newPage": 6, "oldText": "旧表内容", "newText": "新表内容"},
+                ],
+                created_at=now,
+                updated_at=now,
+            )
+            job = BatchJobRow(
+                id="BJ-API-RED-1",
+                name="脱敏API测试批次",
+                status="COMPLETED",
+                trigger="MANUAL",
+                actor="tester",
+                s3_prefix="pdf/",
+                created_at=now,
+                updated_at=now,
+                started_at=now,
+                finished_at=now,
+            )
+            item = BatchJobItemRow(
+                id="BI-API-RED-1",
+                job_id=job.id,
+                policy_no="POL-API-RED-1",
+                status="SUCCESS",
+                verification_record_id=rec.id,
+                contract_name="测试人寿保单",
+                old_page_count=6,
+                new_page_count=6,
+                created_at=now,
+                updated_at=now,
+                finished_at=now,
+            )
+            session.add_all([rec, job])
+            session.flush()
+            session.add(item)
+            session.commit()
 
-    SessionLocal = sessionmaker(bind=app.state.engine, future=True)
-    with SessionLocal() as session:
-        now = datetime.now(timezone.utc)
-        rec = VerificationRecordRow(
-            id="VR-RED-1",
-            policy_no="POL-API-RED-1",
-            contract_name="测试人寿保单",
-            reviewer="系统批量核验",
-            verdict="存在异常",
-            checks_snapshot=[
-                {"fieldKey": "ContNo", "fieldLabel": "保单号", "oldPdfValue": "POL-API-RED-1", "newPdfValue": "POL-API-RED-1", "status": "MATCH", "oldPage": 1, "newPage": 1},
-                {"fieldKey": "Prem", "fieldLabel": "保险费", "oldPdfValue": "88888.88", "newPdfValue": "99999.99", "status": "BOTH_DIFF", "oldPage": 3, "newPage": 3},
-            ],
-            compare_diffs_snapshot=[
-                {"id": "D1", "fieldKey": "Prem", "fieldLabel": "保险费", "diffType": "text", "risk": "high", "oldPage": 3, "newPage": 3, "oldText": "88888.88", "newText": "99999.99"},
-                {"id": "D2", "diffType": "table", "risk": "medium", "oldPage": 6, "newPage": 6, "oldText": "旧表内容", "newText": "新表内容"},
-            ],
-            created_at=now,
-        )
-        job = BatchJobRow(
-            id="BJ-API-RED-1",
-            name="脱敏API测试批次",
-            status="COMPLETED",
-            trigger="MANUAL",
-            actor="tester",
-            s3_prefix="pdf/",
-            created_at=now,
-            started_at=now,
-            finished_at=now,
-        )
-        item = BatchJobItemRow(
-            id="BI-API-RED-1",
-            job_id=job.id,
-            policy_no="POL-API-RED-1",
-            status="SUCCESS",
-            verification_record_id=rec.id,
-            contract_name="测试人寿保单",
-            old_page_count=6,
-            new_page_count=6,
-            created_at=now,
-            updated_at=now,
-            finished_at=now,
-        )
-        session.add_all([rec, job, item])
-        session.commit()
+        # 1. Redacted JSON endpoint
+        resp_json = client.get("/api/v1/batch/jobs/BJ-API-RED-1/report?redacted=true")
+        assert resp_json.status_code == 200
+        rep = resp_json.json()["data"]["report"]
+        assert rep["redacted"] is True
+        assert rep["reportMode"] == "redacted"
+        pol = rep["policies"][0]
+        assert pol["diffPageCount"] == 2
+        assert len(pol["pageDiffSummaries"]) == 2
+        assert pol["pageDiffSummaries"][0]["pageLabel"] == "第 3 页"
+        assert pol["pageDiffSummaries"][1]["pageLabel"] == "第 6 页"
+        for cf in pol["coreFields"]:
+            assert "oldValue" not in cf
+            assert "newValue" not in cf
+            assert "oldPdfValue" not in cf
+            assert "newPdfValue" not in cf
+        raw_dump = resp_json.text
+        for leaked in ("88888.88", "99999.99", "旧表内容", "新表内容"):
+            assert leaked not in raw_dump
 
-    # 1. Redacted JSON endpoint
-    resp_json = client.get("/api/v1/batch/jobs/BJ-API-RED-1/report?redacted=true")
-    assert resp_json.status_code == 200
-    rep = resp_json.json()["data"]["report"]
-    assert rep["redacted"] is True
-    assert rep["reportMode"] == "redacted"
-    pol = rep["policies"][0]
-    assert pol["diffPageCount"] == 2
-    assert len(pol["pageDiffSummaries"]) == 2
-    assert pol["pageDiffSummaries"][0]["pageLabel"] == "第 3 页"
-    assert pol["pageDiffSummaries"][1]["pageLabel"] == "第 6 页"
-    for cf in pol["coreFields"]:
-        assert "oldValue" not in cf
-        assert "newValue" not in cf
-        assert "oldPdfValue" not in cf
-        assert "newPdfValue" not in cf
-    raw_dump = resp_json.text
-    for leaked in ("88888.88", "99999.99", "旧表内容", "新表内容"):
-        assert leaked not in raw_dump
+        # 2. Redacted JSON download filename
+        resp_dl = client.get("/api/v1/batch/jobs/BJ-API-RED-1/report?download=true&redacted=true")
+        assert resp_dl.status_code == 200
+        assert "batch-report-BJ-API-RED-1-redacted.json" in resp_dl.headers.get("content-disposition", "")
 
-    # 2. Redacted JSON download filename
-    resp_dl = client.get("/api/v1/batch/jobs/BJ-API-RED-1/report?download=true&redacted=true")
-    assert resp_dl.status_code == 200
-    assert "batch-report-BJ-API-RED-1-redacted.json" in resp_dl.headers.get("content-disposition", "")
-
-    # 3. Redacted HTML ledger endpoint
-    resp_html = client.get("/api/v1/batch/jobs/BJ-API-RED-1/ledger-report?redacted=true")
-    assert resp_html.status_code == 200
-    assert "batch_ledger_report_BJ-API-RED-1_redacted.html" in resp_html.headers.get("content-disposition", "")
-    html_text = resp_html.text
-    assert "脱敏版" in html_text
-    assert "第 3 页" in html_text
-    assert "第 6 页" in html_text
-    for leaked in ("88888.88", "99999.99", "旧表内容", "新表内容"):
-        assert leaked not in html_text
+        # 3. Redacted HTML ledger endpoint
+        resp_html = client.get("/api/v1/batch/jobs/BJ-API-RED-1/ledger-report?redacted=true")
+        assert resp_html.status_code == 200
+        assert "batch_ledger_report_BJ-API-RED-1_redacted.html" in resp_html.headers.get("content-disposition", "")
+        html_text = resp_html.text
+        assert "脱敏版" in html_text
+        assert "第 3 页" in html_text
+        assert "第 6 页" in html_text
+        for leaked in ("88888.88", "99999.99", "旧表内容", "新表内容"):
+            assert leaked not in html_text

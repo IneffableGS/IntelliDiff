@@ -504,7 +504,10 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
       if (r.verdict === 'PASS') passCount += 1;
       else if (r.verdict === 'FAIL') failCount += 1;
       else pendingCount += 1;
-      evidenceCount += (r.evidenceImages || []).length;
+      evidenceCount += (r.checksSnapshot || []).reduce(
+        (acc, c) => acc + (c.evidenceOldPath ? 1 : 0) + (c.evidenceNewPath ? 1 : 0),
+        0
+      );
     }
     return {
       total: baseScopeRecords.length,
@@ -1360,7 +1363,10 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
               </thead>
               <tbody>
                 {filteredRecords.map((rec) => {
-                  const evCount = (rec.evidenceImages || []).length;
+                  const evCount = (rec.checksSnapshot || []).reduce(
+                    (acc, c) => acc + (c.evidenceOldPath ? 1 : 0) + (c.evidenceNewPath ? 1 : 0),
+                    0
+                  );
                   return (
                     <tr
                       key={rec.id}

@@ -826,7 +826,9 @@ export function BatchJobsPanel({
             <div className="space-y-0.5">
               <h3 className="wb-subtitle text-[15px]">配置手动全量跑批窗口</h3>
               <p className="wb-meta text-[12.5px]">
-                左闭右开区间 [{manualTimeValidation.startTime}, {manualTimeValidation.endTime}) 强制全量重比并独立归档，不影响定时增量去重。
+                {manualTimeValidation.valid
+                  ? `左闭右开区间 [${manualTimeValidation.startTime}, ${manualTimeValidation.endTime}) 强制全量重比并独立归档，不影响定时增量去重。`
+                  : manualTimeValidation.error}
               </p>
             </div>
             <div className="flex items-center gap-1.5">

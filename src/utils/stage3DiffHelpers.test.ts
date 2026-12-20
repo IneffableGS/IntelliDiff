@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 import {
   buildCsvRowDiffExport,
   buildMarkdownChangeDigest,
@@ -14,10 +15,10 @@ import {
 
 describe('stage3DiffHelpers', () => {
   it('neutralizes spreadsheet formula prefixes and quotes special CSV cells', () => {
-    expect(escapeSafeCsvCell('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
-    expect(escapeSafeCsvCell('+123')).toBe("'+123");
-    expect(escapeSafeCsvCell('a, "b"')).toBe('"a, ""b"""');
-    expect(escapeSafeCsvCell('plain')).toBe('plain');
+    assert.equal(escapeSafeCsvCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+    assert.equal(escapeSafeCsvCell('+123'), "'+123");
+    assert.equal(escapeSafeCsvCell('a, "b"'), '"a, ""b"""');
+    assert.equal(escapeSafeCsvCell('plain'), 'plain');
   });
 
   it('counts structured node statuses accurately and exports safe CSV', () => {
@@ -36,7 +37,7 @@ describe('stage3DiffHelpers', () => {
       { path: '$.d', depth: 1, status: 'equal', baselineValue: 'ok', targetValue: 'ok' },
     ];
     const counts = countStructuredNodeStatuses(nodes);
-    expect(counts).toEqual({
+    assert.deepEqual(counts, {
       total: 4,
       changed: 3,
       added: 1,
@@ -45,8 +46,8 @@ describe('stage3DiffHelpers', () => {
       typeChanged: 1,
     });
     const csv = buildStructuredTreeDiffCsv(nodes);
-    expect(csv).toContain("'=100");
-    expect(csv).toContain('type_changed,$.c');
+    assert.ok(csv.includes("'=100"));
+    assert.ok(csv.includes('type_changed,$.c'));
   });
 
   it('isolates changed CSV columns and exports row diffs', () => {
@@ -62,9 +63,9 @@ describe('stage3DiffHelpers', () => {
       },
     ];
     const cols = resolveChangedCsvColumns(['id', 'name', 'price'], ['id', 'name', 'price'], ['id', 'name', 'price'], rows);
-    expect(cols).toEqual(['price']);
+    assert.deepEqual(cols, ['price']);
     const exported = buildCsvRowDiffExport(['id', 'price'], rows);
-    expect(exported).toContain('10 -> 12');
+    assert.ok(exported.includes('10 -> 12'));
   });
 
   it('groups Markdown nodes into section outline and builds digest', () => {
@@ -98,15 +99,15 @@ describe('stage3DiffHelpers', () => {
       },
     ];
     const outline = buildMarkdownSectionOutline(nodes);
-    expect(outline.length).toBe(2);
-    expect(outline[0].changedBlocks).toBe(1);
-    expect(outline[0].status).toBe('modified');
-    expect(outline[1].formatOnlyBlocks).toBe(1);
-    expect(outline[1].status).toBe('source_only_changed');
+    assert.equal(outline.length, 2);
+    assert.equal(outline[0].changedBlocks, 1);
+    assert.equal(outline[0].status, 'modified');
+    assert.equal(outline[1].formatOnlyBlocks, 1);
+    assert.equal(outline[1].status, 'source_only_changed');
 
     const digest = buildMarkdownChangeDigest(nodes, 'v1.md', 'v2.md');
-    expect(digest).toContain('v1.md → v2.md');
-    expect(digest).toContain('**[修改]**');
-    expect(digest).toContain('**[仅格式]**');
+    assert.ok(digest.includes('v1.md → v2.md'));
+    assert.ok(digest.includes('**[修改]**'));
+    assert.ok(digest.includes('**[仅格式]**'));
   });
 });

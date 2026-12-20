@@ -147,7 +147,7 @@ function Invoke-Logged {
   $prevErrorAction = $ErrorActionPreference
   try {
     $ErrorActionPreference = "Continue"
-    & $Action *> $log
+    & $Action 2>&1 | Out-File -FilePath $log -Encoding utf8 -Width 4096
     $code = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $prevErrorAction
@@ -253,7 +253,7 @@ function Install-OfflinePackages([string]$Title) {
   $prevErrorAction = $ErrorActionPreference
   try {
     $ErrorActionPreference = "Continue"
-    & $venvPython -m pip install --no-index --find-links $wheelDir -e ".[dev,mysql,s3,batch,pdf,ocr]" *> $log
+    & $venvPython -m pip install --no-index --find-links $wheelDir -e ".[dev,mysql,s3,batch,pdf,ocr]" 2>&1 | Out-File -FilePath $log -Encoding utf8 -Width 4096
     $code = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $prevErrorAction
@@ -288,7 +288,7 @@ if ((Test-BackendReady $venvPython) -and (Test-OcrReady $venvPython)) {
   $prevErrorAction = $ErrorActionPreference
   try {
     $ErrorActionPreference = "Continue"
-    & $venvPython -m pip install -e ".[dev,mysql,s3,batch,pdf,ocr]" *> $coreLog
+    & $venvPython -m pip install -e ".[dev,mysql,s3,batch,pdf,ocr]" 2>&1 | Out-File -FilePath $coreLog -Encoding utf8 -Width 4096
     $coreCode = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $prevErrorAction
@@ -422,8 +422,13 @@ Push-Location (Join-Path $Root "backend")
 $prevErrorAction = $ErrorActionPreference
 try {
   # uvicorn 将 INFO 日志输出到 stderr；在 PowerShell 5.1 + 2>&1 下需临时切为 Continue，避免把 stderr 当作终止异常
+  $utf8NoBom = New-Object System.Text.UTF8Encoding $false
   $ErrorActionPreference = "Continue"
-  & $venvPython -m uvicorn app.main:app --host $HostAddress --port $Port --workers 1 2>&1 | Tee-Object -FilePath $serverLog -Append
+  & $venvPython -m uvicorn app.main:app --host $HostAddress --port $Port --workers 1 2>&1 | ForEach-Object {
+    $line = "$_"
+    Write-Host $line
+    [System.IO.File]::AppendAllText($serverLog, $line + [Environment]::NewLine, $utf8NoBom)
+  }
   $serverCode = $LASTEXITCODE
   if ($serverCode -ne 0) {
     $ErrorActionPreference = $prevErrorAction

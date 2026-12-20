@@ -542,6 +542,24 @@ def _tail(text: str, limit: int = 200) -> str:
     return f"（已省略前 {omitted} 行）\n" + "\n".join(rows[-limit:])
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _read_log_text(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="replace")
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        text = raw.decode("utf-8-sig", errors="replace")
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("gb18030", errors="replace")
+    text = text.replace("\x00", "")
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
 def run_append(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     session = _load_session(root)
@@ -556,7 +574,7 @@ def run_append(args: argparse.Namespace) -> int:
         log_text = ""
         if args.log_file:
             try:
-                log_text = Path(args.log_file).read_text(encoding="utf-8", errors="replace")
+                log_text = _read_log_text(Path(args.log_file))
             except OSError as exc:
                 log_text = f"无法读取日志：{type(exc).__name__}"
         session["logs"].append({"title": title, "exitCode": code, "text": _tail(log_text)})

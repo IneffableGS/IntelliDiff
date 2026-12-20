@@ -249,10 +249,12 @@ export function SystemSettingsHub({
 
   // Live summaries for the 6 dedicated sub-module hub cells (Zero duplicated forms!)
   const enabledRulesCount = ignoreRules.filter((r) => r.enabled).length;
-  const activeEngineCount = capabilities?.formats
-    ? capabilities.formats.filter((f) => f.status === 'active').length
+  const activeEngineCount = capabilities?.activeFormats
+    ? capabilities.activeFormats.filter((f) => f.active).length
     : null;
-  const totalEngineCount = capabilities?.formats ? capabilities.formats.length : null;
+  const totalEngineCount = capabilities?.activeFormats
+    ? capabilities.activeFormats.length + (capabilities.plannedFormats?.length ?? 0)
+    : null;
 
   const hubModules = [
     {

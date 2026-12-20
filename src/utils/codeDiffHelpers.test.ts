@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 import type { AlignedLineRow } from '../types/unifiedCompare';
 import {
   buildCodeMinimapSegments,
@@ -34,9 +35,9 @@ describe('codeDiffHelpers', () => {
 
     const items = foldUnchangedCodeRows(rows, { enabled: true, contextLines: 2 });
     const folded = items.filter((item) => item.kind === 'folded');
-    expect(folded.length).toBe(2);
-    expect(folded[0].kind === 'folded' && folded[0].hiddenCount).toBe(8);
-    expect(folded[1].kind === 'folded' && folded[1].hiddenCount).toBe(8);
+    assert.equal(folded.length, 2);
+    assert.equal(folded[0].kind === 'folded' && folded[0].hiddenCount, 8);
+    assert.equal(folded[1].kind === 'folded' && folded[1].hiddenCount, 8);
 
     // Expanding first region reveals its hidden lines
     const firstId = folded[0].kind === 'folded' ? folded[0].id : '';
@@ -45,7 +46,7 @@ describe('codeDiffHelpers', () => {
       contextLines: 2,
       expandedRegionIds: new Set([firstId]),
     });
-    expect(expandedItems.filter((item) => item.kind === 'folded').length).toBe(1);
+    assert.equal(expandedItems.filter((item) => item.kind === 'folded').length, 1);
   });
 
   it('treats whitespace-only replace rows as equal when ignoreWhitespace is enabled', () => {
@@ -56,8 +57,8 @@ describe('codeDiffHelpers', () => {
       baselineText: 'const a = 1;',
       targetText: 'const   a   =   1;',
     };
-    expect(resolveEffectiveRowType(row, false)).toBe('replace');
-    expect(resolveEffectiveRowType(row, true)).toBe('equal');
+    assert.equal(resolveEffectiveRowType(row, false), 'replace');
+    assert.equal(resolveEffectiveRowType(row, true), 'equal');
   });
 
   it('generates valid unified diff patch headers and hunks', () => {
@@ -67,12 +68,12 @@ describe('codeDiffHelpers', () => {
       { type: 'insert', baselineLine: null, targetLine: 3, baselineText: '', targetText: 'y = 3' },
     ];
     const patch = buildUnifiedDiffPatch(rows, 'old.py', 'new.py', 1);
-    expect(patch).toContain('--- a/old.py');
-    expect(patch).toContain('+++ b/new.py');
-    expect(patch).toContain('@@ -1,2 +1,3 @@');
-    expect(patch).toContain('-x = 1');
-    expect(patch).toContain('+x = 2');
-    expect(patch).toContain('+y = 3');
+    assert.ok(patch.includes('--- a/old.py'));
+    assert.ok(patch.includes('+++ b/new.py'));
+    assert.ok(patch.includes('@@ -1,2 +1,3 @@'));
+    assert.ok(patch.includes('-x = 1'));
+    assert.ok(patch.includes('+x = 2'));
+    assert.ok(patch.includes('+y = 3'));
   });
 
   it('collects contiguous diff hunks and builds minimap segments', () => {
@@ -84,13 +85,13 @@ describe('codeDiffHelpers', () => {
       { type: 'delete', baselineLine: 9, targetLine: null, baselineText: 'removed', targetText: '' },
     ];
     const hunks = collectCodeDiffHunks(rows);
-    expect(hunks.length).toBe(2);
-    expect(hunks[0].lineNumber).toBe(4);
-    expect(hunks[1].lineNumber).toBe(9);
+    assert.equal(hunks.length, 2);
+    assert.equal(hunks[0].lineNumber, 4);
+    assert.equal(hunks[1].lineNumber, 9);
 
     const segments = buildCodeMinimapSegments(rows, 9);
-    expect(segments.length).toBe(9);
-    expect(segments[3].type).toBe('insert');
-    expect(segments[8].type).toBe('delete');
+    assert.equal(segments.length, 9);
+    assert.equal(segments[3].type, 'insert');
+    assert.equal(segments[8].type, 'delete');
   });
 });

@@ -1262,7 +1262,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
           </section>
         );
       })()
-      ) : (
+      : (
         /* Expanded Input & Options Panel */
         <section className="glass-panel rounded-none p-4 sm:p-5 space-y-4">
           {/* Top Mode Bar: File Upload vs Direct Paste + Templates + Swap + Collapse */}

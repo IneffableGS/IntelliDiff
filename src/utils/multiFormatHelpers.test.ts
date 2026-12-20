@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 import type { UnifiedComparisonResult, UnifiedDifference } from '../types/unifiedCompare';
 import {
   buildUnifiedJsonScopePayload,
@@ -16,55 +17,55 @@ import {
 
 describe('multiFormatHelpers', () => {
   it('formats file sizes and durations cleanly', () => {
-    expect(formatFileSize(512)).toBe('512 B');
-    expect(formatFileSize(2048)).toBe('2.0 KB');
-    expect(formatFileSize(3 * 1024 * 1024)).toBe('3.00 MB');
+    assert.equal(formatFileSize(512), '512 B');
+    assert.equal(formatFileSize(2048), '2.0 KB');
+    assert.equal(formatFileSize(3 * 1024 * 1024), '3.00 MB');
 
-    expect(formatDurationMs(420)).toBe('420ms');
-    expect(formatDurationMs(2350)).toBe('2.4s');
-    expect(formatDurationMs(125000)).toBe('2m 5s');
-    expect(formatDurationMs(null)).toBe('—');
+    assert.equal(formatDurationMs(420), '420ms');
+    assert.equal(formatDurationMs(2350), '2.4s');
+    assert.equal(formatDurationMs(125000), '2m 5s');
+    assert.equal(formatDurationMs(null), '—');
   });
 
   it('validates per-format upload file size limits', () => {
-    expect(validateCompareFile({ name: 'a.py', size: 1024 }, 'code')).toBeNull();
-    expect(validateCompareFile({ name: 'huge.py', size: 25 * 1024 * 1024 }, 'code')).toContain('超出当前格式上限');
-    expect(validateCompareFile({ name: 'photo.png', size: 30 * 1024 * 1024 }, 'image')).toBeNull();
-    expect(validateCompareFile({ name: 'huge.png', size: 45 * 1024 * 1024 }, 'image')).toContain('超出当前格式上限');
+    assert.equal(validateCompareFile({ name: 'a.py', size: 1024 }, 'code'), null);
+    assert.ok(validateCompareFile({ name: 'huge.py', size: 25 * 1024 * 1024 }, 'code')?.includes('超出当前格式上限'));
+    assert.equal(validateCompareFile({ name: 'photo.png', size: 30 * 1024 * 1024 }, 'image'), null);
+    assert.ok(validateCompareFile({ name: 'huge.png', size: 45 * 1024 * 1024 }, 'image')?.includes('超出当前格式上限'));
   });
 
   it('translates diff categories and change types to Chinese', () => {
-    expect(translateDiffCategory('code_ast')).toBe('AST 语义');
-    expect(translateDiffCategory('pixel_region')).toBe('局部图像');
-    expect(translateChangeType('control_flow_changed')).toBe('控制流变更');
-    expect(translateChangeType('type_changed')).toBe('类型变更');
+    assert.equal(translateDiffCategory('code_ast'), 'AST 语义');
+    assert.equal(translateDiffCategory('pixel_region'), '局部图像');
+    assert.equal(translateChangeType('control_flow_changed'), '控制流变更');
+    assert.equal(translateChangeType('type_changed'), '类型变更');
   });
 
   it('returns DESIGN.md semantic tokens for verdicts', () => {
-    expect(getVerdictStyleTokens('PASS').textCls).toBe('text-success');
-    expect(getVerdictStyleTokens('FAIL').textCls).toBe('text-danger');
-    expect(getVerdictStyleTokens('REVIEW_REQUIRED').badgeCls).toContain('wb-badge-warning');
+    assert.equal(getVerdictStyleTokens('PASS').textCls, 'text-success');
+    assert.equal(getVerdictStyleTokens('FAIL').textCls, 'text-danger');
+    assert.ok(getVerdictStyleTokens('REVIEW_REQUIRED').badgeCls.includes('wb-badge-warning'));
   });
 
   it('tokenizes code lines with language-aware comments', () => {
     // JS decrement operator `i--` must NOT be treated as a SQL comment
     const jsTokens = tokenizeCodeLine('for (let i = 10; i--; ) { // loop', 'javascript');
-    expect(jsTokens.some((t) => t.kind === 'comment' && t.text.startsWith('--'))).toBe(false);
-    expect(jsTokens.some((t) => t.kind === 'comment' && t.text === '// loop')).toBe(true);
+    assert.equal(jsTokens.some((t) => t.kind === 'comment' && t.text.startsWith('--')), false);
+    assert.equal(jsTokens.some((t) => t.kind === 'comment' && t.text === '// loop'), true);
 
     // CSS `#id` selector must NOT be treated as a Python comment
     const cssTokens = tokenizeCodeLine('#header { color: red; } /* note */', 'css');
-    expect(cssTokens.some((t) => t.kind === 'comment' && t.text.startsWith('#'))).toBe(false);
-    expect(cssTokens.some((t) => t.kind === 'comment' && t.text === '/* note */')).toBe(true);
+    assert.equal(cssTokens.some((t) => t.kind === 'comment' && t.text.startsWith('#')), false);
+    assert.equal(cssTokens.some((t) => t.kind === 'comment' && t.text === '/* note */'), true);
 
     // Python `#` comment and SQL `--` comment should be recognized
     const pyTokens = tokenizeCodeLine('def calc(x): # compute', 'python');
-    expect(pyTokens.some((t) => t.kind === 'keyword' && t.text === 'def')).toBe(true);
-    expect(pyTokens.some((t) => t.kind === 'comment' && t.text === '# compute')).toBe(true);
+    assert.equal(pyTokens.some((t) => t.kind === 'keyword' && t.text === 'def'), true);
+    assert.equal(pyTokens.some((t) => t.kind === 'comment' && t.text === '# compute'), true);
 
     const sqlTokens = tokenizeCodeLine('SELECT id FROM t -- query', 'sql');
-    expect(sqlTokens.some((t) => t.kind === 'keyword' && t.text === 'SELECT')).toBe(true);
-    expect(sqlTokens.some((t) => t.kind === 'comment' && t.text === '-- query')).toBe(true);
+    assert.equal(sqlTokens.some((t) => t.kind === 'keyword' && t.text === 'SELECT'), true);
+    assert.equal(sqlTokens.some((t) => t.kind === 'comment' && t.text === '-- query'), true);
   });
 
   it('resolves CSV focus page accurately', () => {
@@ -73,9 +74,9 @@ describe('multiFormatHelpers', () => {
       baselineRow: i + 1,
       targetRow: i + 1,
     }));
-    expect(resolveCsvFocusPage(rows, 'K-95', null, 80)).toEqual({ rowIndex: 95, page: 1 });
-    expect(resolveCsvFocusPage(rows, null, 165, 80)).toEqual({ rowIndex: 164, page: 2 });
-    expect(resolveCsvFocusPage(rows, 'MISSING', null, 80)).toBeNull();
+    assert.deepEqual(resolveCsvFocusPage(rows, 'K-95', null, 80), { rowIndex: 95, page: 1 });
+    assert.deepEqual(resolveCsvFocusPage(rows, null, 165, 80), { rowIndex: 164, page: 2 });
+    assert.equal(resolveCsvFocusPage(rows, 'MISSING', null, 80), null);
   });
 
   it('matches diffs by line range and bbox coordinates', () => {
@@ -90,10 +91,10 @@ describe('multiFormatHelpers', () => {
       },
     ] as unknown as UnifiedDifference[];
 
-    expect(findMatchingDiffForLine(diffs, 12)?.diffId).toBe('d1');
-    expect(findMatchingDiffForLine(diffs, 99)).toBeNull();
-    expect(findMatchingDiffForBbox(diffs, [20.5, 29.8, 40, 50])?.diffId).toBe('d2');
-    expect(findMatchingDiffForBbox(diffs, [100, 100, 10, 10])).toBeNull();
+    assert.equal(findMatchingDiffForLine(diffs, 12)?.diffId, 'd1');
+    assert.equal(findMatchingDiffForLine(diffs, 99), null);
+    assert.equal(findMatchingDiffForBbox(diffs, [20.5, 29.8, 40, 50])?.diffId, 'd2');
+    assert.equal(findMatchingDiffForBbox(diffs, [100, 100, 10, 10]), null);
   });
 
   it('omits base64 image URIs in full JSON scope preview', () => {
@@ -134,8 +135,8 @@ describe('multiFormatHelpers', () => {
     } as unknown as UnifiedComparisonResult;
 
     const scoped = buildUnifiedJsonScopePayload(mockResult, 'full') as UnifiedComparisonResult;
-    expect(scoped.extensions.image?.payload.baselineDataUri).toBe('[base64-image-omitted]');
-    expect(scoped.extensions.image?.payload.targetDataUri).toBe('[base64-image-omitted]');
-    expect(scoped.extensions.image?.payload.heatmapDataUri).toBe('[base64-image-omitted]');
+    assert.equal(scoped.extensions.image?.payload.baselineDataUri, '[base64-image-omitted]');
+    assert.equal(scoped.extensions.image?.payload.targetDataUri, '[base64-image-omitted]');
+    assert.equal(scoped.extensions.image?.payload.heatmapDataUri, '[base64-image-omitted]');
   });
 });

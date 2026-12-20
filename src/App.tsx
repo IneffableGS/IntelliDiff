@@ -2056,9 +2056,9 @@ export default function App() {
           const rawEngineDiffs = effectiveEngineTask?.diffs || [];
           const activeGenericDiffs = rawEngineDiffs.filter((d) => !d.exempted);
           const genericTextDiffCount = activeGenericDiffs.filter(
-            (d) => d.diffType !== 'table' && d.diffType !== 'graphic' && d.diffType !== 'qr'
+            (d) => d.diffType !== 'table_data' && d.diffType !== 'graphic' && d.diffType !== 'qr'
           ).length;
-          const genericTableDiffCount = activeGenericDiffs.filter((d) => d.diffType === 'table').length;
+          const genericTableDiffCount = activeGenericDiffs.filter((d) => d.diffType === 'table_data').length;
           const genericVisualDiffCount = activeGenericDiffs.filter(
             (d) => d.diffType === 'graphic' || d.diffType === 'qr'
           ).length;
@@ -2090,21 +2090,21 @@ export default function App() {
                 id: d.id,
                 pageNumber: d.oldPage || d.newPage || 1,
                 kindLabel:
-                  d.diffType === 'table'
+                  d.diffType === 'table_data'
                     ? '表格'
                     : d.diffType === 'graphic' || d.diffType === 'qr'
                       ? '图像/版式'
                       : '文本',
                 title:
                   d.fieldLabel ||
-                  (d.diffType === 'table'
+                  (d.diffType === 'table_data'
                     ? '表格差异'
                     : d.diffType === 'graphic' || d.diffType === 'qr'
                       ? '图像/版式差异'
                       : '文本差异'),
                 oldValue: d.oldText || '',
                 newValue: d.newText || '',
-                detail: d.llmSemanticHint?.reason || d.method || '',
+                detail: d.llmSemanticHint?.rationale || d.method || '',
                 severity: d.risk,
               })),
             });
@@ -2339,8 +2339,6 @@ export default function App() {
                   onActivePageChange={setActiveComparePage}
                   onSelectDiff={(id) => setSelectedDiffId(id)}
                   onRecognizeSinglePage={handleRecognizeSinglePage}
-                  onVerifySinglePage={handleVerifySinglePage}
-                  onOneClickVerify={handleOneClickVerify}
                   onSaveVerificationRecord={handleQuickSaveRecordClick}
                   onGoToRecords={() => openLedger('records')}
                   onQuickExempt={handleQuickExempt}

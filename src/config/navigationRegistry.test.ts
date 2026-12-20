@@ -78,7 +78,8 @@ test('Legacy route aliases resolve losslessly to canonical reorganized domains',
   assert.equal(resolveNavigationEntryByPath(BATCH_JOBS_PATH)?.path, TASKS_BATCH_PATH);
   assert.equal(resolveNavigationEntryByPath(TASKS_HISTORY_PATH)?.path, TASKS_PATH);
   assert.equal(resolveNavigationEntryByPath(ANALYTICS_ALIAS_PATH)?.path, QUALITY_ANALYTICS_PATH);
-  assert.equal(resolveNavigationEntryByPath(CONTRACTS_ALIAS_PATH)?.path, EVIDENCE_PATH);
+  assert.equal(resolveNavigationEntryByPath(CONTRACTS_ALIAS_PATH)?.path, VERIFICATION_RECORDS_PATH);
+  assert.equal(resolveNavigationEntryByPath(EVIDENCE_PATH)?.path, VERIFICATION_RECORDS_PATH);
   assert.equal(resolveNavigationEntryByPath(REPORT_PREVIEW_PATH)?.path, REPORTS_PATH);
 
   // All canonical & legacy paths resolve to valid tabs

@@ -1,0 +1,55 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+STAGED="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [ -z "$STAGED" ]; then
+  exit 0
+fi
+
+NEED_FE=0
+PY_FILES=""
+
+while IFS= read -r file; do
+  case "$file" in
+    src/*|index.html|vite.config.ts|tsconfig.json|package.json)
+      NEED_FE=1
+      ;;
+  esac
+  case "$file" in
+    backend/*.py|scripts/*.py)
+      if [ -f "$file" ]; then
+        PY_FILES="$PY_FILES $file"
+      fi
+      ;;
+  esac
+done <<EOF
+$STAGED
+EOF
+
+if [ "$NEED_FE" -eq 1 ]; then
+  echo "[pre-commit] Running frontend quality gate: npm run check"
+  npm run check
+fi
+
+if [ -n "$PY_FILES" ]; then
+  PY_BIN=""
+  if [ -x "$REPO_ROOT/backend/.venv/Scripts/python.exe" ]; then
+    PY_BIN="$REPO_ROOT/backend/.venv/Scripts/python.exe"
+  elif [ -x "$REPO_ROOT/backend/.venv/bin/python" ]; then
+    PY_BIN="$REPO_ROOT/backend/.venv/bin/python"
+  elif command -v python3 >/dev/null 2>&1; then
+    PY_BIN="python3"
+  elif command -v python >/dev/null 2>&1; then
+    PY_BIN="python"
+  fi
+  if [ -n "$PY_BIN" ]; then
+    echo "[pre-commit] Checking Python syntax..."
+    # shellcheck disable=SC2086
+    "$PY_BIN" -m py_compile $PY_FILES
+  fi
+fi
+
+echo "[pre-commit] Quality gate passed."

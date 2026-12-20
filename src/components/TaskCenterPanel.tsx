@@ -82,11 +82,8 @@ function isActiveStatus(status: string): boolean {
 function isAttentionTask(task: UnifiedTaskSummaryItem): boolean {
   return (
     task.verdict === 'FAIL' ||
-    task.verdict === 'HAS_DIFFERENCES' ||
     task.verdict === 'REVIEW_REQUIRED' ||
-    task.verdict === 'NEEDS_REVIEW' ||
     task.verdict === 'INCOMPLETE' ||
-    task.verdict === 'ERROR' ||
     task.status === 'failed'
   );
 }
@@ -133,7 +130,7 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
     const total = tasks.length;
     const active = tasks.filter((t) => isActiveStatus(t.status)).length;
     const attention = tasks.filter((t) => isAttentionTask(t)).length;
-    const passed = tasks.filter((t) => t.verdict === 'PASS' || t.verdict === 'CONSISTENT').length;
+    const passed = tasks.filter((t) => t.verdict === 'PASS').length;
     const byFormat: Record<string, number> = { all: total };
     for (const t of tasks) {
       byFormat[t.formatFamily] = (byFormat[t.formatFamily] || 0) + 1;
@@ -178,9 +175,9 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
     const q = query.trim().toLowerCase();
     return tasks.filter((t) => {
       if (mode === 'active' && !isActiveStatus(t.status)) return false;
-      if (mode === 'history' && t.status !== 'succeeded' && t.status !== 'completed') return false;
+      if (mode === 'history' && t.status !== 'succeeded') return false;
       if (mode === 'pending_review' && !isAttentionTask(t)) return false;
-      if (mode === 'passed' && t.verdict !== 'PASS' && t.verdict !== 'CONSISTENT') return false;
+      if (mode === 'passed' && t.verdict !== 'PASS') return false;
       if (formatFilter !== 'all' && t.formatFamily !== formatFilter) return false;
       if (statusFilter !== 'all' && t.status !== statusFilter) return false;
       if (q) {
@@ -539,9 +536,9 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
                               <span>
                                 创建时间：<span className="wb-mono text-ink-900">{formatDateTime(task.createdAt)}</span>
                               </span>
-                              {task.completedAt && (
+                              {task.finishedAt && (
                                 <span>
-                                  完成时间：<span className="wb-mono text-ink-900">{formatDateTime(task.completedAt)}</span>
+                                  完成时间：<span className="wb-mono text-ink-900">{formatDateTime(task.finishedAt)}</span>
                                 </span>
                               )}
                               <span>
