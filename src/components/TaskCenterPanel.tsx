@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -18,7 +17,6 @@ import {
 import type { FormatFamily, UnifiedTaskSummaryItem } from '../types/unifiedCompare';
 import { cancelCompareTask, listCompareTasks } from '../utils/compareApi';
 import { FORMAT_FAMILY_LABELS } from '../utils/displayNaming';
-import { GlassRadioGroup } from './GlassRadioGroup';
 
 export type TaskCenterMode = 'all' | 'history' | 'pending_review' | 'active' | 'passed';
 
@@ -27,7 +25,7 @@ export interface TaskCenterPanelProps {
   onCreateNew: () => void;
   onRestoreTask: (task: UnifiedTaskSummaryItem) => void;
   onRecompareFormat: (formatFamily: FormatFamily) => void;
-  onOpenLedger: () => void;
+  onOpenLedger?: () => void;
   onOpenBatchJobs?: () => void;
 }
 
@@ -98,8 +96,6 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
   onCreateNew,
   onRestoreTask,
   onRecompareFormat,
-  onOpenLedger,
-  onOpenBatchJobs,
 }) => {
   const [mode, setMode] = useState<TaskCenterMode>(initialMode);
   const [tasks, setTasks] = useState<UnifiedTaskSummaryItem[]>([]);
@@ -123,7 +119,7 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
       const list = await listCompareTasks({ limit: 100 });
       setTasks(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '获取对比任务列表失败');
+      setError(err instanceof Error ? err.message : '获取单次对比任务列表失败');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -145,7 +141,7 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
     return { total, active, attention, passed, byFormat };
   }, [tasks]);
 
-  // Live auto-refresh every 3.5s while any run is queued/running (GitHub Actions / Linear live queue pattern)
+  // Live auto-refresh every 3.5s while any run is queued/running
   useEffect(() => {
     if (stats.active === 0) return;
     const timer = window.setInterval(() => {
@@ -206,12 +202,12 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
   };
 
   return (
-    <div className="space-y-7">
-      {/* Frameless Page Header — No decorative icon */}
+    <div className="space-y-6">
+      {/* Module 1: Focused Page Header */}
       <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="wb-title">全部任务</h2>
+            <h2 className="wb-title">单次任务</h2>
             {stats.active > 0 && (
               <span className="wb-badge wb-badge-brand wb-num inline-flex items-center gap-1.5">
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -220,7 +216,7 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
             )}
           </div>
           <p className="wb-body text-ink-600">
-            统一追踪单次多格式交互对比任务（PDF、图片、文本、Markdown、代码与结构化数据），支持实时状态监控、结果恢复与一键重比；批量跑批请前往「批量任务」。
+            统一管理多格式交互式单次对比记录，支持在线状态追踪、结果恢复与一键重比。
           </p>
         </div>
 
@@ -234,24 +230,6 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
           </button>
-          {onOpenBatchJobs && (
-            <button
-              type="button"
-              onClick={onOpenBatchJobs}
-              className="wb-btn-secondary inline-flex items-center gap-1.5 text-[13px]"
-            >
-              <span>批量任务</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onOpenLedger}
-            className="wb-btn-secondary inline-flex items-center gap-1.5 text-[13px]"
-          >
-            <span>验收台账</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
           <button
             type="button"
             onClick={onCreateNew}
@@ -263,17 +241,18 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
         </div>
       </header>
 
-      {/* Clickable 4-Cell KPI Filter Strip (Linear / GitHub Actions pattern) */}
+      {/* Module 2: Clickable 4-Cell KPI Filter Strip (Single source of truth for view filtering) */}
       <section className="glass-panel rounded-none" aria-label="单次对比任务指标筛选">
         <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4">
           <button
             type="button"
             onClick={() => setMode('all')}
+            aria-pressed={mode === 'all' || mode === 'history'}
             className={`wb-hairline-cell wb-kpi-hit text-left px-5 py-4 space-y-1 transition-colors ${
-              mode === 'all' ? 'is-active' : ''
+              mode === 'all' || mode === 'history' ? 'is-active' : ''
             }`}
           >
-            <div className="wb-meta">全部任务</div>
+            <div className="wb-meta">全部单次任务</div>
             <div className="wb-kpi-value wb-num text-[24px] text-ink-900">{stats.total}</div>
             <div className="wb-meta text-[12px]">最近 100 条多格式对比记录</div>
           </button>
@@ -281,23 +260,25 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
           <button
             type="button"
             onClick={() => setMode((prev) => (prev === 'active' ? 'all' : 'active'))}
+            aria-pressed={mode === 'active'}
             className={`wb-hairline-cell wb-kpi-hit text-left px-5 py-4 space-y-1 transition-colors ${
               mode === 'active' ? 'is-active' : ''
             }`}
           >
             <div className="wb-meta">排队 / 执行中</div>
             <div className="wb-kpi-value wb-num text-[24px] text-brand-700">{stats.active}</div>
-            <div className="wb-meta text-[12px]">支持在线取消与状态轮询</div>
+            <div className="wb-meta text-[12px]">支持在线取消与自动刷新</div>
           </button>
 
           <button
             type="button"
             onClick={() => setMode((prev) => (prev === 'pending_review' ? 'all' : 'pending_review'))}
+            aria-pressed={mode === 'pending_review'}
             className={`wb-hairline-cell wb-kpi-hit text-left px-5 py-4 space-y-1 transition-colors ${
               mode === 'pending_review' ? 'is-active' : ''
             }`}
           >
-            <div className="wb-meta">待复核与差异</div>
+            <div className="wb-meta">需关注（差异 / 异常）</div>
             <div className="wb-kpi-value wb-num text-[24px] text-danger">{stats.attention}</div>
             <div className="wb-meta text-[12px]">不一致、需复核或执行异常</div>
           </button>
@@ -305,6 +286,7 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
           <button
             type="button"
             onClick={() => setMode((prev) => (prev === 'passed' ? 'all' : 'passed'))}
+            aria-pressed={mode === 'passed'}
             className={`wb-hairline-cell wb-kpi-hit text-left px-5 py-4 space-y-1 transition-colors ${
               mode === 'passed' ? 'is-active' : ''
             }`}
@@ -316,21 +298,29 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
         </div>
       </section>
 
-      {/* Main Queue Workspace */}
-      <section className="glass-panel rounded-none p-5 sm:p-6 space-y-4" aria-label="对比任务队列">
-        {/* Row 1: View Mode + Search + Status Filter */}
+      {/* Module 3: Streamlined Search, Format Facets & Task Queue */}
+      <section className="glass-panel rounded-none p-5 sm:p-6 space-y-4" aria-label="单次对比任务队列">
+        {/* Toolbar: Format Facets + Search + Status Dropdown */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <GlassRadioGroup
-            ariaLabel="任务视图筛选"
-            value={mode === 'history' ? 'all' : mode}
-            onChange={(v) => setMode(v as TaskCenterMode)}
-            options={[
-              { value: 'all', label: '全部' },
-              { value: 'active', label: `进行中 (${stats.active})` },
-              { value: 'pending_review', label: `需关注 (${stats.attention})` },
-              { value: 'passed', label: `一致 (${stats.passed})` },
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            {FORMAT_FAMILIES.map((fmt) => {
+              const count = stats.byFormat[fmt.id] || 0;
+              const active = formatFilter === fmt.id;
+              return (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => setFormatFilter(fmt.id)}
+                  className={`wb-field-chip h-8 px-3 text-[12.5px] inline-flex items-center gap-1.5 ${
+                    active ? 'is-selected' : ''
+                  }`}
+                >
+                  <span>{fmt.label}</span>
+                  <span className="wb-num text-[12px] opacity-70">{count}</span>
+                </button>
+              );
+            })}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
@@ -366,31 +356,10 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
                 className="wb-btn-ghost h-9 px-2.5 text-[12.5px] inline-flex items-center gap-1"
               >
                 <X className="w-3.5 h-3.5" />
-                <span>重置筛选</span>
+                <span>重置</span>
               </button>
             )}
           </div>
-        </div>
-
-        {/* Row 2: Format Family Facet Strip with live counts */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border-subtle">
-          {FORMAT_FAMILIES.map((fmt) => {
-            const count = stats.byFormat[fmt.id] || 0;
-            const active = formatFilter === fmt.id;
-            return (
-              <button
-                key={fmt.id}
-                type="button"
-                onClick={() => setFormatFilter(fmt.id)}
-                className={`wb-field-chip h-8 px-3 text-[12.5px] inline-flex items-center gap-1.5 ${
-                  active ? 'is-selected' : ''
-                }`}
-              >
-                <span>{fmt.label}</span>
-                <span className="wb-num text-[12px] opacity-70">{count}</span>
-              </button>
-            );
-          })}
         </div>
 
         {error && (
@@ -410,11 +379,11 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
           </div>
         ) : filteredTasks.length === 0 ? (
           <div className="py-12 text-center space-y-2.5">
-            <p className="wb-card-title text-ink-800">暂无符合条件的对比任务</p>
+            <p className="wb-card-title text-ink-800">暂无符合条件的单次任务</p>
             <p className="wb-meta text-ink-500">
               {hasActiveFilters
-                ? '当前筛选条件下未命中任务，可清空筛选条件查看全部记录。'
-                : '通过左侧「新建对比」或各专业格式工作台发起对比，任务记录将自动沉淀至此。'}
+                ? '当前筛选条件下未命中记录，可清空筛选查看全部任务。'
+                : '通过「新建对比」或左侧各格式工作台发起对比，任务记录将自动沉淀至此。'}
             </p>
             <div className="pt-1 flex items-center justify-center gap-2">
               {hasActiveFilters && (
@@ -548,11 +517,11 @@ export const TaskCenterPanel: React.FC<TaskCenterPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => onRecompareFormat(task.formatFamily)}
-                              className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+                              className="wb-btn-ghost h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
                               title="前往对应格式工作台发起新一轮对比"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
-                              <span>重新对比</span>
+                              <span>重比</span>
                             </button>
                           </div>
                         </td>

@@ -50,10 +50,6 @@ interface ConnectionCheckResult {
   local?: { ok?: boolean; message?: string };
 }
 
-/**
- * Computes the next N upcoming trigger timestamps (Temporal / Vercel Cron preview style)
- * based on daily start time (HH:MM) and interval in minutes (1..1440).
- */
 function computeUpcomingRuns(timeStr: string, intervalMinutes: number, count = 5): Date[] {
   const match = /^(\d{1,2}):(\d{2})$/.exec((timeStr || '').trim());
   const hh = match ? Number(match[1]) : 8;
@@ -178,13 +174,13 @@ export function BatchSchedulesPanel({
     setLoading(true);
     try {
       const [healthRes, jobsRes] = await Promise.all([
-        apiJson<{ data?: { health?: BatchHealth } }>('/api/v1/batch/health'),
+        apiJson<{ data?: BatchHealth }>('/api/v1/batch/health'),
         apiJson<{ data?: { jobs?: BatchJob[] } }>(
-          '/api/v1/batch/jobs?trigger=SCHEDULED&limit=8&sortBy=createdAt&sortOrder=desc'
+          '/api/v1/batch/jobs?trigger=SCHEDULE&limit=8&sortBy=createdAt&sortOrder=desc'
         ),
       ]);
-      if (healthRes.response.ok && healthRes.data?.data?.health) {
-        setHealth(healthRes.data.data.health);
+      if (healthRes.response.ok && healthRes.data?.data) {
+        setHealth(healthRes.data.data);
       }
       if (jobsRes.response.ok && Array.isArray(jobsRes.data?.data?.jobs)) {
         setRecentScheduledJobs(jobsRes.data.data.jobs);
@@ -256,26 +252,26 @@ export function BatchSchedulesPanel({
   const batchReady = health ? (health.batchReady ?? health.s3Configured) : true;
 
   return (
-    <div className="space-y-8">
-      {/* 1. 4-Cell Schedule Telemetry Strip (Temporal / Vercel Cron style) */}
+    <div className="space-y-6">
+      {/* Module 1: 4-Cell Schedule Telemetry Strip */}
       <section className="glass-panel rounded-none" aria-label="调度运行概览">
         <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4">
           <div className="wb-hairline-cell px-5 py-4 space-y-1">
             <div className="wb-meta">调度器状态</div>
-            <div className="wb-kpi-value text-[19px] text-ink-900 flex items-center gap-1.5">
+            <div className="wb-kpi-value text-[18px] text-ink-900 flex items-center gap-1.5">
               <Activity className={`w-4 h-4 shrink-0 ${scheduleEnabled ? 'text-success' : 'text-ink-400'}`} />
               <span>{scheduleEnabled ? '自动调度运行中' : '已暂停自动触发'}</span>
             </div>
             <div className="wb-meta text-[12px]">
               {health?.workerMode === 'process_pool'
-                ? `独立进程池 · ${health.concurrency ?? 2} 并发`
+                ? `进程池 · ${health.concurrency ?? 2} 并发`
                 : `并发 ${health?.concurrency ?? 2} · 超时 ${health?.itemTimeoutSeconds ?? 300}s`}
             </div>
           </div>
 
           <div className="wb-hairline-cell px-5 py-4 space-y-1">
             <div className="wb-meta">下次自动触发</div>
-            <div className="wb-kpi-value wb-num text-[19px] text-ink-900">
+            <div className="wb-kpi-value wb-num text-[18px] text-ink-900">
               {nextRunDate ? formatRunStamp(nextRunDate) : '—'}
             </div>
             <div className="wb-meta text-[12px]">
@@ -285,17 +281,17 @@ export function BatchSchedulesPanel({
 
           <div className="wb-hairline-cell px-5 py-4 space-y-1">
             <div className="wb-meta">扫描窗口与周期</div>
-            <div className="wb-kpi-value wb-num text-[19px] text-ink-900">
+            <div className="wb-kpi-value wb-num text-[18px] text-ink-900">
               {scheduleIntervalMinutes >= 1440 ? '每日 1 次' : `每 ${scheduleIntervalMinutes} 分钟`}
             </div>
             <div className="wb-meta wb-num text-[12px]">
-              首班 {scheduleTime || '08:00'} · 时区 {health?.batchTimezone || 'Asia/Shanghai'}
+              首班 {scheduleTime || '08:00'} · {health?.batchTimezone || 'Asia/Shanghai'}
             </div>
           </div>
 
           <div className="wb-hairline-cell px-5 py-4 space-y-1">
             <div className="wb-meta">最近定时批次</div>
-            <div className="wb-kpi-value wb-num text-[19px] text-ink-900">
+            <div className="wb-kpi-value wb-num text-[18px] text-ink-900">
               {recentScheduledJobs.length > 0
                 ? `${recentSuccessCount} / ${recentScheduledJobs.length} 成功`
                 : '暂无记录'}
@@ -307,19 +303,19 @@ export function BatchSchedulesPanel({
         </div>
       </section>
 
-      {/* 2. Schedule Strategy & Upcoming Trigger Preview (Horizontal Split Rows) */}
+      {/* Module 2: Schedule Strategy & Live Upcoming Preview */}
       <section id="settings-batch" className="glass-panel rounded-none scroll-mt-32" aria-label="定时调度策略配置">
-        <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle">
-          <div className="space-y-1.5">
+        <div className="px-6 sm:px-7 py-5 flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle">
+          <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <h3 className="wb-subtitle">定时扫描策略</h3>
               <span className={`wb-badge ${scheduleEnabled ? 'wb-badge-brand' : ''}`}>
-                {scheduleEnabled ? '定时已开启' : '定时已关闭'}
+                {scheduleEnabled ? '已开启' : '已暂停'}
               </span>
-              <span className="wb-badge">修改后需点击底部保存</span>
+              <span className="wb-badge">增量去重 · 跨批补齐</span>
             </div>
             <p className="wb-meta">
-              定时批次自动执行增量去重与跨批补齐，源 PDF 保持原位只读；如需针对历史窗口全量重比，请前往「批量任务」手动触发。
+              按锚点时刻与滚动间隔自动扫描增量保单，修改后点击页面底部保存立即生效。
             </p>
           </div>
           <GlassRadioGroup
@@ -334,11 +330,11 @@ export function BatchSchedulesPanel({
         </div>
 
         <div className={`divide-y divide-border-subtle transition-opacity ${scheduleEnabled ? 'opacity-100' : 'opacity-65'}`}>
-          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="px-6 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-0.5 max-w-xl">
               <div className="text-[14px] font-medium text-ink-900">每日首次执行时刻</div>
               <p className="wb-meta text-[12.5px]">
-                每日首次触发扫描的基准锚点时间，后续按执行间隔在当日内滚动推进。
+                每日首次触发扫描的基准锚点时间，后续按滚动间隔推进。
               </p>
             </div>
             <label className="flex items-center gap-2 shrink-0">
@@ -354,11 +350,11 @@ export function BatchSchedulesPanel({
             </label>
           </div>
 
-          <div className="px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="px-6 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-0.5 max-w-xl">
               <div className="text-[14px] font-medium text-ink-900">滚动执行间隔</div>
               <p className="wb-meta text-[12.5px]">
-                支持快捷预设或 1–1440 分钟自定义；设为 1440 分钟表示每天仅在首次时刻执行 1 次。
+                支持快捷预设或 1–1440 分钟自定义（1440 分钟即每天仅执行 1 次）。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -405,12 +401,11 @@ export function BatchSchedulesPanel({
             </div>
           </div>
 
-          {/* Upcoming 5 Scheduled Runs Preview Strip */}
-          <div className="px-6 sm:px-8 py-4 space-y-2.5 bg-surface-1/35">
+          <div className="px-6 sm:px-7 py-4 space-y-2 bg-surface-1/35">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[13px] font-medium text-ink-800">未来 5 次预计触发预览</span>
               <span className="wb-meta text-[12px]">
-                {scheduleEnabled ? '按当前表单参数实时推演（保存后对调度器生效）' : '定时调度已暂停'}
+                {scheduleEnabled ? '按当前参数实时推演' : '定时调度已暂停'}
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -424,55 +419,30 @@ export function BatchSchedulesPanel({
                   </span>
                 ))
               ) : (
-                <span className="wb-meta text-[12.5px]">开启自动调度后将自动计算接下来的触发窗口。</span>
+                <span className="wb-meta text-[12.5px]">开启自动调度后自动推演未来触发窗口。</span>
               )}
             </div>
           </div>
         </div>
       </section>
 
-      {/* 3. Pipeline Readiness & Live Connectivity Probe */}
-      <section className="glass-panel rounded-none" aria-label="调度执行底座与连通性预检">
-        <div className="px-6 sm:px-8 py-5 flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h3 className="wb-subtitle">执行底座与连通性预检</h3>
-              <span className={`wb-badge ${batchReady ? 'wb-badge-success' : 'wb-badge-warning'}`}>
-                {batchReady ? '底座就绪' : '存在未就绪项'}
-              </span>
-            </div>
-            <p className="wb-meta">
-              定时触发前依赖对象存储与基准源可用；若需修改扫描前缀或基准源路径，请前往「数据源管理」。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => void runConnectionProbe()}
-              disabled={probing}
-              className="wb-btn-secondary h-9 px-3.5 text-[13px]"
-            >
-              {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Server className="w-3.5 h-3.5" />}
-              <span>{probing ? '探测中…' : '立即探测连通性'}</span>
-            </button>
-            <CtaArrowButton
-              label="前往数据源管理"
-              onClick={() => navigateTo(SETTINGS_DATASOURCES_PATH)}
-            />
-          </div>
-        </div>
-
-        <div className="px-6 sm:px-8 py-4 space-y-3">
+      {/* Module 3: Compact Pipeline Readiness Strip (Zero duplication of Datasources page) */}
+      <section className="glass-panel rounded-none px-6 sm:px-7 py-4 space-y-3" aria-label="调度底座连通性预检">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 text-[13px]">
+            <span className="font-medium text-ink-900">执行底座</span>
+            <span className={`wb-badge ${batchReady ? 'wb-badge-success' : 'wb-badge-warning'}`}>
+              {batchReady ? '就绪' : '存在未就绪项'}
+            </span>
             <span className="inline-flex items-center gap-1.5 text-ink-700">
-              <span>青云对象存储：</span>
+              <span>青云存储：</span>
               <span className={`wb-badge ${health?.s3Configured ? 'wb-badge-success' : 'wb-badge-warning'}`}>
-                {health?.s3Configured ? '已配置' : '未配置'}
+                {health?.s3Configured ? '正常' : '未配置'}
               </span>
             </span>
             {health?.pipelineMode === 'QINGCLOUD_ORACLE' ? (
               <span className="inline-flex items-center gap-1.5 text-ink-700">
-                <span>Oracle 基准源：</span>
+                <span>Oracle：</span>
                 <span
                   className={`wb-badge ${
                     health.oracleConfigured && health.oracleDriverAvailable
@@ -480,7 +450,7 @@ export function BatchSchedulesPanel({
                       : 'wb-badge-warning'
                   }`}
                 >
-                  {health.oracleConfigured && health.oracleDriverAvailable ? '已就绪' : '未完整配置'}
+                  {health.oracleConfigured && health.oracleDriverAvailable ? '就绪' : '待配置'}
                 </span>
               </span>
             ) : (
@@ -494,47 +464,61 @@ export function BatchSchedulesPanel({
                   }`}
                 >
                   {health?.vendorPdfDirReady !== false && health?.oldContractDirReady !== false
-                    ? '目录可用'
-                    : '目录不可用'}
+                    ? '可用'
+                    : '不可用'}
                 </span>
               </span>
             )}
-            <span className="inline-flex items-center gap-1.5 text-ink-700">
+            <span className="inline-flex items-center gap-1 text-ink-600 text-[12px]">
               <ShieldCheck className="w-3.5 h-3.5 text-success" />
-              <span className="wb-meta text-[12.5px]">源 PDF 原位只读，不修改上游文件</span>
+              <span>源 PDF 原位只读</span>
             </span>
           </div>
 
-          {probeMessage && (
-            <div
-              role="status"
-              className={`px-3.5 py-2.5 border text-[13px] flex items-center gap-2 ${
-                probeMessage.ok
-                  ? 'border-success-line bg-success-soft/80 text-success'
-                  : 'border-danger-line bg-danger-soft/80 text-danger'
-              }`}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void runConnectionProbe()}
+              disabled={probing}
+              className="wb-btn-secondary h-8 px-3 text-[12.5px]"
             >
-              {probeMessage.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 shrink-0" />
-              )}
-              <span>{probeMessage.text}</span>
-            </div>
-          )}
+              {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Server className="w-3.5 h-3.5" />}
+              <span>{probing ? '探测中…' : '探测连通性'}</span>
+            </button>
+            <CtaArrowButton
+              label="数据源管理"
+              onClick={() => navigateTo(SETTINGS_DATASOURCES_PATH)}
+            />
+          </div>
         </div>
+
+        {probeMessage && (
+          <div
+            role="status"
+            className={`px-3.5 py-2 border text-[13px] flex items-center gap-2 ${
+              probeMessage.ok
+                ? 'border-success-line bg-success-soft/80 text-success'
+                : 'border-danger-line bg-danger-soft/80 text-danger'
+            }`}
+          >
+            {probeMessage.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{probeMessage.text}</span>
+          </div>
+        )}
       </section>
 
-      {/* 4. Recent Scheduled Executions History (Zero duplication of full batch inspector) */}
+      {/* Module 4: Recent Scheduled Executions History */}
       <section className="glass-panel rounded-none" aria-label="最近定时触发记录">
-        <div className="px-6 sm:px-8 py-5 flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle">
-          <div className="space-y-1">
+        <div className="px-6 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle">
+          <div className="space-y-0.5">
             <h3 className="wb-subtitle">最近定时触发记录</h3>
-            <p className="wb-meta">
-              展示最近 8 次由定时调度器自动发起的批次概览；完整合同明细、问题下钻与 JSON 报告请在「批量任务」查看。
-            </p>
+            <p className="wb-meta">最近 8 次定时自动触发的批次状态；完整明细与报告导出请前往「批量任务」。</p>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => void loadScheduleContext()}
@@ -545,7 +529,7 @@ export function BatchSchedulesPanel({
               <span>刷新</span>
             </button>
             {onGoToBatchJobs && (
-              <CtaArrowButton label="前往批量任务查看明细" onClick={onGoToBatchJobs} />
+              <CtaArrowButton label="前往批量任务" onClick={onGoToBatchJobs} />
             )}
           </div>
         </div>
@@ -556,11 +540,9 @@ export function BatchSchedulesPanel({
             <span>正在加载定时执行历史…</span>
           </div>
         ) : recentScheduledJobs.length === 0 ? (
-          <div className="px-6 sm:px-8 py-10 text-center space-y-1.5">
-            <p className="wb-card-title text-ink-800 text-[14.5px]">暂无定时触发记录</p>
-            <p className="wb-meta text-[13px]">
-              开启上方自动调度并保存后，系统到点将自动扫描并在此记录每次定时批次状态。
-            </p>
+          <div className="px-6 sm:px-7 py-10 text-center space-y-1">
+            <p className="wb-card-title text-ink-800 text-[14px]">暂无定时触发记录</p>
+            <p className="wb-meta text-[12.5px]">开启自动调度并保存后，系统到点自动扫描并在此记录状态。</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -576,7 +558,11 @@ export function BatchSchedulesPanel({
               </thead>
               <tbody className="divide-y divide-border-subtle text-[13px]">
                 {recentScheduledJobs.map((job) => (
-                  <tr key={job.id} className="hover:bg-brand-50/30 transition-colors">
+                  <tr
+                    key={job.id}
+                    className={`hover:bg-brand-50/30 transition-colors ${onGoToBatchJobs ? 'cursor-pointer' : ''}`}
+                    onClick={onGoToBatchJobs}
+                  >
                     <td className="py-3 px-5 wb-mono text-[12.5px] text-ink-700 whitespace-nowrap">
                       {formatIsoShort(job.createdAt)}
                     </td>
