@@ -4,7 +4,6 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
@@ -13,12 +12,15 @@ import {
   Download,
   History,
   Loader2,
+  PanelRightClose,
+  PanelRightOpen,
   Play,
   RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   FormatDetectResponse,
@@ -494,6 +496,8 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   const [selectedDiff, setSelectedDiff] = useState<UnifiedDifference | null>(null);
   const [dragTarget, setDragTarget] = useState<'baseline' | 'target' | null>(null);
   const [uploadExpanded, setUploadExpanded] = useState(true);
+  // On-demand right-hand diff review drawer (default closed so specialized viewers own 100% width)
+  const [inspectorOpen, setInspectorOpen] = useState(false);
 
   // Persisted format-specific preferences (Parameter Memory)
   const [prefs, setPrefs] = useState<CompareWorkbenchPrefs>(loadComparePrefs);
@@ -556,6 +560,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
       setResult(null);
       setSelectedDiff(null);
       setUploadExpanded(true);
+      setInspectorOpen(false);
       setJsonExpanded(false);
     }
   }, [initialFormat]);
@@ -825,6 +830,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
     setSelectedDiff(null);
     setErrorMsg(null);
     setUploadExpanded(true);
+    setInspectorOpen(false);
     setJsonExpanded(false);
   };
 
@@ -1144,55 +1150,118 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
         </section>
       )}
 
-      {/* Compact Collapsed File Bar (Parity with PDF ThreeWayUploadPanel) */}
-      {result && !uploadExpanded ? (
-        <section className="glass-panel rounded-none px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0 flex-wrap text-[12.5px]">
-            <span className="wb-badge wb-badge-brand uppercase wb-mono">{result.formatFamily}</span>
-            <span className="font-medium text-ink-900 truncate max-w-[240px]" title={baselineDisplayName}>
-              基准：{baselineDisplayName}
-            </span>
-            {baselineFile && (
-              <span className="wb-mono wb-num text-[12px] text-ink-500">
-                ({formatFileSize(baselineFile.size)})
+      {/* Compact File & Telemetry Action Strip (replaces always-on 4-cell KPI strip) */}
+      {result && !uploadExpanded ? (() => {
+        const totalDiffs = result.differences.length;
+        const effectiveDiffs = result.differences.filter((d) => d.noiseTier !== 'ignorable').length;
+        const highCritCount = result.differences.filter(
+          (d) => d.severity === 'critical' || d.severity === 'high'
+        ).length;
+        const elapsedMs =
+          typeof result.summary?.elapsedMs === 'number' ? result.summary.elapsedMs : null;
+        const subformatLabel =
+          result.extensions.structured_data?.payload?.subformat ||
+          result.extensions.code?.payload?.language ||
+          null;
+
+        return (
+          <section className="glass-panel rounded-none px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap text-[12.5px]">
+              <span className="wb-badge wb-badge-brand uppercase wb-mono">
+                {result.formatFamily}
+                {subformatLabel ? `/${subformatLabel}` : ''}
               </span>
-            )}
-            <ArrowRight className="w-3.5 h-3.5 text-ink-400 shrink-0" />
-            <span className="font-medium text-ink-900 truncate max-w-[240px]" title={targetDisplayName}>
-              目标：{targetDisplayName}
-            </span>
-            {targetFile && (
-              <span className="wb-mono wb-num text-[12px] text-ink-500">
-                ({formatFileSize(targetFile.size)})
+              {verdictTokens && (
+                <span className={`wb-badge ${verdictTokens.badgeCls}`}>
+                  {result.verdictLabel}
+                </span>
+              )}
+              <span
+                className="wb-mono wb-num text-[12px] text-ink-700 px-1.5 py-0.5 rounded bg-surface-1 border border-border-subtle"
+                title={`总差异 ${totalDiffs} 项，其中有效差异 ${effectiveDiffs} 项`}
+              >
+                差异 {effectiveDiffs}
+                {totalDiffs !== effectiveDiffs ? `/${totalDiffs}` : ''}
+                {highCritCount > 0 ? ` · 高危 ${highCritCount}` : ''}
               </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setUploadExpanded(true)}
-              className="wb-btn-secondary h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
-            >
-              <ChevronDown className="w-3.5 h-3.5" />
-              <span>更换 / 展开上传区</span>
-            </button>
-            {canRun && (
+              {!result.coverage.isComplete && (
+                <span
+                  className="wb-badge wb-badge-warning inline-flex items-center gap-1"
+                  title={result.coverage.limitations[0] || '部分区域降级或未检'}
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>部分降级</span>
+                </span>
+              )}
+              <span className="text-border-strong hidden sm:inline">|</span>
+              <span className="font-medium text-ink-900 truncate max-w-[180px]" title={baselineDisplayName}>
+                {baselineDisplayName}
+              </span>
+              <ArrowRight className="w-3.5 h-3.5 text-ink-400 shrink-0" />
+              <span className="font-medium text-ink-900 truncate max-w-[180px]" title={targetDisplayName}>
+                {targetDisplayName}
+              </span>
+              {elapsedMs != null && (
+                <span className="wb-mono wb-num text-[11.5px] text-ink-500 hidden md:inline">
+                  · {formatDurationMs(elapsedMs)}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
-                disabled={running}
-                onClick={() => void handleRunCompare()}
-                className="wb-btn-primary h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
+                onClick={() => setInspectorOpen((v) => !v)}
+                className={`h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5 ${
+                  inspectorOpen ? 'wb-btn-primary' : 'wb-btn-secondary'
+                }`}
+                title="展开或收起右侧差异检视与复核抽屉"
               >
-                {running ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                {inspectorOpen ? (
+                  <PanelRightClose className="w-3.5 h-3.5" />
                 ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <PanelRightOpen className="w-3.5 h-3.5" />
                 )}
-                <span>重新比对</span>
+                <span>差异检视 ({effectiveDiffs})</span>
               </button>
-            )}
-          </div>
-        </section>
+              <button
+                type="button"
+                onClick={() => setJsonExpanded((v) => !v)}
+                className={`h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5 ${
+                  jsonExpanded ? 'wb-btn-primary' : 'wb-btn-secondary'
+                }`}
+                title="展开或收起底层统一对比协议 JSON"
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span>JSON 协议</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUploadExpanded(true)}
+                className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>更换文件</span>
+              </button>
+              {canRun && (
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() => void handleRunCompare()}
+                  className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
+                >
+                  {running ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>重跑</span>
+                </button>
+              )}
+            </div>
+          </section>
+        );
+      })()
       ) : (
         /* Expanded Input & Options Panel */
         <section className="glass-panel rounded-none p-4 sm:p-5 space-y-4">
@@ -1738,114 +1807,65 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
         </section>
       )}
 
-      {/* Result KPI Strip + Cut-Glass .dir-sheet Split Workspace + JSON Observability Panel */}
-      {result && verdictTokens && (() => {
-        const totalDiffs = result.differences.length;
-        const effectiveDiffs = result.differences.filter((d) => d.noiseTier !== 'ignorable').length;
-        const highCritCount = result.differences.filter(
-          (d) => d.severity === 'critical' || d.severity === 'high'
-        ).length;
-        const medCount = result.differences.filter((d) => d.severity === 'medium').length;
-        const lowCount = result.differences.filter(
-          (d) => d.severity === 'low' || d.severity === 'info'
-        ).length;
-        const elapsedMs =
-          typeof result.summary?.elapsedMs === 'number' ? result.summary.elapsedMs : null;
-        const subformatLabel =
-          result.extensions.structured_data?.payload?.subformat ||
-          result.extensions.code?.payload?.language ||
-          null;
-
-        return (
-          <>
-            {/* 4-Cell KPI Strip (Parity with PDF page) */}
-            <section className="glass-panel rounded-none">
-              <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4">
-                <div className="wb-hairline-cell px-5 py-4 space-y-1">
-                  <div className="wb-meta">最终裁定</div>
-                  <div className={`wb-kpi-value text-[21px] ${verdictTokens.textCls}`}>
-                    {result.verdictLabel}
-                  </div>
-                  <div className="wb-meta wb-mono text-[12px]">{result.verdict} · Fail-Closed</div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    workspaceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                  }
-                  className="wb-hairline-cell wb-kpi-hit px-5 py-4 space-y-1 text-left"
-                  title="点击定位至下方差异检视工作区"
-                >
-                  <div className="wb-meta">有效差异总数</div>
-                  <div className="wb-kpi-value wb-num text-[21px] text-ink-900">
-                    {effectiveDiffs}
-                    <span className="wb-meta font-normal ml-1.5">/ {totalDiffs} 项</span>
-                  </div>
-                  <div className="wb-meta wb-mono wb-num text-[12px]">
-                    严重/高 {highCritCount} · 中 {medCount} · 低/提示 {lowCount}
-                  </div>
-                </button>
-
-                <div className="wb-hairline-cell px-5 py-4 space-y-1">
-                  <div className="wb-meta">检测覆盖状态</div>
-                  <div className="wb-kpi-value text-[19px] text-ink-900 flex items-center gap-1.5">
-                    {result.coverage.isComplete ? (
-                      <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
-                    )}
-                    <span>{result.coverage.isComplete ? '完整覆盖' : '部分降级 / 未检'}</span>
-                  </div>
-                  <div className="wb-meta text-[12px] truncate">
-                    {result.coverage.uninspectedRegions.length > 0
-                      ? `未检区 ${result.coverage.uninspectedRegions.length} 项`
-                      : result.coverage.limitations.length > 0
-                        ? result.coverage.limitations[0]
-                        : '全部检测模块正常执行'}
-                  </div>
-                </div>
-
-                <div className="wb-hairline-cell px-5 py-4 space-y-1">
-                  <div className="wb-meta">引擎与耗时</div>
-                  <div className="text-[14px] font-semibold text-ink-900 wb-mono truncate">
-                    {result.engineId} · v{result.engineVersion}
-                  </div>
-                  <div className="wb-meta wb-mono wb-num text-[12px]">
-                    {elapsedMs != null ? `${formatDurationMs(elapsedMs)} · ` : ''}
-                    {result.formatFamily}
-                    {subformatLabel ? `/${subformatLabel}` : ''}
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Main Comparison Workspace — .dir-sheet + fixed 360px right inspector */}
-            <section
-              ref={workspaceSectionRef}
-              className="dir-sheet rounded-none grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] min-h-[560px]"
+      {/* Full-Width Specialized Viewer + On-Demand Diff Inspector & JSON Protocol Drawers */}
+      {result && verdictTokens && (
+        <>
+          <section
+            ref={workspaceSectionRef}
+            className={`dir-sheet rounded-none grid grid-cols-1 min-h-[580px] ${
+              inspectorOpen ? 'xl:grid-cols-[minmax(0,1fr)_360px]' : ''
+            }`}
+          >
+            <div
+              className={`min-h-[520px] max-h-[820px] flex flex-col min-w-0 ${
+                inspectorOpen ? 'border-b xl:border-b-0 xl:border-r border-border-subtle' : ''
+              }`}
             >
-              <div className="border-b xl:border-b-0 xl:border-r border-border-subtle min-h-[460px] max-h-[780px] flex flex-col min-w-0">
-                <ViewerErrorBoundary resetKey={`${result.taskId}-${result.formatFamily}`}>
-                  {renderViewer()}
-                </ViewerErrorBoundary>
-              </div>
-              <div className="min-h-[420px] max-h-[780px] flex flex-col min-w-0">
-                <UnifiedDiffInspector
-                  result={result}
-                  selectedDiffId={selectedDiff?.diffId ?? null}
-                  onSelectDiff={(diff) => setSelectedDiff(diff)}
-                  onReviewDiff={handleReviewDiff}
-                />
-              </div>
-            </section>
+              <ViewerErrorBoundary resetKey={`${result.taskId}-${result.formatFamily}`}>
+                {renderViewer()}
+              </ViewerErrorBoundary>
+            </div>
 
-            {/* Default-Collapsed JSON Observability Panel (Parity with ComparisonJsonPanel) */}
+            {inspectorOpen && (
+              <div className="min-h-[420px] max-h-[820px] flex flex-col min-w-0 bg-surface-0">
+                <div className="px-3.5 py-2 border-b border-border-subtle bg-surface-1 flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[12.5px] font-semibold text-ink-900 truncate">
+                      差异检视与复核
+                    </span>
+                    <span className="wb-mono wb-num text-[11.5px] text-ink-500">
+                      {result.engineId} · v{result.engineVersion}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorOpen(false)}
+                    className="wb-btn-secondary h-7 w-7 inline-flex items-center justify-center p-0"
+                    title="收起差异检视抽屉"
+                    aria-label="收起差异检视抽屉"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <UnifiedDiffInspector
+                    result={result}
+                    selectedDiffId={selectedDiff?.diffId ?? null}
+                    onSelectDiff={(diff) => setSelectedDiff(diff)}
+                    onReviewDiff={handleReviewDiff}
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* On-Demand JSON Observability Drawer (Opened from Action Strip) */}
+          {jsonExpanded && (
             <section className="glass-panel rounded-none">
               <div className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-2 min-w-0">
                   <Code2 className="w-4 h-4 text-brand-600 shrink-0" />
-                  <span className="wb-card-title text-[13.5px]">JSON 对比结果</span>
+                  <span className="wb-card-title text-[13.5px]">JSON 对比协议</span>
                   <span className="wb-meta wb-mono text-[12px] hidden sm:inline">
                     {result.protocolVersion} · {result.differences.length} 项差异
                   </span>
@@ -1861,98 +1881,87 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setJsonExpanded((v) => !v)}
+                    onClick={() => setJsonExpanded(false)}
                     className="wb-btn-secondary h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
                   >
-                    {jsonExpanded ? (
-                      <>
-                        <ChevronUp className="w-3.5 h-3.5" />
-                        <span>收起</span>
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="w-3.5 h-3.5" />
-                        <span>展开检视</span>
-                      </>
-                    )}
+                    <X className="w-3.5 h-3.5" />
+                    <span>关闭</span>
                   </button>
                 </div>
               </div>
 
-              {jsonExpanded && (
-                <div className="border-t border-border-subtle">
-                  <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4 border-b border-border-subtle">
-                    <div className="wb-hairline-cell px-4 py-2.5">
-                      <div className="wb-meta">任务编号</div>
-                      <div className="wb-mono text-[12px] text-ink-900 truncate mt-0.5">{result.taskId}</div>
-                    </div>
-                    <div className="wb-hairline-cell px-4 py-2.5">
-                      <div className="wb-meta">协议版本</div>
-                      <div className="wb-mono text-[12px] text-ink-900 truncate mt-0.5">
-                        {result.protocolVersion}
-                      </div>
-                    </div>
-                    <div className="wb-hairline-cell px-4 py-2.5">
-                      <div className="wb-meta">差异条目</div>
-                      <div className="wb-mono wb-num text-[12px] text-ink-900 mt-0.5">
-                        {result.differences.length} 项
-                      </div>
-                    </div>
-                    <div className="wb-hairline-cell px-4 py-2.5">
-                      <div className="wb-meta">覆盖账本</div>
-                      <div className="wb-mono text-[12px] text-ink-900 mt-0.5">
-                        {result.coverage.completeness}
-                      </div>
+              <div className="border-t border-border-subtle">
+                <div className="wb-hairline-grid grid-cols-2 lg:grid-cols-4 border-b border-border-subtle">
+                  <div className="wb-hairline-cell px-4 py-2.5">
+                    <div className="wb-meta">任务编号</div>
+                    <div className="wb-mono text-[12px] text-ink-900 truncate mt-0.5">{result.taskId}</div>
+                  </div>
+                  <div className="wb-hairline-cell px-4 py-2.5">
+                    <div className="wb-meta">协议版本</div>
+                    <div className="wb-mono text-[12px] text-ink-900 truncate mt-0.5">
+                      {result.protocolVersion}
                     </div>
                   </div>
-
-                  <div className="px-4 py-2.5 bg-surface-1 border-b border-border-subtle flex items-center justify-between flex-wrap gap-2.5">
-                    <GlassRadioGroup
-                      ariaLabel="JSON 视图范围"
-                      value={jsonScope}
-                      options={jsonScopeOptions}
-                      onChange={setJsonScope}
-                    />
-                    <div className="flex items-center gap-2">
-                      <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          type="text"
-                          value={jsonSearch}
-                          onChange={(e) => setJsonSearch(e.target.value)}
-                          placeholder="过滤 JSON 行..."
-                          className="wb-input h-8 pl-8 pr-2.5 text-[12px] w-44"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyJson()}
-                        className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
-                      >
-                        {copiedJson ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-success" />
-                            <span>已复制</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>复制 JSON</span>
-                          </>
-                        )}
-                      </button>
+                  <div className="wb-hairline-cell px-4 py-2.5">
+                    <div className="wb-meta">差异条目</div>
+                    <div className="wb-mono wb-num text-[12px] text-ink-900 mt-0.5">
+                      {result.differences.length} 项
                     </div>
                   </div>
-
-                  <pre className="p-4 bg-surface-0 text-[12px] wb-mono text-ink-800 overflow-auto max-h-[380px] leading-relaxed">
-                    {formattedJsonText || '// 无匹配行'}
-                  </pre>
+                  <div className="wb-hairline-cell px-4 py-2.5">
+                    <div className="wb-meta">覆盖账本</div>
+                    <div className="wb-mono text-[12px] text-ink-900 mt-0.5">
+                      {result.coverage.completeness}
+                    </div>
+                  </div>
                 </div>
-              )}
+
+                <div className="px-4 py-2.5 bg-surface-1 border-b border-border-subtle flex items-center justify-between flex-wrap gap-2.5">
+                  <GlassRadioGroup
+                    ariaLabel="JSON 视图范围"
+                    value={jsonScope}
+                    options={jsonScopeOptions}
+                    onChange={setJsonScope}
+                  />
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={jsonSearch}
+                        onChange={(e) => setJsonSearch(e.target.value)}
+                        placeholder="过滤 JSON 行..."
+                        className="wb-input h-8 pl-8 pr-2.5 text-[12px] w-44"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyJson()}
+                      className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
+                    >
+                      {copiedJson ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-success" />
+                          <span>已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>复制 JSON</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <pre className="p-4 bg-surface-0 text-[12px] wb-mono text-ink-800 overflow-auto max-h-[380px] leading-relaxed">
+                  {formattedJsonText || '// 无匹配行'}
+                </pre>
+              </div>
             </section>
-          </>
-        );
-      })()}
+          )}
+        </>
+      )}
     </div>
   );
 };
