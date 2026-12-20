@@ -62,6 +62,7 @@ import {
   routeForFormatFamily,
   settingsSectionFromPath,
   tabFromPath,
+  VERIFY_POLICY_PATH,
 } from './workbenchRoutes';
 import {
   checkRouteAccess,
@@ -89,6 +90,14 @@ import {
   resolveCompareVerdictDisplay,
 } from './utils/pdfCompareHelpers';
 import { RealPdfDualViewer } from './components/RealPdfDualViewer';
+import { GenericPdfOverviewStrip } from './components/GenericPdfOverviewStrip';
+import { PolicyReleaseGateBanner } from './components/PolicyReleaseGateBanner';
+import {
+  buildGenericPdfHtmlReport,
+  buildPageHeatOverview,
+  isBusinessVerifyMode,
+  resolvePdfWorkspaceMode,
+} from './utils/pdfWorkspaceHelpers';
 import { MultiFormatWorkbench } from './components/MultiFormatWorkbench';
 import { TaskCenterPanel } from './components/TaskCenterPanel';
 import { HelpCenterPanel } from './components/HelpCenterPanel';
@@ -820,7 +829,7 @@ export default function App() {
     form.append('old_pdf', oldFile, oldFile.name);
     form.append('new_pdf', newFile, newFile.name);
     form.append('documentType', selectedDocumentType);
-    form.append('llmEnabled', String(taskLlmEnabled));
+    form.append('llmEnabled', String(selectedDocumentType === 'generic_doc' ? false : taskLlmEnabled));
     const controller = new AbortController();
     let active = true;
     let activeTaskId: string | null = null;
@@ -1782,12 +1791,15 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
   const [restoreMultiTaskId, setRestoreMultiTaskId] = useState<string | null>(null);
 
-  // Lock domain strategy automatically on dedicated verification routes
+  // Lock domain strategy automatically by workspace mode:
+  // generic PDF Compare uses 'generic_doc', while Business Verification locks policy/manual strategies.
   useEffect(() => {
     if (isPolicyVerifyPath(routePath)) {
       setSelectedDocumentType('policy_contract');
     } else if (isManualVerifyPath(routePath)) {
       setSelectedDocumentType('product_manual');
+    } else if (multiFormatRouteFromPath(routePath) === null && tabFromPath(routePath) === 'visual') {
+      setSelectedDocumentType('generic_doc');
     }
   }, [routePath]);
 
@@ -1804,8 +1816,10 @@ export default function App() {
   };
 
   const activeMultiFormatMode = multiFormatRouteFromPath(routePath);
-  const isPolicyVerifyMode = isPolicyVerifyPath(routePath);
-  const isManualVerifyMode = isManualVerifyPath(routePath);
+  const pdfWorkspaceMode = resolvePdfWorkspaceMode(routePath);
+  const isBusinessVerify = isBusinessVerifyMode(pdfWorkspaceMode);
+  const isPolicyVerifyMode = pdfWorkspaceMode === 'policy-verify';
+  const isManualVerifyMode = pdfWorkspaceMode === 'manual-verify';
   const activeSettingsSection = settingsSectionFromPath(routePath);
   const routeAccess = useMemo(
     () => checkRouteAccess(routePath, authSession?.role),
@@ -1859,7 +1873,11 @@ export default function App() {
                 : undefined,
           }
         : {
-            formatLabel: 'PDF 文档',
+            formatLabel: isPolicyVerifyMode
+              ? '保单核验'
+              : isManualVerifyMode
+                ? '产品说明书核验'
+                : 'PDF 内容对比',
             engineLabel:
               capabilitiesStatus === 'live'
                 ? activeEngineLabel
@@ -2035,11 +2053,75 @@ export default function App() {
             document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           };
 
+          const rawEngineDiffs = effectiveEngineTask?.diffs || [];
+          const activeGenericDiffs = rawEngineDiffs.filter((d) => !d.exempted);
+          const genericTextDiffCount = activeGenericDiffs.filter(
+            (d) => d.diffType !== 'table' && d.diffType !== 'graphic' && d.diffType !== 'qr'
+          ).length;
+          const genericTableDiffCount = activeGenericDiffs.filter((d) => d.diffType === 'table').length;
+          const genericVisualDiffCount = activeGenericDiffs.filter(
+            (d) => d.diffType === 'graphic' || d.diffType === 'qr'
+          ).length;
+
+          const totalPdfPages = Math.max(oldPdf?.pageCount ?? 0, newPdf?.pageCount ?? 0, 0);
+          const genericPageHeat = buildPageHeatOverview(
+            Array.from({ length: totalPdfPages }, (_, idx) => {
+              const pageNo = idx + 1;
+              const pageDiffs = activeGenericDiffs.filter(
+                (d) => (d.oldPage || d.newPage || 1) === pageNo
+              ).length;
+              return { pageNumber: pageNo, diffCount: pageDiffs };
+            })
+          );
+          const genericPageDelta =
+            oldPdf && newPdf ? newPdf.pageCount - oldPdf.pageCount : 0;
+
+          const handleExportGenericPdfReport = () => {
+            if (!oldPdf || !newPdf) return;
+            const html = buildGenericPdfHtmlReport({
+              oldFileName: oldPdf.fileName,
+              newFileName: newPdf.fileName,
+              oldPageCount: oldPdf.pageCount,
+              newPageCount: newPdf.pageCount,
+              verdictLabel: verdictBadge.label,
+              durationLabel,
+              pageSummary: genericPageHeat,
+              diffs: activeGenericDiffs.map((d) => ({
+                id: d.id,
+                pageNumber: d.oldPage || d.newPage || 1,
+                kindLabel:
+                  d.diffType === 'table'
+                    ? '表格'
+                    : d.diffType === 'graphic' || d.diffType === 'qr'
+                      ? '图像/版式'
+                      : '文本',
+                title:
+                  d.fieldLabel ||
+                  (d.diffType === 'table'
+                    ? '表格差异'
+                    : d.diffType === 'graphic' || d.diffType === 'qr'
+                      ? '图像/版式差异'
+                      : '文本差异'),
+                oldValue: d.oldText || '',
+                newValue: d.newText || '',
+                detail: d.llmSemanticHint?.reason || d.method || '',
+                severity: d.risk,
+              })),
+            });
+            const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `pdf-compare-report-${Date.now()}.html`;
+            link.click();
+            URL.revokeObjectURL(url);
+          };
+
           return (
           <div className="space-y-8 sm:space-y-9">
-            {/* Module 1: Frameless Top Title & Real-Time Verdict Bar directly on optical canvas */}
+            {/* Module 1: Frameless Top Title & Mode-Specific Header */}
             <section
-              aria-label="双版文档对比状态栏"
+              aria-label={isBusinessVerify ? '业务核验状态栏' : 'PDF 内容对比状态栏'}
               className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2"
             >
               <div className="space-y-0.5 min-w-0">
@@ -2049,27 +2131,33 @@ export default function App() {
                       ? '保单核验'
                       : isManualVerifyMode
                         ? '产品说明书核验'
-                        : '双版文档对比'}
+                        : 'PDF 内容对比'}
                   </h2>
                   {isPolicyVerifyMode && (
-                    <span className="wb-badge wb-badge-brand">电子保单专项核验</span>
+                    <span className="wb-badge wb-badge-brand">电子保单合规终验</span>
                   )}
                   {isManualVerifyMode && (
                     <span className="wb-badge wb-badge-brand">产品说明书专项核验</span>
                   )}
+                  {!isBusinessVerify && (
+                    <span className="wb-badge">通用双版 PDF 阅读与差异定位</span>
+                  )}
                 </div>
-                {isPolicyVerifyMode && (
+                {isPolicyVerifyMode ? (
                   <p className="text-[12.5px] text-ink-500">
-                    已自动锁定「电子保单」策略：聚焦 16 项核心字段、附险保障表、现金价值表、国密签章与 AI 只读终验。
+                    已锁定「电子保单」合规准出策略：聚焦 16 项核心字段、附险保障表、现金价值表、国密 SM2/SM3 签章与 AI 只读终验。
                   </p>
-                )}
-                {isManualVerifyMode && (
+                ) : isManualVerifyMode ? (
                   <p className="text-[12.5px] text-ink-500">
-                    已自动锁定「产品说明书」策略：聚焦 10 项核心字段、上下标、跨页条款与续表完整性校验（自动隐藏元信息与页几何噪音）。
+                    已锁定「产品说明书」准出策略：聚焦 10 项核心字段、上下标公式、跨页条款与续表完整性校验（自动隐藏页几何噪音）。
+                  </p>
+                ) : (
+                  <p className="text-[12.5px] text-ink-500">
+                    面向合同、标书、论文、手册与设计稿的通用双版 PDF 对比：逐页文本、表格与视觉图层定位，支持导出离线 HTML 变更报告。
                   </p>
                 )}
               </div>
-              {isPolicyVerifyMode && (
+              {isPolicyVerifyMode ? (
                 <button
                   type="button"
                   onClick={() => go(TASKS_BATCH_PATH)}
@@ -2077,7 +2165,15 @@ export default function App() {
                 >
                   <span>前往批量任务</span>
                 </button>
-              )}
+              ) : !isBusinessVerify ? (
+                <button
+                  type="button"
+                  onClick={() => go(VERIFY_POLICY_PATH)}
+                  className="wb-btn-ghost shrink-0 text-[13px]"
+                >
+                  <span>需要保单合规核验？前往保单核验 →</span>
+                </button>
+              ) : null}
             </section>
 
             {/* Module 2: Single-Layer Dual-Source Upload Panel */}
@@ -2088,8 +2184,9 @@ export default function App() {
                 parseError={parseError}
                 oldProgress={oldUpload}
                 newProgress={newUpload}
+                workspaceMode={pdfWorkspaceMode}
                 documentType={selectedDocumentType}
-                onChangeDocumentType={setSelectedDocumentType}
+                onChangeDocumentType={isBusinessVerify ? undefined : setSelectedDocumentType}
                 llmEnabled={taskLlmEnabled}
                 onToggleLlmEnabled={setTaskLlmEnabled}
                 forceExpanded={isCompareNewPath(routePath)}
@@ -2119,61 +2216,99 @@ export default function App() {
               />
             </ScrollReveal>
 
-            {/* Module 3: 4-Cell Verification Telemetry Summary Strip (visible once PDF uploaded) */}
+            {/* Module 3: Mode-Specific Summary (Generic PDF Overview vs Business Compliance Gate Cockpit) */}
             {hasUploadedPdf && (
               <ScrollReveal delayMs={40}>
-                <section aria-label="核验遥测摘要带" className="glass-panel">
-                  <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border-strong/75">
-                    <div className="px-5 sm:px-6 py-5 space-y-1.5">
-                      <div className="wb-meta">最终裁定</div>
-                      <div className={`wb-kpi-value text-[22px] sm:text-[24px] ${verdictBadge.toneText}`}>
-                        {verdictBadge.label}
-                      </div>
-                      <div className="wb-meta text-[12.5px]">双版 PDF 一致性裁定</div>
-                    </div>
+                {isBusinessVerify ? (
+                  <div className="space-y-5">
+                    {isDualReady && (
+                      <PolicyReleaseGateBanner
+                        workspaceMode={pdfWorkspaceMode === 'manual-verify' ? 'manual-verify' : 'policy-verify'}
+                        enginePhase={enginePhase}
+                        verdictLabel={verdictBadge.label}
+                        blockerTotal={blockerTotal}
+                        majorAndSealCount={majorAndSealCount}
+                        matchedCoreCount={currentSnapshotPreview.stats.matchedCount}
+                        totalCoreCount={currentSnapshotPreview.stats.totalChecks}
+                        exemptedCount={exemptApplied.exemptedCount}
+                        verifyDone={verifyDone}
+                        onScrollToMatrix={() => scrollTo('core-field-matrix')}
+                        onScrollToWorkbench={() => scrollTo('compare-workbench')}
+                        onSaveVerificationRecord={handleQuickSaveRecordClick}
+                        onGoToRecords={() => openLedger('records')}
+                        onGoToBatch={() => go(TASKS_BATCH_PATH)}
+                      />
+                    )}
+                    <section aria-label="核验遥测摘要带" className="glass-panel">
+                      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border-strong/75">
+                        <div className="px-5 sm:px-6 py-5 space-y-1.5">
+                          <div className="wb-meta">最终裁定</div>
+                          <div className={`wb-kpi-value text-[22px] sm:text-[24px] ${verdictBadge.toneText}`}>
+                            {verdictBadge.label}
+                          </div>
+                          <div className="wb-meta text-[12.5px]">双版合规一致性裁定</div>
+                        </div>
 
-                    <button
-                      type="button"
-                      className="wb-kpi-hit px-5 sm:px-6 py-5 space-y-1.5"
-                      onClick={() => scrollTo('compare-workbench')}
-                    >
-                      <div className="wb-meta">全页差异统计</div>
-                      <div className="wb-kpi-value text-[22px] sm:text-[24px] text-ink-900">
-                        {headlineDiffCount}
-                        <span className="wb-meta font-normal ml-1.5">项有效</span>
-                      </div>
-                      <div className="wb-meta wb-num text-[12.5px] flex flex-wrap gap-x-2 gap-y-0.5">
-                        <span className={blockerTotal > 0 ? 'text-danger font-medium' : ''}>致命 {blockerTotal}</span>
-                        <span>·</span>
-                        <span className={majorAndSealCount > 0 ? 'text-warning font-medium' : ''}>严重·印章 {majorAndSealCount}</span>
-                        <span>·</span>
-                        <span>轻微 {stats.minor}</span>
-                        <span>·</span>
-                        <span className="text-brand-700 font-medium">已豁免 {exemptApplied.exemptedCount}</span>
-                      </div>
-                    </button>
+                        <button
+                          type="button"
+                          className="wb-kpi-hit px-5 sm:px-6 py-5 space-y-1.5"
+                          onClick={() => scrollTo('compare-workbench')}
+                        >
+                          <div className="wb-meta">全页差异统计</div>
+                          <div className="wb-kpi-value text-[22px] sm:text-[24px] text-ink-900">
+                            {headlineDiffCount}
+                            <span className="wb-meta font-normal ml-1.5">项有效</span>
+                          </div>
+                          <div className="wb-meta wb-num text-[12.5px] flex flex-wrap gap-x-2 gap-y-0.5">
+                            <span className={blockerTotal > 0 ? 'text-danger font-medium' : ''}>致命 {blockerTotal}</span>
+                            <span>·</span>
+                            <span className={majorAndSealCount > 0 ? 'text-warning font-medium' : ''}>严重·印章 {majorAndSealCount}</span>
+                            <span>·</span>
+                            <span>轻微 {stats.minor}</span>
+                            <span>·</span>
+                            <span className="text-brand-700 font-medium">已豁免 {exemptApplied.exemptedCount}</span>
+                          </div>
+                        </button>
 
-                    <button
-                      type="button"
-                      className="wb-kpi-hit px-5 sm:px-6 py-5 space-y-1.5"
-                      onClick={() => scrollTo('core-field-matrix')}
-                    >
-                      <div className="wb-meta">核心结构化字段一致率</div>
-                      <div className="wb-kpi-value text-[22px] sm:text-[24px] text-ink-900">
-                        {coreMatchRate}%
-                      </div>
-                      <div className="wb-meta wb-num text-[12.5px]">
-                        核心字段口径 · 一致 {currentSnapshotPreview.stats.matchedCount}/{currentSnapshotPreview.stats.totalChecks} 项
-                      </div>
-                    </button>
+                        <button
+                          type="button"
+                          className="wb-kpi-hit px-5 sm:px-6 py-5 space-y-1.5"
+                          onClick={() => scrollTo('core-field-matrix')}
+                        >
+                          <div className="wb-meta">核心结构化字段一致率</div>
+                          <div className="wb-kpi-value text-[22px] sm:text-[24px] text-ink-900">
+                            {coreMatchRate}%
+                          </div>
+                          <div className="wb-meta wb-num text-[12.5px]">
+                            核心字段口径 · 一致 {currentSnapshotPreview.stats.matchedCount}/{currentSnapshotPreview.stats.totalChecks} 项
+                          </div>
+                        </button>
 
-                    <div className="px-5 sm:px-6 py-5 space-y-1.5">
-                      <div className="wb-meta">终验引擎与核对耗时</div>
-                      <div className="wb-card-title text-ink-900 truncate">{compareEngineLabel}</div>
-                      <div className="wb-meta wb-num text-ink-600">{durationLabel}</div>
-                    </div>
+                        <div className="px-5 sm:px-6 py-5 space-y-1.5">
+                          <div className="wb-meta">终验引擎与核对耗时</div>
+                          <div className="wb-card-title text-ink-900 truncate">{compareEngineLabel}</div>
+                          <div className="wb-meta wb-num text-ink-600">{durationLabel}</div>
+                        </div>
+                      </div>
+                    </section>
                   </div>
-                </section>
+                ) : (
+                  <GenericPdfOverviewStrip
+                    verdictLabel={verdictBadge.label}
+                    verdictToneText={verdictBadge.toneText}
+                    totalDiffs={activeGenericDiffs.length}
+                    textDiffCount={genericTextDiffCount}
+                    tableDiffCount={genericTableDiffCount}
+                    visualDiffCount={genericVisualDiffCount}
+                    changedPages={genericPageHeat.changedPageCount}
+                    totalPages={genericPageHeat.totalPages}
+                    pageDelta={genericPageDelta}
+                    durationLabel={durationLabel}
+                    canExport={Boolean(oldPdf && newPdf)}
+                    onJumpToWorkbench={() => scrollTo('compare-workbench')}
+                    onExportHtmlReport={handleExportGenericPdfReport}
+                  />
+                )}
               </ScrollReveal>
             )}
 
@@ -2210,6 +2345,8 @@ export default function App() {
                   onGoToRecords={() => openLedger('records')}
                   onQuickExempt={handleQuickExempt}
                   selectedDocumentType={selectedDocumentType}
+                  workspaceMode={pdfWorkspaceMode}
+                  onExportHtmlReport={handleExportGenericPdfReport}
                   verifyDone={verifyDone}
                 />
               </ScrollReveal>
@@ -2220,38 +2357,71 @@ export default function App() {
                     <div className="text-center space-y-3">
                       <div className="space-y-2 max-w-2xl mx-auto">
                         <p className="wb-subtitle">
-                          {isPolicyVerifyMode ? '尚未上传待核验电子保单' : '尚未上传比对文档'}
+                          {isPolicyVerifyMode
+                            ? '尚未上传待核验电子保单'
+                            : isManualVerifyMode
+                              ? '尚未上传待核验产品说明书'
+                              : '尚未上传双版 PDF 文档'}
                         </p>
                         <p className="wb-body text-ink-600">
-                          请先在上方载入基准文档与目标文档。双版就绪后，工作台会收起上传区，并展开三栏语义对比、核心字段矩阵与终端审计条。
+                          {isBusinessVerify
+                            ? '请先在上方载入基准与目标文档。双版就绪后，系统将自动展开合规准出横幅、三栏原件取证视口、核心字段矩阵与 AI 只读终验审计流。'
+                            : '请先在上方载入基准与目标 PDF。双版就绪后，上传区自动收起，呈现页变更热力导航、同步双页阅读画布与离线 HTML 对比报告导出。'}
                         </p>
                       </div>
                       <div className="pt-1 flex justify-center">
-                        <CtaArrowButton
-                          label="前往批量核验"
-                          onClick={() => setActiveTab('batch')}
-                        />
+                        {isBusinessVerify ? (
+                          <CtaArrowButton
+                            label="前往批量核验"
+                            onClick={() => go(TASKS_BATCH_PATH)}
+                          />
+                        ) : (
+                          <CtaArrowButton
+                            label="前往保单专项核验"
+                            onClick={() => go(VERIFY_POLICY_PATH)}
+                          />
+                        )}
                       </div>
                     </div>
 
                     <WorkbenchStepsStrip
-                      steps={[
-                        {
-                          index: '01',
-                          title: '上传基准与目标文档',
-                          description: '分别拖入基准文档与目标文档，保留原件坐标、版式与文本图层（后续支持更多文档与图片格式）。',
-                        },
-                        {
-                          index: '02',
-                          title: '逐页坐标与语义比对',
-                          description: '比对引擎自动校对文本内容、表格行列与视觉图形，扫描图片页自动分流 OCR 识别。',
-                        },
-                        {
-                          index: '03',
-                          title: '差异复核与台账归档',
-                          description: '围绕关键差异完成复核并归档至验收台账，随时导出图文证据报告追溯问题。',
-                        },
-                      ]}
+                      steps={
+                        isBusinessVerify
+                          ? [
+                              {
+                                index: '01',
+                                title: '载入基线与待验单证',
+                                description: '拖入基准版与新版 PDF，自动锁定对应险种/说明书核验策略与规则版本。',
+                              },
+                              {
+                                index: '02',
+                                title: '核心字段与签章合规终验',
+                                description: '自动校验核心结构化字段、附险保障表、现价表、国密签章与 AI 只读复核。',
+                              },
+                              {
+                                index: '03',
+                                title: '准出裁决与验收台账归档',
+                                description: '确认放行/阻断结论并一键归档至验收台账，支持白名单豁免与多轮复测追踪。',
+                              },
+                            ]
+                          : [
+                              {
+                                index: '01',
+                                title: '拖入任意两份 PDF',
+                                description: '支持合同、标书、论文、技术手册与设计稿，原样保留页面坐标、表格与文本图层。',
+                              },
+                              {
+                                index: '02',
+                                title: '页热力条与双页同步定位',
+                                description: '通过页变更热力导航与「上一处/下一处」快速步进文本、表格与图像版式差异。',
+                              },
+                              {
+                                index: '03',
+                                title: '导出离线 HTML 对比报告',
+                                description: '一键生成结构化可打印的双版 PDF 变更报告，便于审阅、分享与留档。',
+                              },
+                            ]
+                      }
                     />
                   </div>
                 </section>
@@ -2260,41 +2430,62 @@ export default function App() {
 
             {hasUploadedPdf && (
               <>
-                <ScrollReveal delayMs={80}>
-                  <ComparisonJsonPanel
-                    engineTask={effectiveEngineTask}
-                    oldPdf={oldPdf}
-                    newPdf={newPdf}
-                    checks={exemptApplied.checks}
-                    diffs={diffs}
-                    lineDiffs={threeWayResult.lineDiffs}
-                    compareDurationMs={compareDurationMs}
-                  />
-                </ScrollReveal>
+                {isBusinessVerify ? (
+                  <>
+                    <ScrollReveal delayMs={80}>
+                      <ComparisonJsonPanel
+                        engineTask={effectiveEngineTask}
+                        oldPdf={oldPdf}
+                        newPdf={newPdf}
+                        checks={exemptApplied.checks}
+                        diffs={diffs}
+                        lineDiffs={threeWayResult.lineDiffs}
+                        compareDurationMs={compareDurationMs}
+                      />
+                    </ScrollReveal>
 
-                <ScrollReveal delayMs={100}>
-                  <AiObservabilityPanel
-                    engineTask={effectiveEngineTask}
-                    liveInvocations={liveAiInvocations}
-                    liveTimelineEvents={liveAiTimeline}
-                    modelPlatformConfigured={modelPlatformConfigured}
-                    modelPlatformModel={modelPlatformModel}
-                    localOcrPagesCount={
-                      [...(oldPdf?.pages || []), ...(newPdf?.pages || [])].filter(
-                        (p) =>
-                          p.elements?.recognitionMode === 'LOCAL_OCR' ||
-                          p.elements?.ocrEngineType === 'local-tesseract'
-                      ).length
-                    }
-                    onRefreshInvocations={() => void fetchAiInvocations()}
-                    refreshing={refreshingAiInvocations}
-                  />
-                </ScrollReveal>
-
+                    <ScrollReveal delayMs={100}>
+                      <AiObservabilityPanel
+                        engineTask={effectiveEngineTask}
+                        liveInvocations={liveAiInvocations}
+                        liveTimelineEvents={liveAiTimeline}
+                        modelPlatformConfigured={modelPlatformConfigured}
+                        modelPlatformModel={modelPlatformModel}
+                        localOcrPagesCount={
+                          [...(oldPdf?.pages || []), ...(newPdf?.pages || [])].filter(
+                            (p) =>
+                              p.elements?.recognitionMode === 'LOCAL_OCR' ||
+                              p.elements?.ocrEngineType === 'local-tesseract'
+                          ).length
+                        }
+                        onRefreshInvocations={() => void fetchAiInvocations()}
+                        refreshing={refreshingAiInvocations}
+                      />
+                    </ScrollReveal>
+                  </>
+                ) : (
+                  <details className="glass-panel px-5 sm:px-6 py-4">
+                    <summary className="cursor-pointer wb-meta font-medium text-ink-700 hover:text-ink-900 select-none">
+                      展开底层比对 JSON 协议数据（可选）
+                    </summary>
+                    <div className="pt-4">
+                      <ComparisonJsonPanel
+                        engineTask={effectiveEngineTask}
+                        oldPdf={oldPdf}
+                        newPdf={newPdf}
+                        checks={exemptApplied.checks}
+                        diffs={diffs}
+                        lineDiffs={threeWayResult.lineDiffs}
+                        compareDurationMs={compareDurationMs}
+                      />
+                    </div>
+                  </details>
+                )}
               </>
             )}
 
-            {/* Module 5C: Bottom Terminal Telemetry & Audit Strip */}
+            {/* Module 5C: Bottom Terminal Telemetry & Audit Strip (Business Verification only) */}
+            {isBusinessVerify && (
             <section
               aria-label="底部终端遥测与审计条"
               className="glass-panel px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3.5"
@@ -2323,6 +2514,7 @@ export default function App() {
                 <span>查看操作审计</span>
               </button>
             </section>
+            )}
           </div>
           );
         })()}
