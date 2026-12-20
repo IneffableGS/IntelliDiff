@@ -25,6 +25,7 @@ import {
   evaluateCoreFieldsConsistency,
   filterBatchReportPolicies,
   formatBatchReportJson,
+  redactBatchReport,
   getFinalVerdictLabel,
   normalizeFinalVerdict,
 } from '../utils/batchReport';
@@ -51,6 +52,7 @@ import {
   BatchJob,
   BatchJobItem,
   BatchJobReport,
+  BatchReportMode,
   BatchJobStatus,
 } from '../types/batch';
 import { BatchEmailAttachmentSummaryCard } from './BatchEmailAttachmentSummaryCard';
@@ -308,6 +310,7 @@ export function BatchJobsPanel({
   const [reportError, setReportError] = useState<string | null>(null);
   const [exportingLedger, setExportingLedger] = useState(false);
   const [reportFilter, setReportFilter] = useState<BatchReportFilterMode>('all');
+  const [reportMode, setReportMode] = useState<BatchReportMode>('standard');
   const [reportCopied, setReportCopied] = useState(false);
   const reportCopyTimerRef = useRef<number | null>(null);
 
@@ -472,27 +475,31 @@ export function BatchJobsPanel({
   }, []);
 
   const loadJobReport = useCallback(
-    async (jobId: string): Promise<BatchJobReport | null> => {
+    async (jobId: string, modeOverride?: BatchReportMode): Promise<BatchJobReport | null> => {
+      const activeMode = modeOverride ?? reportMode;
+      const isRedacted = activeMode === 'redacted';
       setReportLoading(true);
       setReportError(null);
       try {
         const { response, data } = await apiJson<{
           data?: { report?: BatchJobReport };
           error?: { message?: string };
-        }>(`/api/v1/batch/jobs/${jobId}/report`);
+        }>(`/api/v1/batch/jobs/${jobId}/report${isRedacted ? '?redacted=true' : ''}`);
         if (response.ok && data?.data?.report) {
           setJobReport(data.data.report);
           return data.data.report;
         }
         if (detail && detail.id === jobId) {
-          const fallback = buildFallbackBatchReport(detail, items, findings);
+          const base = buildFallbackBatchReport(detail, items, findings);
+          const fallback = isRedacted ? redactBatchReport(base) : base;
           setJobReport(fallback);
           return fallback;
         }
         throw new Error(data?.error?.message || '读取批量处理 JSON 报告失败');
       } catch (err) {
         if (detail && detail.id === jobId) {
-          const fallback = buildFallbackBatchReport(detail, items, findings);
+          const base = buildFallbackBatchReport(detail, items, findings);
+          const fallback = isRedacted ? redactBatchReport(base) : base;
           setJobReport(fallback);
           return fallback;
         }
@@ -502,7 +509,7 @@ export function BatchJobsPanel({
         setReportLoading(false);
       }
     },
-    [detail, findings, items]
+    [detail, findings, items, reportMode]
   );
 
   const loadAttachmentSummary = useCallback(async (jobId: string) => {
@@ -759,23 +766,34 @@ export function BatchJobsPanel({
     URL.revokeObjectURL(url);
   };
 
+  const handleReportModeChange = (nextMode: BatchReportMode, jobId?: string) => {
+    setReportMode(nextMode);
+    if (reportOpen && jobId) {
+      void loadJobReport(jobId, nextMode);
+    }
+  };
+
   const toggleBatchReportPanel = async (jobId: string) => {
     if (reportOpen) {
       setReportOpen(false);
       return;
     }
     setReportOpen(true);
-    if (!jobReport || jobReport.job.id !== jobId) {
-      await loadJobReport(jobId);
+    const modeMatches = (jobReport?.reportMode || 'standard') === reportMode;
+    if (!jobReport || jobReport.job.id !== jobId || !modeMatches) {
+      await loadJobReport(jobId, reportMode);
     }
   };
 
   const downloadBatchLedgerReport = async (jobId: string) => {
+    const isRedacted = reportMode === 'redacted';
     setExportingLedger(true);
     setError(null);
     try {
       const response = await fetch(
-        apiUrl(`/api/v1/batch/jobs/${encodeURIComponent(jobId)}/ledger-report`),
+        apiUrl(
+          `/api/v1/batch/jobs/${encodeURIComponent(jobId)}/ledger-report${isRedacted ? '?redacted=true' : ''}`
+        ),
         { credentials: 'include' }
       );
       if (!response.ok) {
@@ -793,7 +811,7 @@ export function BatchJobsPanel({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `batch_ledger_report_${safeId}.html`;
+      link.download = `batch_ledger_report_${safeId}${isRedacted ? '_redacted' : ''}.html`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -804,18 +822,24 @@ export function BatchJobsPanel({
   };
 
   const downloadBatchReportJson = async (jobId: string) => {
-    const report = jobReport && jobReport.job.id === jobId ? jobReport : await loadJobReport(jobId);
+    const isRedacted = reportMode === 'redacted';
+    const modeMatches = (jobReport?.reportMode || 'standard') === reportMode;
+    const report =
+      jobReport && jobReport.job.id === jobId && modeMatches
+        ? jobReport
+        : await loadJobReport(jobId, reportMode);
     if (!report) return;
     const target = filterBatchReportPolicies(report, reportFilter);
     const safeId = jobId.replace(/[^A-Za-z0-9_.-]+/g, '_');
-    const suffix = reportFilter === 'all' ? '' : `-${reportFilter}`;
+    const filterSuffix = reportFilter === 'all' ? '' : `-${reportFilter}`;
+    const redactSuffix = isRedacted ? '-redacted' : '';
     const blob = new Blob([formatBatchReportJson(target)], {
       type: 'application/json;charset=utf-8',
     });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `batch-report-${safeId}${suffix}.json`;
+    link.download = `batch-report-${safeId}${redactSuffix}${filterSuffix}.json`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -1578,6 +1602,15 @@ export function BatchJobsPanel({
                 )}
               </div>
               <div className="flex items-center gap-2 flex-wrap">
+                <GlassRadioGroup
+                  ariaLabel="批量任务报告版本"
+                  value={reportMode}
+                  onChange={(value) => handleReportModeChange(value as BatchReportMode, detail.id)}
+                  options={[
+                    { value: 'standard', label: '标准版' },
+                    { value: 'redacted', label: '脱敏版（不含数值）' },
+                  ]}
+                />
                 <button
                   type="button"
                   className={`wb-btn-secondary ${reportOpen ? 'is-active' : ''}`}
@@ -1734,6 +1767,9 @@ export function BatchJobsPanel({
                   </span>
                   {jobReport && (
                     <span className="wb-badge wb-num">v{jobReport.reportVersion}</span>
+                  )}
+                  {(reportMode === 'redacted' || jobReport?.redacted) && (
+                    <span className="wb-badge wb-badge-brand">脱敏版 · 不含数值</span>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
