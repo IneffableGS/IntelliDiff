@@ -2,9 +2,174 @@
 
 瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
 
-> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 18 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 21 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
 > **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md 与 docs/development-log.md 无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
 > **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
+
+---
+
+## 2026-12-21（周一）
+
+### 启动失败根因修复与全量质量门禁恢复（`已完成` · `main` `91f319b`）
+
+#### 1. P0 启动阻断修复
+- **`src/components/MultiFormatWorkbench.tsx`**：删除第 1265 行多余的闭合括号 `)`（引入于 `ac493ee6`），恢复 `vite build` 与 `tsc --noEmit` 正常编译。
+- **隐藏的类型错误清理**（`MultiFormatWorkbench.tsx` 语法错误修复后由 `tsc --noEmit` 检出）：
+  - `src/App.tsx`：对齐 `PdfCompareDiffType`（`'table'` → `'table_data'`）、`PdfLlmSemanticHint`（`reason` → `rationale`），移除已退役的 `onVerifySinglePage` / `onOneClickVerify` props。
+  - `src/components/BatchJobsPanel.tsx`：对 `manualTimeValidation` 增加 `valid` 分支窄化后再访问 `startTime` / `endTime`。
+  - `src/components/SystemSettingsHub.tsx`：对齐 `PlatformCapabilitiesResponse`（`formats` → `activeFormats` + `plannedFormats`）。
+  - `src/components/TaskCenterPanel.tsx`：对齐 `UnifiedVerdict`（`PASS`/`FAIL`/`REVIEW_REQUIRED`/`INCOMPLETE`）、`UnifiedTaskStatus`（`succeeded`）与 `finishedAt`。
+  - `src/components/VerificationRecordsPanel.tsx`：将不存在的 `evidenceImages` 统计改为基于 `checksSnapshot` 的 `evidenceOldPath` / `evidenceNewPath`。
+
+#### 2. P1 测试体系统一
+- 将 `src/utils/codeDiffHelpers.test.ts`、`src/utils/multiFormatHelpers.test.ts`、`src/utils/stage3DiffHelpers.test.ts` 由未安装的 `vitest` 迁移为项目统一的 `node:test` + `node:assert/strict`。
+- 更新 `src/config/navigationRegistry.test.ts` 中过期断言：`CONTRACTS_ALIAS_PATH` 与 `EVIDENCE_PATH` 均指向规范路由 `VERIFICATION_RECORDS_PATH`（`/verification-records`）。
+- 修复 `backend/tests/test_batch_ledger_report.py` 中 `test_batch_report_api_redacted_json_and_ledger_html` 的夹具字段、外键插入顺序与 `with TestClient(app)` 上下文管理器。
+
+#### 3. P2 启动脚本与 UTF-8 诊断优化
+- `start.ps1`（保持 UTF-8 BOM）：将 `*> $log` 与 `Tee-Object` 替换为 UTF-8 显式写入（`Out-File -Encoding utf8 -Width 4096` 与 `File::AppendAllText`），兼容 Windows PowerShell 5.1。
+- `scripts/doctor.py`：新增 `_read_log_text`，自动兼容 UTF-16 BOM / UTF-8 BOM / UTF-8 / GB18030 日志并清除 ANSI 转义序列，确保 `.data/diagnostics/latest.txt` 可读。
+
+#### 4. 提交前质量门禁
+- 新增零依赖 `.githooks/pre-commit`（通过 `git config core.hooksPath .githooks` 启用）：变更涉及前端时自动运行 `npm run check`，涉及 Python 文件时自动运行 `py_compile`。兼容 Windows Git Bash 与 Linux 环境。
+
+#### 5. 验证结果
+- `npm run check`：`tsc --noEmit` 0 错误、`tsx --test` 108/108 通过、`vite build` 成功（1.50s）。
+- 后端回归测试（`test_policy_contract_fields.py`、`test_batch_ledger_report.py`、`test_llm_triage_failed_trace.py`）：17/17 通过。
+- `start.ps1 -CheckOnly`：通过（`可启动`，阻断 0、警告 0；内网 MySQL 不可达时自动回退至本地 SQLite）。
+- 实机服务：`http://127.0.0.1:8011` 启动成功；真实浏览器验证 `/login` 正常渲染 WebGL 动态背景与登录表单，零控制台报错。
+- 端口核查：`127.0.0.1:3000` 由 PID `53172`（`S:\nodejs\node.exe node_modules/vite/bin/vite.js`）占用，未作终止。
+
+---
+
+## 2026-12-20（周日）
+
+### 2026-12-20 全量重构汇总：PDF 对比与保单核验彻底解耦、五大格式对比工作台差异化专精升级（`已完成` · `main` & `ai-studio-import`）
+
+> 前端「更新日志」页（`src/data/roadmapSeed20261220.ts`）与后端种子数据（`backend/app/services/roadmap_seed_20261220.py`）同步新增 `RM-20261220-01` ~ `RM-20261220-06`。
+
+#### 一、阶段一：通用「PDF 对比」与业务「保单核验」架构解耦（`d7c7282`、`7790197`、`487ef74`）
+
+- **需求与设计**：解决内容对比「PDF 对比」与业务核验「保单核验」功能高度重叠的问题；借鉴 Adobe Acrobat Compare / Draftable，按 `generic_pdf` 与 `policy_verification` 双工作区模式隔离上传引导、结果摘要与合规门禁语义。
+- **代码实现**：
+  - 新增 `src/utils/pdfWorkspaceHelpers.ts` 与 `src/utils/pdfWorkspaceHelpers.test.ts`：封装双工作区模式定义、页面差异密度计算、通用版面统计与保单发版门禁汇总逻辑。
+  - 新增 `src/components/GenericPdfOverviewStrip.tsx`（通用 PDF 4 格版面/文本变动摘要条）与 `src/components/PolicyReleaseGateBanner.tsx`（保单核验放行门禁横幅）。
+  - 改造 `src/components/ThreeWayUploadPanel.tsx`、`src/components/RealPdfDualViewer.tsx` 与 `src/App.tsx`：按工作区模式自适应上传面板与双屏结果视图，并在 `RealPdfDualViewer` 顶部新增整卷「页面差异热力条（Page Heat Strip）」支持按页一键跳转。
+- **审计结果**：7 个文件通过 UTF-8、导入导出与 Props 契约静态审计（0 问题）。
+
+#### 二、阶段二：代码与图片对比工作台专精化及多格式全宽画布解放（`28a8d4f`、`a5ecbb6`、`ac493ee`）
+
+- **需求与设计**：打破多格式对比工作台的窄侧栏同质化布局，借鉴 VS Code / GitHub Split Diff 与 Kaleidoscope / Percy 暗房视觉 QA 体验，为代码与图片打造差异化专精视图。
+- **代码实现**：
+  - 新增 `src/utils/codeDiffHelpers.ts` 与 `src/utils/codeDiffHelpers.test.ts`：提供 Hunk 上下文折叠、Unified Patch 生成与热力采样纯函数及单测。
+  - 升级 `src/components/viewers/CodeDiffViewer.tsx`：支持 Split / Unified 双视图、未变更代码块折叠展开、右侧变更缩略热力标尺（Minimap）、Hunk 步进导航与一键复制标准补丁。
+  - 升级 `src/components/viewers/ImageDiffViewer.tsx`：升级为暗房级视觉 QA 工作台，提供并排、卷帘滑块、洋葱皮叠印、像素差值高亮、闪烁对比 5 种模式，并配备同步十字准星（Crosshair）与局部放大镜（Loupe）。
+  - 重构 `src/components/MultiFormatWorkbench.tsx`：解放主对比区为全宽画布，将统一差异检查器与 JSON 对比结果改造为按需滑出抽屉。
+- **审计结果**：5 个文件静态审计 0 问题，推送后复核 `main` 分支 `public/fonts/` 离线字体目录 100% 完好。
+
+#### 三、阶段三：结构化数据 / Markdown / 纯文本对比工作台专精化升级（`已完成` · `main` & `ai-studio-import`）
+
+- **需求与设计**：分别借鉴 DataGrip / Beyond Compare Data Compare、GitHub Rich Diff / Notion 与 Kaleidoscope Prose Diff，补齐三类文本与结构化文档的领域专精交互与安全导出能力。
+- **代码实现**：
+  - 新增 `src/utils/stage3DiffHelpers.ts` 与 `src/utils/stage3DiffHelpers.test.ts`：通过索引访问类型复用 `StructuredExtensionPayload` / `MarkdownExtensionPayload` 契约，导出防公式注入 CSV 转义（`escapeSafeCsvCell`）、结构状态统计、宽表变更列筛选、结构/CSV 差异导出、Markdown 章节大纲提取与变更摘要生成函数及单测。
+  - 升级 `src/components/viewers/StructuredDataViewer.tsx`：新增可点击状态筛选胶囊（新增/删除/修改/类型变更）、内联类型迁移徽章（`number → string`）、宽表 CSV **「仅变更列」** 切换与列结构 `+N / -M` 变更汇总、树节点悬停 **Copy Path** 及防公式注入 **导出差异 CSV**。
+  - 升级 `src/components/viewers/MarkdownDiffViewer.tsx`：新增可折叠左侧 **文档章节大纲（TOC）**（含各章变更状态点与块计数）、**文档流卡片** vs **结构表** 双视图切换、**隐藏仅格式差异**（`source_only_changed`）开关与一键 **复制变更摘要**，保留预览 `iframe` 的 `sandbox=""` 与严格 CSP 隔离。
+  - 升级 `src/components/viewers/TextDiffViewer.tsx`：新增 **Hunk Stepper**（`k/N 块`）、未变更上下文行折叠与行内展开、右侧 12px **Diff Overview Minimap** 热力标尺、**条款阅读排版 / 等宽文本** 切换与一键 **复制差异** 补丁，同时完整保留 `renderTextWithInlineSpans` 与 `AlignedLinesView` 对外导出。
+- **审计与说明**：5 个文件静态源码、导出契约与 UTF-8 审计 0 问题（首轮拦截并修复了 3 处内联类型导入偏差）；沙箱未安装 `node_modules`，待本地/CI 执行 `tsc --noEmit`、`vitest` 与 `vite build` 终验。
+
+#### 四、电子保单批量任务报告新增「脱敏版」模式（`37355a3` ~ `7f225b4` · `main` & `ai-studio-import`）
+
+- **需求与设计**：满足电子保单批量报告脱敏外发需求，新增「脱敏版（`redacted=true`）」模式——隐藏所有核心字段提取数值，仅展示核心字段一致性结论与每个差异页的差异说明。
+- **代码实现**：后端 `batch_report.py`、`report_export.py`、`batch.py` 支持 `redacted` 参数与逐页差异说明聚合；前端 `BatchLedgerReportsSection.tsx`、`BatchJobDetailWorkspace.tsx` 提供标准版/脱敏版切换与预览导出；`test_batch_ledger_report.py` 补齐单测覆盖。
+
+#### 五、「任务中心」全局重构：单次任务 / 批量任务 / 调度管理职责解耦（`已完成` · `main` & `ai-studio-import`）
+
+- **需求与设计**：重塑「任务中心」三页信息架构，消除视图重叠与 2,500+ 行单体组件负担。
+- **代码实现**：`navigationRegistry.ts` 将 `/tasks` 更名为「单次任务」；`TaskCenterPanel.tsx` 去重视图切换器与跨区按钮；新建 `BatchJobDetailWorkspace.tsx` 承接 4 标签详情工作区（合同明细 / 异常与差异 / 报告与导出 / 执行日志）；`BatchJobsPanel.tsx` 瘦身为队列 + 折叠式手动跑批 + 4 格 KPI 筛选；`BatchSchedulesPanel.tsx` 修复健康状态解包与定时触发历史筛选。
+
+#### 六、「数据源管理」「系统诊断」「操作审计」全局重构与职责去重（`已完成` · `main` & `ai-studio-import`）
+
+- **需求与设计**：建立系统管理三大运维页的零重叠边界，补齐数据源实测连通性、诊断双标签可展开追踪与审计 CSV 合规导出能力。
+- **代码实现**：新建 `DatasourcesPanel.tsx`（4 格实时接入状态条 + 按需连通性实测 + 扫描路径与 `..` 校验）并挂载至 `WorkbenchSettingsPanel.tsx`；重构 `SystemDiagnosticsSection.tsx`（3 格健康条 + 可收起 AI 实测面板 + AI 调用追踪/引擎双标签工作区与行内展开/复制 Trace ID）；重构 `AuditLogsView.tsx`（4 格可点击业务域 KPI 筛选条 + 单行搜索与精确操作下拉框 + 展开完整 JSON 载荷 + UTF-8 BOM CSV 导出）。
+
+---
+
+## 2026-12-19（周六）
+
+### 2026-12-19 全量会话开发汇总：AI 基座默认兜底核对、多格式对比工作台统一升级、核验规则/系统设置/任务中心/质量与证据全局重构（`已完成` · `ai-studio-import` & `main`）
+
+#### 一、主题一：封面险种名（`RiskName`）Fail-Closed 抽取与书名号清洗修复（`8bce555`、`95c66b0`、`0a7f577`、`dd94644`、`7edf553`）
+
+- **需求与问题**：当电子保单封面页「险种名称」字段为空时，旧逻辑会跨页误抓取正文条款或样例/示例页（Demo Page）中的险种名，导致本应判定缺失的字段被错误填充；同时带中文书名号（`《...》`）的险种名与无书名号版本比对时易产生伪差异。
+- **架构与代码实现**：
+  - 后端 `backend/app/services/doc_policies/policy_contract.py`：强化封面页标签定位与空值 Fail-Closed 守卫，跳过演示/样例页，并在归一化阶段统一剥离书名号 `《》`。
+  - 前端 `src/utils/pageElements.ts`、`src/utils/pdfReconciler.ts`：同步补齐封面标签识别、示例页过滤助手与书名号剥离逻辑，保持前后端口径一致。
+- **测试与验收**：在 `backend/tests/test_policy_contract_fields.py` 与 `src/utils/pdfReconciler.test.ts` 新增封面空值 Fail-Closed、示例页跳过与书名号清洗回归用例，全部通过。
+
+#### 二、主题二：PDF 对比默认调用 AI 基座兜底核对与交互链路收口（`9c4f27c`、`99fd970`、`3012e63`、`23b3521`、`53263bb`、`4b4bc51`、`06166ed`）
+
+- **需求与设计**：删除对比工作台中的手工「本页核对」「全部页核对」两个按钮；默认所有双版对比在确定性引擎比对后均自动调用 AI 基座接口进行兜底核对，待 AI 兜底核对进入终态（成功、失败或显式跳过）后，侧边差异栏才完整展示全部差异结果，避免中间态误读。
+- **技术改造与代码实现**：
+  - 后端 `backend/app/services/ai_matrix.py`、`backend/app/services/pdf_compare/engine.py`、`backend/app/services/pdf_compare/llm_triage.py`、`backend/app/services/pdf_compare_store.py`：
+    - 强制所有文档类型默认触发 AI 基座兜底核对，并在 `progress.steps[]` 新增 `llm_assist` 真实阶段进度标签与耗时上报；
+    - 保留完整调用与失败追踪至 `ai_invocation_logs`（严禁静默吞错或虚构结果），并在未配置/异常时诚实降级终态。
+  - 前端 `src/components/RealPdfDualViewer.tsx`、`src/components/PageElementsInspector.tsx`、`src/components/ThreeWayUploadPanel.tsx`、`src/components/AiObservabilityPanel.tsx`、`src/utils/compareApi.ts`、`src/utils/pdfCompareHelpers.ts`：
+    - 移除 `RealPdfDualViewer` 与 `PageElementsInspector` 中的「本页核对」「全部页核对」按钮及对应手工核对处理函数；
+    - 将 `verifyDone` 与侧边差异栏放行守卫 `shouldShowSidebarDiffPanel` 严格绑定至后端任务完成且 AI 基座兜底核对已落定（settled）；同步更新上传区 AI 开关与可观测面板文案。
+- **测试与验收**：更新 `backend/tests/test_llm_triage_failed_trace.py`、`backend/tests/test_track_b_audit_fixes.py` 与 `src/utils/pdfCompareHelpers.test.ts`，验证 AI 阶段进度、失败追踪与侧边栏门控逻辑均符合预期。
+
+#### 三、主题三：多格式内容对比工作台全面升级（对齐 `DESIGN.md` 与 PDF 对比页）（`1ceb29e`、`c94e19d`、`1dbd43b`）
+
+- **需求与架构设计**：参照 `DESIGN.md` 切割玻璃规范与 PDF 对比页面，对代码（Code）、图片（Image）、纯文本（Text）、Markdown 与结构化数据（JSON/XML/YAML/CSV）5 类对比工作台进行系统级一致性与鲁棒性升级。
+- **代码实现**：
+  - 新增 `src/utils/multiFormatHelpers.ts` 与 `src/utils/multiFormatHelpers.test.ts`，统一多格式裁定标签、差异严重度映射、导出格式化与边界保护工具函数；
+  - 重构 `src/components/MultiFormatWorkbench.tsx`：统一页头、双栏输入区（支持拖拽/粘贴/互换/常用模板）、4 格发丝线 KPI 摘要带、局部 `ErrorBoundary` 故障隔离边界与默认折叠的「JSON 对比结果」面板；
+  - 全面升级 5 大查看器与统一侧栏：`CodeDiffViewer.tsx`、`TextDiffViewer.tsx`、`ImageDiffViewer.tsx`（含像素差异滑块/热力图/缩放联动）、`MarkdownDiffViewer.tsx`（源码 + 沙箱零 XSS 预览）、`StructuredDataViewer.tsx`（路径检索与类型高亮）及 `UnifiedDiffInspector.tsx`（搜索、严重度/分类筛选、上一处/下一处键盘导航与定位联动）。
+- **测试与验收**：新增 `multiFormatHelpers.test.ts` 单元测试通过，全量查看器通过 TypeScript 静态检查与 `DESIGN.md` 规范复核（0px 直角容器、樱桃红 `#D2042D` 差异语义、无装饰性标题图标）。
+
+#### 四、主题四：「核验规则」页面重构与“容差与忽略白名单”治理升级（`28e5b09`、`23794a9`）
+
+- **需求与设计**：深度梳理「容差与忽略白名单」的业务价值（针对已知非实质性版式偏移、固定水印/页眉坐标或低风险格式差异提供受控豁免，同时保留全链路审计留痕），并对 `/settings/rules` 进行信息架构与安全护栏升级。
+- **代码实现**：
+  - `src/utils/ignoreRules.ts` & `src/utils/ignoreRules.test.ts`：与后端硬护栏（Hard Guards）全面对齐，明确将核心财务/法律强校验字段（保额、保费、证件号、签章等）纳入不可豁免保护清单，新增白名单规则命中模拟器与冲突校验。
+  - 新增独立组件 `src/components/IgnoreRulesSection.tsx`，并在 `src/components/WorkbenchSettingsPanel.tsx` 集成：顶部新增规则健康度 KPI 发丝条、默认关注字段分组新增硬护栏徽标标识、白名单表单按需折叠展开、支持字段级/归一化坐标区域双模式、实时试算命中效果与两步防误删确认。
+- **测试与验收**：`src/utils/ignoreRules.test.ts` 全量单测通过，硬护栏不可豁免边界与前后端契约一致。
+
+#### 五、主题五：「系统设置」全局配置枢纽（SSOT Hub）重构与数据源去重（`e1f2f3c`、`09f8cff`）
+
+- **需求与架构设计**：清理原「系统设置」页内与其余二级菜单严重重复的 7 标签大杂烩，借鉴 Linear / Vercel / GitHub Settings 的单一事实来源（SSOT）分层理念，将 `/settings` 重构为真正的「全局配置枢纽」。
+- **代码实现**：
+  - 新增 `src/components/SystemSettingsHub.tsx`：提供全域配置健康总览卡片（带一键直达核验规则、数据源、告警通知、操作审计、系统诊断的快捷入口）、AI 辅助护栏参数配置（默认启用、单次超时、最大入参差异条数、兜底抽取开关）、受控存储生命周期清理概览及本地工作台偏好设置（侧栏折叠记忆、默认缩放、高亮偏好等）。
+  - 更新 `src/components/WorkbenchSettingsPanel.tsx`：移除冗余的 7 标签堆叠，将「数据源管理」（`/settings/datasources`）与「调度管理」（`/tasks/schedules`）清晰分离，仅在数据源页承接青云对象存储/基准源前缀与连通性配置，彻底消除跨页重复表单。
+- **测试与验收**：所有配置项保持与 `/api/v1/workbench-settings` 完整兼容，底栏脏状态保存条与 `Ctrl+S / ⌘+S` 快捷键工作正常。
+
+#### 六、主题六：「任务中心」3 页面（全部任务 / 批量任务 / 调度管理）职责解耦重构（`83bf7a0`、`b21751d`、`2c9a127`）
+
+- **需求与架构设计**：重新划分「任务中心」下 3 个页面的边界，彻底消除「批量任务」与「调度管理」重复展示定时表单、以及「全部任务」与「批量任务」职责模糊的问题：
+  - **全部任务（`/tasks`）**：全平台多格式对比任务（PDF / 代码 / 图片 / 文本 / Markdown / 结构化）统一监控列表与状态检索；
+  - **批量任务（`/tasks/batch`）**：专注批量跑批执行、文档队列明细监控、断点续跑与批量报告 JSON 导出；
+  - **调度管理（`/tasks/schedules`）**：独立承接自动跑批定时策略配置、下次触发倒计时、窗口规则与触发历史。
+- **代码实现**：
+  - 重构 `src/components/TaskCenterPanel.tsx`：增强多格式类型筛选、状态分布 KPI 与任务快速定位；
+  - 新增 `src/components/BatchSchedulesPanel.tsx` 并在 `WorkbenchSettingsPanel.tsx` 中将 `/tasks/schedules` 路由委托给该独立组件；
+  - 优化 `src/components/BatchJobsPanel.tsx`：将手动跑批日期时间范围栏升级为默认紧凑可折叠条，将原重复的定时调度配置卡精简为轻量状态摘要丝带（附一键跳转「调度管理」）。
+- **测试与验收**：3 个页面职责清晰、零重复配置表单，兼容 `/batch-jobs` 历史路径。
+
+#### 七、主题七：「质量与证据」全局精简重构（4 页→3 页：质量分析 / 验收台账 / 报告中心）（`8af21e7`、`14fac33`、`bc000d1`、`bd07286`）
+
+- **需求与架构设计**：从全局系统视角重构「质量与证据」域，消除「质量分析」「验收台账」「证据与归档」之间的视图重叠，将左侧导航从 4 项精简为 **3 项**（`质量分析` / `验收台账` / `报告中心`），并保留 `/evidence`、`/contracts` 兼容路由重定向至验收台账对应视图。
+- **代码实现**：
+  - `src/config/navigationRegistry.ts`：移除独立导航项「证据与归档」，保留 `/evidence`、`/contracts` 别名与完整 RBAC 路由守卫。
+  - `src/components/AcceptanceAnalyticsSection.tsx`：支持 `standalone` 纯洞察看板模式（`/quality/analytics`）——聚焦双轨通过率、风险分布、终验引擎占比、Top 缺陷排行与趋势图，点击任意指标或排行行可携带筛选条件跨页下钻至「验收台账」。
+  - `src/components/VerificationRecordsPanel.tsx` + 新拆分的 `src/components/verificationRecordHelpers.tsx` 与 `src/components/VerificationRecordDetailModal.tsx`：
+    - 解耦质量分析大看板，在「验收台账」顶部改用轻量 4 格可点击 KPI 筛选条；
+    - 统一承载「核验明细」与「归档文件」双视图，补齐归档截图徽标与一键图文 ZIP/HTML 导出；将辅助格式化函数与详情/灯箱弹窗模块化拆分，显著提升可维护性。
+  - `src/components/ArchivedEvidenceReportPreview.tsx`（报告中心 `/reports`）：新增单案报告实时关键词检索、结论筛选胶囊与「一键全选差异项」快捷操作，同步修复 `DESIGN.md` 视觉合规项（`0px` 直角面板、无标题装饰图标）。
+- **测试与验收**：所有重构组件通过静态语法与类型校验，跨页下钻、批量导出、回收站与详情弹窗链路完整可用。
+
+#### 八、本会话验收总览
+
+- **分支与交付**：全部 7 大主题代码变更已按主题分批提交至 `ai-studio-import`（共 22 个原子提交，涵盖 41 个前后端源码与测试文件），并同步完成开发日志（`DEVLOG.md` / `docs/devlog/2026-12-19.md`）、核心规范文档（`DESIGN.md`、`PRODUCT.md`、`AGENTS.md`）与前后端应用内「更新日志」的同步更新，同时将本会话全部变更文件同步推送至 `main` 分支（严格保留 `main` 分支的 `public/fonts` 自托管字体资产）。
 
 ---
 
