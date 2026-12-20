@@ -300,6 +300,290 @@ def _evaluate_core_matrix_fallback_from_findings(
     }
 
 
+
+REDACTED_REPORT_NOTICE = (
+    "脱敏版报告：不展示任何保单字段具体数值与原文内容，"
+    "仅展示核心字段是否一致的结论及每个差异页的差异说明"
+)
+
+_CHECK_STATUS_LABELS_ZH: dict[str, str] = {
+    "MATCH": "一致",
+    "OLD_MATCH_XML_ONLY": "基准一致",
+    "NEW_MATCH_XML_ONLY": "目标一致",
+    "XML_ONLY": "一致",
+    "BOTH_DIFF": "双端差异",
+    "OLD_PLATFORM_DIFF": "基准差异",
+    "NEW_PLATFORM_ERR": "目标异常",
+    "NEW_PLATFORM_DIFF": "目标差异",
+    "DIFF": "不一致",
+    "MISSING": "缺失",
+    "EXEMPTED": "已豁免",
+}
+
+_DIFF_TYPE_LABELS_ZH: dict[str, str] = {
+    "text": "文字内容差异",
+    "modified": "文字内容差异",
+    "replace": "文字内容差异",
+    "insert": "新增内容",
+    "added": "新增内容",
+    "delete": "缺失/删除内容",
+    "removed": "缺失/删除内容",
+    "table": "表格结构/单元格差异",
+    "layout": "排版/样式差异",
+    "position": "版面位置差异",
+    "style": "字体/样式差异",
+    "font": "字体/样式差异",
+    "image": "图像/视觉区域差异",
+    "visual": "图像/视觉区域差异",
+    "seal": "印章/签章差异",
+    "stamp": "印章/签章差异",
+    "signature": "电子签名/签章差异",
+    "qr": "二维码/条码差异",
+    "barcode": "二维码/条码差异",
+    "header": "页眉差异",
+    "footer": "页脚差异",
+    "metadata": "文档元数据差异",
+    "page_count": "页数差异",
+}
+
+
+def _safe_int_page(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        num = int(val)
+        return num if num > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_page_label(old_page: int | None, new_page: int | None) -> str:
+    if old_page is not None and new_page is not None:
+        if old_page == new_page:
+            return f"第 {old_page} 页"
+        return f"基准第 {old_page} 页 / 目标第 {new_page} 页"
+    if old_page is not None:
+        return f"基准第 {old_page} 页"
+    if new_page is not None:
+        return f"目标第 {new_page} 页"
+    return "未定位页码"
+
+
+def _diff_type_label_zh(raw_type: Any) -> str:
+    key = str(raw_type or "").strip().lower()
+    if not key:
+        return "内容差异"
+    if key in _DIFF_TYPE_LABELS_ZH:
+        return _DIFF_TYPE_LABELS_ZH[key]
+    for token, label in _DIFF_TYPE_LABELS_ZH.items():
+        if token in key:
+            return label
+    return "内容差异"
+
+
+def _is_high_risk_diff(raw_severity: Any) -> bool:
+    sev = str(raw_severity or "").strip().lower()
+    return sev in {"high", "blocker", "critical", "p1", "severe"}
+
+
+def _redact_core_field_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return a strictly value-free core field consistency entry."""
+    exempted = bool(entry.get("exempted"))
+    raw_status = str(entry.get("rawStatus") or entry.get("status") or "").strip().upper()
+    status = "EXEMPTED" if exempted else (str(entry.get("status") or raw_status or "DIFF").strip().upper())
+    consistent = bool(entry.get("consistent")) if "consistent" in entry else (
+        exempted or raw_status in _CONSISTENT_CHECK_STATUSES
+    )
+    status_label = "已豁免" if exempted else _CHECK_STATUS_LABELS_ZH.get(
+        raw_status,
+        _CHECK_STATUS_LABELS_ZH.get(status, "一致" if consistent else "不一致"),
+    )
+    return {
+        "fieldKey": str(entry.get("fieldKey") or ""),
+        "fieldLabel": str(entry.get("fieldLabel") or entry.get("fieldKey") or ""),
+        "consistent": consistent,
+        "status": status,
+        "statusLabel": status_label,
+        "rawStatus": raw_status,
+        "exempted": exempted,
+        "oldPage": _safe_int_page(entry.get("oldPage") if entry.get("oldPage") is not None else entry.get("page")),
+        "newPage": _safe_int_page(entry.get("newPage") if entry.get("newPage") is not None else entry.get("page")),
+        "note": "已豁免" if exempted else "",
+    }
+
+
+def _build_redacted_page_diff_summaries(
+    *,
+    compare_diffs: list[dict[str, Any]] | None,
+    findings: list[BatchJobFindingRow] | None,
+    diff_core_fields: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Aggregate value-free difference descriptions grouped by diff page."""
+    buckets: dict[tuple[int | None, int | None], dict[str, Any]] = {}
+    seen_keys: set[tuple[int | None, int | None, str, str]] = set()
+
+    def _ensure_bucket(op: int | None, np: int | None) -> dict[str, Any]:
+        key = (op, np)
+        b = buckets.get(key)
+        if b is None:
+            b = {
+                "oldPage": op,
+                "newPage": np,
+                "pageLabel": _format_page_label(op, np),
+                "diffCount": 0,
+                "highRiskCount": 0,
+                "categoryCounts": {},
+                "affectedFields": [],
+                "affectedSections": [],
+            }
+            buckets[key] = b
+        return b
+
+    def _add_entry(
+        op: int | None,
+        np: int | None,
+        *,
+        category: str,
+        high_risk: bool,
+        field_label: str = "",
+        section: str = "",
+        dedup_tag: str = "",
+    ) -> None:
+        sig = (op, np, category, dedup_tag or field_label or section)
+        if dedup_tag and sig in seen_keys:
+            return
+        if dedup_tag:
+            seen_keys.add(sig)
+        b = _ensure_bucket(op, np)
+        b["diffCount"] += 1
+        if high_risk:
+            b["highRiskCount"] += 1
+        cat_counts: dict[str, int] = b["categoryCounts"]
+        cat_counts[category] = cat_counts.get(category, 0) + 1
+        fl = field_label.strip()
+        if fl and fl not in b["affectedFields"]:
+            b["affectedFields"].append(fl)
+        sec = section.strip()
+        if sec and sec != "核心保单字段" and sec not in b["affectedSections"]:
+            b["affectedSections"].append(sec)
+
+    for idx, diff in enumerate(compare_diffs or []):
+        if not isinstance(diff, dict):
+            continue
+        if bool(diff.get("exempted")) or str(diff.get("status") or "").strip().lower() == "exempted":
+            continue
+        op = _safe_int_page(diff.get("oldPage") if diff.get("oldPage") is not None else diff.get("page"))
+        np = _safe_int_page(diff.get("newPage") if diff.get("newPage") is not None else diff.get("page"))
+        cat = _diff_type_label_zh(diff.get("diffType") or diff.get("category") or diff.get("kind") or diff.get("type"))
+        high = _is_high_risk_diff(diff.get("risk") or diff.get("severity"))
+        fl = str(diff.get("fieldLabel") or diff.get("fieldKey") or "").strip()
+        sec = str(diff.get("section") or "").strip()
+        did = str(diff.get("id") or f"diff-{idx}")
+        _add_entry(op, np, category=cat, high_risk=high, field_label=fl, section=sec, dedup_tag=did)
+
+    if not compare_diffs:
+        for idx, f in enumerate(findings or []):
+            if str(getattr(f, "status", "") or "").strip().lower() == "exempted":
+                continue
+            op = _safe_int_page(getattr(f, "old_page", None))
+            np = _safe_int_page(getattr(f, "new_page", None))
+            cat = _diff_type_label_zh(getattr(f, "diff_type", None))
+            high = _is_high_risk_diff(getattr(f, "severity", None))
+            fl = str(getattr(f, "field_label", "") or getattr(f, "field_key", "") or "").strip()
+            sec = str(getattr(f, "section", "") or "").strip()
+            did = str(getattr(f, "compare_diff_id", "") or getattr(f, "id", "") or f"finding-{idx}")
+            _add_entry(op, np, category=cat, high_risk=high, field_label=fl, section=sec, dedup_tag=did)
+
+    # Ensure every diff core field is represented on its page (without double-counting same field on same page)
+    for cf in diff_core_fields or []:
+        if not isinstance(cf, dict) or bool(cf.get("exempted")):
+            continue
+        op = _safe_int_page(cf.get("oldPage") if cf.get("oldPage") is not None else cf.get("page"))
+        np = _safe_int_page(cf.get("newPage") if cf.get("newPage") is not None else cf.get("page"))
+        fl = str(cf.get("fieldLabel") or cf.get("fieldKey") or "").strip()
+        existing = buckets.get((op, np))
+        if existing is not None and fl and fl in existing["affectedFields"]:
+            continue
+        raw_st = str(cf.get("rawStatus") or cf.get("status") or "").strip().upper()
+        cat = "核心字段差异"
+        high = raw_st != "OLD_PLATFORM_DIFF"
+        _add_entry(
+            op,
+            np,
+            category=cat,
+            high_risk=high,
+            field_label=fl,
+            dedup_tag=f"core:{cf.get('fieldKey') or fl}",
+        )
+
+    def _sort_key(item: dict[str, Any]) -> tuple[int, int]:
+        op = item["oldPage"]
+        np = item["newPage"]
+        primary = op if op is not None else (np if np is not None else 999999)
+        secondary = np if np is not None else (op if op is not None else 999999)
+        return (primary, secondary)
+
+    result: list[dict[str, Any]] = []
+    for b in sorted(buckets.values(), key=_sort_key):
+        cat_counts: dict[str, int] = b["categoryCounts"]
+        sorted_cats = sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        categories = [k for k, _ in sorted_cats]
+        cat_desc = "、".join(f"{k} {cnt} 处" for k, cnt in sorted_cats[:4])
+        parts = [f"共 {b['diffCount']} 处差异"]
+        if b["highRiskCount"] > 0:
+            parts[0] += f"（含高风险 {b['highRiskCount']} 处）"
+        if cat_desc:
+            parts.append(cat_desc)
+        if b["affectedFields"]:
+            shown = "、".join(b["affectedFields"][:5])
+            extra = f" 等 {len(b['affectedFields'])} 项" if len(b["affectedFields"]) > 5 else ""
+            parts.append(f"涉及字段：{shown}{extra}")
+        elif b["affectedSections"]:
+            shown = "、".join(b["affectedSections"][:3])
+            parts.append(f"涉及区域：{shown}")
+        description = "：".join(parts[:2]) + (f"；{'；'.join(parts[2:])}" if len(parts) > 2 else "")
+        result.append(
+            {
+                "pageLabel": b["pageLabel"],
+                "oldPage": b["oldPage"],
+                "newPage": b["newPage"],
+                "diffCount": b["diffCount"],
+                "highRiskCount": b["highRiskCount"],
+                "categories": categories,
+                "affectedFields": b["affectedFields"],
+                "description": description,
+            }
+        )
+    return result
+
+
+def _sanitize_redacted_verdict_reasons(
+    *,
+    diff_core_fields: list[dict[str, Any]],
+    page_diff_summaries: list[dict[str, Any]],
+    final_verdict: str | None,
+) -> list[str]:
+    reasons: list[str] = []
+    if diff_core_fields:
+        labels = [
+            str(d.get("fieldLabel") or d.get("fieldKey") or "")
+            for d in diff_core_fields
+            if (d.get("fieldLabel") or d.get("fieldKey"))
+        ]
+        if labels:
+            shown = "、".join(labels[:5])
+            extra = f" 等 {len(labels)} 项" if len(labels) > 5 else ""
+            reasons.append(f"核心字段不一致：{shown}{extra}（具体数值已脱敏）")
+    if page_diff_summaries:
+        total_diffs = sum(int(p.get("diffCount") or 0) for p in page_diff_summaries)
+        page_labels = "、".join(str(p.get("pageLabel") or "") for p in page_diff_summaries[:6])
+        extra = f" 等 {len(page_diff_summaries)} 页" if len(page_diff_summaries) > 6 else ""
+        reasons.append(f"共 {len(page_diff_summaries)} 个差异页（{page_labels}{extra}），累计 {total_diffs} 处差异")
+    if not reasons and final_verdict and final_verdict != "PASS":
+        reasons.append(f"最终裁决为「{verdict_label(final_verdict)}」（数值详情已脱敏）")
+    return reasons
+
+
 def build_batch_report(
     session: Session,
     job: BatchJobRow,
@@ -308,6 +592,7 @@ def build_batch_report(
     settings: Settings | None = None,
     focus_fields: list[str] | None = None,
     core_matrix_only: bool = False,
+    redacted: bool = False,
 ) -> dict[str, Any]:
     """Build the standardized JSON report for a batch job.
 
@@ -341,16 +626,20 @@ def build_batch_report(
     records_by_id: dict[str, VerificationRecordRow] = {}
     if record_ids:
         rec_stmt = select(VerificationRecordRow).where(VerificationRecordRow.id.in_(record_ids))
-        if core_matrix_only:
+        if core_matrix_only and not redacted:
             rec_stmt = rec_stmt.options(
                 defer(VerificationRecordRow.compare_diffs_snapshot),
+                defer(VerificationRecordRow.v31_contract_json),
+            )
+        elif core_matrix_only and redacted:
+            rec_stmt = rec_stmt.options(
                 defer(VerificationRecordRow.v31_contract_json),
             )
         rec_rows = list(session.scalars(rec_stmt).all())
         records_by_id = {row.id: row for row in rec_rows}
 
     tasks_by_id: dict[str, PdfCompareTaskRow] = {}
-    if not core_matrix_only:
+    if not core_matrix_only or redacted:
         task_ids = sorted(
             {
                 tid
@@ -369,7 +658,7 @@ def build_batch_report(
             )
             tasks_by_id = {row.id: row for row in task_rows}
 
-    if core_matrix_only:
+    if core_matrix_only and not redacted:
         # Only need findings fallback for SUCCESS items missing a VerificationRecordRow
         fallback_item_ids = [
             item.id
@@ -520,36 +809,72 @@ def build_batch_report(
             total_core_exempted += int(summary_cf["exempted"])
             total_core_diff += int(summary_cf["diff"])
 
-            policies.append(
-                {
-                    "policyNo": item.policy_no,
-                    "itemId": item.id,
-                    "verificationRecordId": item.verification_record_id,
-                    "compareTaskId": task_id,
-                    "contractName": getattr(item, "contract_name", "") or "",
-                    "executionStatus": exec_status,
-                    "coreFieldVerdict": ev["coreFieldVerdict"],
-                    "documentVerdict": ev["documentVerdict"],
-                    "finalVerdict": fv,
-                    "finalVerdictLabel": ev["finalVerdictLabel"],
-                    "alertLevel": al,
-                    "verdictReasons": ev["verdictReasons"],
-                    "consistent": ev["consistent"],
-                    "verdict": ev["verdict"],
-                    "verdictLabel": ev["verdictLabel"],
-                    "coreFieldSummary": summary_cf,
-                    "coreFields": ev["coreFields"],
-                    "diffCoreFields": ev["diffCoreFields"],
-                    "oldPdfName": item.old_pdf_name or "",
-                    "newPdfName": item.new_pdf_name or "",
-                    "oldPageCount": int(getattr(item, "old_page_count", 0) or 0),
-                    "newPageCount": int(getattr(item, "new_page_count", 0) or 0),
-                    "durationMs": int(item.duration_ms or 0),
-                    "pairingState": getattr(item, "pairing_state", None) or "PAIRED",
-                    "skipReason": item.skip_reason or "",
-                    "errorMessage": item.error_message or "",
-                }
-            )
+            policy_core_fields = ev["coreFields"]
+            policy_diff_core_fields = ev["diffCoreFields"]
+            policy_verdict_reasons = ev["verdictReasons"]
+            page_diff_summaries: list[dict[str, Any]] | None = None
+            if redacted:
+                compare_result_for_pages = (
+                    task_row.result_json
+                    if task_row is not None and isinstance(task_row.result_json, dict)
+                    else None
+                )
+                compare_diffs_for_pages = (
+                    list(rec.compare_diffs_snapshot)
+                    if rec is not None
+                    and isinstance(getattr(rec, "compare_diffs_snapshot", None), list)
+                    and len(getattr(rec, "compare_diffs_snapshot", None) or []) > 0
+                    else (
+                        list(compare_result_for_pages.get("diffs") or [])
+                        if compare_result_for_pages is not None
+                        else None
+                    )
+                )
+                page_diff_summaries = _build_redacted_page_diff_summaries(
+                    compare_diffs=compare_diffs_for_pages,
+                    findings=item_findings or None,
+                    diff_core_fields=policy_diff_core_fields,
+                )
+                policy_core_fields = [_redact_core_field_entry(cf) for cf in policy_core_fields]
+                policy_diff_core_fields = [_redact_core_field_entry(cf) for cf in policy_diff_core_fields]
+                policy_verdict_reasons = _sanitize_redacted_verdict_reasons(
+                    diff_core_fields=policy_diff_core_fields,
+                    page_diff_summaries=page_diff_summaries,
+                    final_verdict=fv,
+                )
+
+            policy_entry: dict[str, Any] = {
+                "policyNo": item.policy_no,
+                "itemId": item.id,
+                "verificationRecordId": item.verification_record_id,
+                "compareTaskId": task_id,
+                "contractName": getattr(item, "contract_name", "") or "",
+                "executionStatus": exec_status,
+                "coreFieldVerdict": ev["coreFieldVerdict"],
+                "documentVerdict": ev["documentVerdict"],
+                "finalVerdict": fv,
+                "finalVerdictLabel": ev["finalVerdictLabel"],
+                "alertLevel": al,
+                "verdictReasons": policy_verdict_reasons,
+                "consistent": ev["consistent"],
+                "verdict": ev["verdict"],
+                "verdictLabel": ev["verdictLabel"],
+                "coreFieldSummary": summary_cf,
+                "coreFields": policy_core_fields,
+                "diffCoreFields": policy_diff_core_fields,
+                "oldPdfName": item.old_pdf_name or "",
+                "newPdfName": item.new_pdf_name or "",
+                "oldPageCount": int(getattr(item, "old_page_count", 0) or 0),
+                "newPageCount": int(getattr(item, "new_page_count", 0) or 0),
+                "durationMs": int(item.duration_ms or 0),
+                "pairingState": getattr(item, "pairing_state", None) or "PAIRED",
+                "skipReason": item.skip_reason or "",
+                "errorMessage": item.error_message or "",
+            }
+            if redacted and page_diff_summaries is not None:
+                policy_entry["diffPageCount"] = len(page_diff_summaries)
+                policy_entry["pageDiffSummaries"] = page_diff_summaries
+            policies.append(policy_entry)
         else:
             if exec_status == "FAILED":
                 failed_policies += 1
@@ -609,6 +934,7 @@ def build_batch_report(
                     "pairingState": getattr(item, "pairing_state", None) or "PAIRED",
                     "skipReason": item.skip_reason or "",
                     "errorMessage": item.error_message or "",
+                    **({"diffPageCount": 0, "pageDiffSummaries": []} if redacted else {}),
                 }
             )
 
@@ -628,8 +954,15 @@ def build_batch_report(
 
     return {
         "reportVersion": REPORT_VERSION,
+        "reportMode": "redacted" if redacted else "standard",
+        "redacted": bool(redacted),
+        **({"redactionNotice": REDACTED_REPORT_NOTICE} if redacted else {}),
         "reportScope": CORE_MATRIX_REPORT_SCOPE if core_matrix_only else REPORT_SCOPE,
-        "scopeRule": CORE_MATRIX_REPORT_SCOPE_RULE if core_matrix_only else REPORT_SCOPE_RULE,
+        "scopeRule": (
+            REDACTED_REPORT_NOTICE
+            if redacted
+            else (CORE_MATRIX_REPORT_SCOPE_RULE if core_matrix_only else REPORT_SCOPE_RULE)
+        ),
         "generatedAt": _iso(datetime.now(timezone.utc)),
         "job": {
             "id": job.id,
