@@ -5,6 +5,8 @@ import {
   BatchJobReport,
   BatchReportCoreField,
   BatchReportCoreFieldSummary,
+  BatchReportMode,
+  BatchReportPageDiffSummary,
   BatchReportPolicyItem,
   CanonicalAlertLevel,
   CanonicalFinalVerdict,
@@ -526,4 +528,143 @@ export function filterBatchReportPolicies(
 
 export function formatBatchReportJson(report: BatchJobReport): string {
   return JSON.stringify(report, null, 2);
+}
+
+export const BATCH_REPORT_REDACTION_NOTICE =
+  '脱敏版报告：不展示任何保单字段具体数值与原文内容，仅展示核心字段是否一致的结论及每个差异页的差异说明';
+
+const CHECK_STATUS_LABELS_ZH: Record<string, string> = {
+  MATCH: '一致',
+  OLD_MATCH_XML_ONLY: '基准一致',
+  NEW_MATCH_XML_ONLY: '目标一致',
+  XML_ONLY: '一致',
+  BOTH_DIFF: '双端差异',
+  OLD_PLATFORM_DIFF: '基准差异',
+  NEW_PLATFORM_ERR: '目标异常',
+  NEW_PLATFORM_DIFF: '目标差异',
+  DIFF: '不一致',
+  MISSING: '缺失',
+  EXEMPTED: '已豁免',
+};
+
+function formatRedactedPageLabel(oldPage: number | null, newPage: number | null): string {
+  if (oldPage != null && newPage != null) {
+    return oldPage === newPage ? `第 ${oldPage} 页` : `基准第 ${oldPage} 页 / 目标第 ${newPage} 页`;
+  }
+  if (oldPage != null) return `基准第 ${oldPage} 页`;
+  if (newPage != null) return `目标第 ${newPage} 页`;
+  return '未定位页码';
+}
+
+function redactCoreFieldEntry(cf: BatchReportCoreField): BatchReportCoreField {
+  const rawSt = String(cf.rawStatus || cf.status || '').toUpperCase();
+  const statusLabel = cf.exempted
+    ? '已豁免'
+    : CHECK_STATUS_LABELS_ZH[rawSt] ||
+      CHECK_STATUS_LABELS_ZH[String(cf.status || '').toUpperCase()] ||
+      (cf.consistent ? '一致' : '不一致');
+  return {
+    fieldKey: cf.fieldKey,
+    fieldLabel: cf.fieldLabel,
+    consistent: cf.consistent,
+    status: cf.status,
+    statusLabel,
+    rawStatus: cf.rawStatus,
+    exempted: cf.exempted,
+    oldPage: cf.oldPage ?? null,
+    newPage: cf.newPage ?? null,
+    note: cf.exempted ? '已豁免' : '',
+  };
+}
+
+function buildClientPageDiffSummaries(policy: BatchReportPolicyItem): BatchReportPageDiffSummary[] {
+  if (Array.isArray(policy.pageDiffSummaries)) {
+    return policy.pageDiffSummaries;
+  }
+  const buckets = new Map<
+    string,
+    {
+      oldPage: number | null;
+      newPage: number | null;
+      diffCount: number;
+      highRiskCount: number;
+      fields: string[];
+    }
+  >();
+  for (const cf of policy.diffCoreFields || []) {
+    if (cf.exempted) continue;
+    const op = cf.oldPage ?? null;
+    const np = cf.newPage ?? null;
+    const key = `${op ?? 'x'}:${np ?? 'x'}`;
+    const existing = buckets.get(key) || {
+      oldPage: op,
+      newPage: np,
+      diffCount: 0,
+      highRiskCount: 0,
+      fields: [],
+    };
+    existing.diffCount += 1;
+    if (String(cf.rawStatus || '').toUpperCase() !== 'OLD_PLATFORM_DIFF') {
+      existing.highRiskCount += 1;
+    }
+    const label = cf.fieldLabel || cf.fieldKey;
+    if (label && !existing.fields.includes(label)) {
+      existing.fields.push(label);
+    }
+    buckets.set(key, existing);
+  }
+  return Array.from(buckets.values())
+    .sort((a, b) => (a.oldPage ?? a.newPage ?? 999999) - (b.oldPage ?? b.newPage ?? 999999))
+    .map((b) => {
+      const pageLabel = formatRedactedPageLabel(b.oldPage, b.newPage);
+      const highText = b.highRiskCount > 0 ? `（含高风险 ${b.highRiskCount} 处）` : '';
+      const fieldText = b.fields.length > 0 ? `；涉及字段：${b.fields.slice(0, 5).join('、')}` : '';
+      return {
+        pageLabel,
+        oldPage: b.oldPage,
+        newPage: b.newPage,
+        diffCount: b.diffCount,
+        highRiskCount: b.highRiskCount,
+        categories: ['核心字段差异'],
+        affectedFields: b.fields,
+        description: `共 ${b.diffCount} 处差异${highText}：核心字段差异 ${b.diffCount} 处${fieldText}`,
+      };
+    });
+}
+
+export function redactBatchReport(report: BatchJobReport): BatchJobReport {
+  return {
+    ...report,
+    reportMode: 'redacted' as BatchReportMode,
+    redacted: true,
+    redactionNotice: report.redactionNotice || BATCH_REPORT_REDACTION_NOTICE,
+    scopeRule: BATCH_REPORT_REDACTION_NOTICE,
+    policies: report.policies.map((pol) => {
+      const coreFields = (pol.coreFields || []).map(redactCoreFieldEntry);
+      const diffCoreFields = (pol.diffCoreFields || []).map(redactCoreFieldEntry);
+      const pageDiffSummaries = buildClientPageDiffSummaries(pol);
+      const reasons: string[] = [];
+      if (diffCoreFields.length > 0) {
+        const labels = diffCoreFields
+          .map((d) => d.fieldLabel || d.fieldKey)
+          .filter(Boolean)
+          .slice(0, 5);
+        if (labels.length > 0) {
+          reasons.push(`核心字段不一致：${labels.join('、')}（具体数值已脱敏）`);
+        }
+      }
+      if (pageDiffSummaries.length > 0) {
+        const totalDiffs = pageDiffSummaries.reduce((acc, p) => acc + p.diffCount, 0);
+        reasons.push(`共 ${pageDiffSummaries.length} 个差异页，累计 ${totalDiffs} 处差异`);
+      }
+      return {
+        ...pol,
+        coreFields,
+        diffCoreFields,
+        verdictReasons: reasons,
+        diffPageCount: pageDiffSummaries.length,
+        pageDiffSummaries,
+      };
+    }),
+  };
 }

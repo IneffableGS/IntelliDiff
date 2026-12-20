@@ -8,6 +8,7 @@ import {
   evaluateCoreFieldsConsistency,
   filterBatchReportPolicies,
   formatBatchReportJson,
+  redactBatchReport,
 } from './batchReport';
 import type { BatchFinding, BatchJob, BatchJobItem } from '../types/batch';
 
@@ -263,5 +264,79 @@ describe('buildFallbackBatchReport & filterBatchReportPolicies', () => {
     const parsed = JSON.parse(formatBatchReportJson(onlyInconsistent));
     assert.equal(parsed.reportScope, 'unified_final_verdict');
     assert.equal(parsed.policies.length, 3);
+  });
+});
+
+describe('redactBatchReport', () => {
+  it('strips all core field values and generates per-diff-page summaries', () => {
+    const base = buildFallbackBatchReport(
+      {
+        id: 'BJ-RED-TEST',
+        createdAt: '2026-12-20T00:00:00Z',
+        updatedAt: '2026-12-20T00:00:00Z',
+        startedAt: '2026-12-20T00:00:00Z',
+        finishedAt: '2026-12-20T00:01:00Z',
+        trigger: 'MANUAL',
+        status: 'COMPLETED',
+        s3Prefix: 'pdf/',
+        totalItems: 1,
+        successItems: 1,
+        failedItems: 0,
+        errorSummary: '',
+      },
+      [
+        {
+          id: 'BI-1',
+          jobId: 'BJ-RED-TEST',
+          policyNo: 'POL-TEST-1',
+          status: 'SUCCESS',
+          s3Uri: '',
+          xmlKey: '',
+          oldPdfKey: '',
+          newPdfKey: '',
+          mode: 'compare',
+          verificationRecordId: 'VR-1',
+          errorMessage: '',
+          createdAt: '2026-12-20T00:00:00Z',
+          updatedAt: '2026-12-20T00:00:00Z',
+          finishedAt: '2026-12-20T00:01:00Z',
+          outcome: 'FAIL',
+        },
+      ],
+      [
+        {
+          id: 'F-1',
+          jobId: 'BJ-RED-TEST',
+          itemId: 'BI-1',
+          verificationRecordId: 'VR-1',
+          fieldKey: 'Amnt',
+          fieldLabel: '基本保额',
+          section: '核心保单字段',
+          oldValue: '500000',
+          newValue: '600000',
+          xmlValue: '500000',
+          diffType: 'modified',
+          severity: 'high',
+          oldPage: 2,
+          newPage: 2,
+          needsReview: true,
+          basis: '旧值 500000 与新值 600000 不一致',
+          status: 'open',
+        },
+      ]
+    );
+
+    const redacted = redactBatchReport(base);
+    assert.equal(redacted.redacted, true);
+    assert.equal(redacted.reportMode, 'redacted');
+    const pol = redacted.policies[0];
+    assert.equal(pol.coreFields[0].oldValue, undefined);
+    assert.equal(pol.coreFields[0].newValue, undefined);
+    assert.equal(pol.coreFields[0].consistent, false);
+    assert.equal(pol.diffPageCount, 1);
+    assert.equal(pol.pageDiffSummaries?.[0].pageLabel, '第 2 页');
+    const serialized = formatBatchReportJson(redacted);
+    assert.equal(serialized.includes('500000'), false);
+    assert.equal(serialized.includes('600000'), false);
   });
 });
