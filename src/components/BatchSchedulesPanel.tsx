@@ -5,9 +5,11 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  Plus,
   RefreshCw,
   Server,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import type { BatchHealth, BatchJob } from '../types/batch';
 import { apiJson } from '../utils/api';
@@ -50,13 +52,58 @@ interface ConnectionCheckResult {
   local?: { ok?: boolean; message?: string };
 }
 
+const DEFAULT_DAILY_SCHEDULE_TIME = '11:30,16:30';
+
+function parseScheduleTimes(timeStr: string): Array<{ hour: number; minute: number; label: string }> {
+  const tokens = (timeStr || DEFAULT_DAILY_SCHEDULE_TIME)
+    .replace(/，/g, ',')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const parsed: Array<{ hour: number; minute: number; label: string }> = [];
+  for (const tok of tokens) {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(tok);
+    if (!match) continue;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
+    const label = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    if (!seen.has(label)) {
+      seen.add(label);
+      parsed.push({ hour, minute, label });
+    }
+  }
+  if (parsed.length === 0) {
+    return [
+      { hour: 11, minute: 30, label: '11:30' },
+      { hour: 16, minute: 30, label: '16:30' },
+    ];
+  }
+  return parsed.sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute));
+}
+
 function computeUpcomingRuns(timeStr: string, intervalMinutes: number, count = 5): Date[] {
-  const match = /^(\d{1,2}):(\d{2})$/.exec((timeStr || '').trim());
-  const hh = match ? Number(match[1]) : 8;
-  const mm = match ? Number(match[2]) : 0;
-  const mins = Math.max(1, Math.min(1440, Math.round(intervalMinutes || 60)));
+  const times = parseScheduleTimes(timeStr);
   const now = new Date();
   const results: Date[] = [];
+
+  if (times.length > 1) {
+    for (let dayOffset = 0; dayOffset < 10 && results.length < count; dayOffset += 1) {
+      for (const slot of times) {
+        const d = new Date(now);
+        d.setDate(d.getDate() + dayOffset);
+        d.setHours(slot.hour, slot.minute, 0, 0);
+        if (d.getTime() > now.getTime() && results.length < count) {
+          results.push(d);
+        }
+      }
+    }
+    return results;
+  }
+
+  const { hour: hh, minute: mm } = times[0];
+  const mins = Math.max(1, Math.min(1440, Math.round(intervalMinutes || 1440)));
 
   const anchorForDay = (dayOffset: number) => {
     const d = new Date(now);
@@ -232,6 +279,32 @@ export function BatchSchedulesPanel({
     }
   };
 
+  const parsedTimes = useMemo(() => parseScheduleTimes(scheduleTime), [scheduleTime]);
+  const isMultiSlotDaily = parsedTimes.length > 1;
+
+  const updateSlotTime = (index: number, nextValue: string) => {
+    if (!nextValue) return;
+    const labels = parsedTimes.map((item) => item.label);
+    labels[index] = nextValue;
+    onChangeScheduleTime(labels.join(','));
+  };
+
+  const addSlotTime = () => {
+    const labels = parsedTimes.map((item) => item.label);
+    const candidates = ['11:30', '16:30', '09:00', '14:00', '18:00', '20:00'];
+    const nextSlot = candidates.find((c) => !labels.includes(c)) || '18:00';
+    onChangeScheduleTime([...labels, nextSlot].join(','));
+    if (scheduleIntervalMinutes < 1440) {
+      onChangeScheduleIntervalMinutes(1440);
+    }
+  };
+
+  const removeSlotTime = (index: number) => {
+    if (parsedTimes.length <= 1) return;
+    const labels = parsedTimes.filter((_, i) => i !== index).map((item) => item.label);
+    onChangeScheduleTime(labels.join(','));
+  };
+
   const upcomingRuns = useMemo(
     () => computeUpcomingRuns(scheduleTime, scheduleIntervalMinutes, 5),
     [scheduleTime, scheduleIntervalMinutes]
@@ -282,10 +355,17 @@ export function BatchSchedulesPanel({
           <div className="wb-hairline-cell px-5 py-4 space-y-1">
             <div className="wb-meta">扫描窗口与周期</div>
             <div className="wb-kpi-value wb-num text-[18px] text-ink-900">
-              {scheduleIntervalMinutes >= 1440 ? '每日 1 次' : `每 ${scheduleIntervalMinutes} 分钟`}
+              {isMultiSlotDaily
+                ? `每日 ${parsedTimes.length} 次`
+                : scheduleIntervalMinutes >= 1440
+                  ? '每日 1 次'
+                  : `每 ${scheduleIntervalMinutes} 分钟`}
             </div>
             <div className="wb-meta wb-num text-[12px]">
-              首班 {scheduleTime || '08:00'} · {health?.batchTimezone || 'Asia/Shanghai'}
+              {isMultiSlotDaily
+                ? `固定时刻 ${parsedTimes.map((t) => t.label).join('、')}`
+                : `首班 ${parsedTimes[0]?.label || '11:30'}`}{' '}
+              · {health?.batchTimezone || 'Asia/Shanghai'}
             </div>
           </div>
 
@@ -332,74 +412,115 @@ export function BatchSchedulesPanel({
         <div className={`divide-y divide-border-subtle transition-opacity ${scheduleEnabled ? 'opacity-100' : 'opacity-65'}`}>
           <div className="px-6 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-0.5 max-w-xl">
-              <div className="text-[14px] font-medium text-ink-900">每日首次执行时刻</div>
+              <div className="text-[14px] font-medium text-ink-900">每日自动执行时刻</div>
               <p className="wb-meta text-[12.5px]">
-                每日首次触发扫描的基准锚点时间，后续按滚动间隔推进。
-              </p>
-            </div>
-            <label className="flex items-center gap-2 shrink-0">
-              <Clock className="w-4 h-4 text-ink-500" />
-              <input
-                type="time"
-                aria-label="每日首次执行时刻"
-                disabled={!scheduleEnabled}
-                value={scheduleTime}
-                onChange={(e) => onChangeScheduleTime(e.target.value)}
-                className="wb-input wb-num h-9 px-3 text-[13.5px]"
-              />
-            </label>
-          </div>
-
-          <div className="px-6 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-0.5 max-w-xl">
-              <div className="text-[14px] font-medium text-ink-900">滚动执行间隔</div>
-              <p className="wb-meta text-[12.5px]">
-                支持快捷预设或 1–1440 分钟自定义（1440 分钟即每天仅执行 1 次）。
+                默认每天中午 11:30 与下午 16:30 自动执行两次；支持增减固定执行时刻。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <select
-                aria-label="批量任务执行间隔"
-                disabled={!scheduleEnabled}
-                value={
-                  SCHEDULE_INTERVAL_PRESETS.some((p) => p.value === scheduleIntervalMinutes)
-                    ? String(scheduleIntervalMinutes)
-                    : 'custom'
-                }
-                onChange={(e) => {
-                  if (e.target.value !== 'custom') {
-                    onChangeScheduleIntervalMinutes(Number(e.target.value));
-                  }
-                }}
-                className="wb-input h-9 px-3 pr-8 text-[13.5px]"
-              >
-                {SCHEDULE_INTERVAL_PRESETS.map((preset) => (
-                  <option key={preset.value} value={String(preset.value)}>
-                    {preset.label}
-                  </option>
-                ))}
-                {!SCHEDULE_INTERVAL_PRESETS.some((p) => p.value === scheduleIntervalMinutes) && (
-                  <option value="custom">自定义 ({scheduleIntervalMinutes} 分钟)</option>
-                )}
-              </select>
-              <input
-                type="number"
-                aria-label="自定义执行间隔分钟"
-                min={1}
-                max={1440}
-                disabled={!scheduleEnabled}
-                value={scheduleIntervalMinutes}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (!Number.isNaN(val)) {
-                    onChangeScheduleIntervalMinutes(Math.max(1, Math.min(1440, Math.round(val))));
-                  }
-                }}
-                className="wb-input wb-num h-9 w-[84px] px-2.5 text-[13.5px]"
-              />
-              <span className="wb-meta text-[12.5px]">分钟</span>
+              {parsedTimes.map((slot, idx) => (
+                <div key={`${slot.label}-${idx}`} className="flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-ink-500" />
+                  <input
+                    type="time"
+                    aria-label={`每日执行时刻 ${idx + 1}`}
+                    disabled={!scheduleEnabled}
+                    value={slot.label}
+                    onChange={(e) => updateSlotTime(idx, e.target.value)}
+                    className="wb-input wb-num h-9 px-2.5 text-[13.5px]"
+                  />
+                  {parsedTimes.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={!scheduleEnabled}
+                      onClick={() => removeSlotTime(idx)}
+                      aria-label={`移除时刻 ${slot.label}`}
+                      className="wb-btn-secondary h-9 w-8 px-0 inline-flex items-center justify-center text-ink-500 hover:text-danger"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {parsedTimes.length < 6 && (
+                <button
+                  type="button"
+                  disabled={!scheduleEnabled}
+                  onClick={addSlotTime}
+                  className="wb-btn-secondary h-9 px-2.5 text-[12.5px] inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>添加时刻</span>
+                </button>
+              )}
+              {scheduleTime !== DEFAULT_DAILY_SCHEDULE_TIME && (
+                <button
+                  type="button"
+                  disabled={!scheduleEnabled}
+                  onClick={() => {
+                    onChangeScheduleTime(DEFAULT_DAILY_SCHEDULE_TIME);
+                    onChangeScheduleIntervalMinutes(1440);
+                  }}
+                  className="wb-btn-secondary h-9 px-2.5 text-[12.5px]"
+                >
+                  恢复默认 (11:30 / 16:30)
+                </button>
+              )}
             </div>
           </div>
+
+          {!isMultiSlotDaily && (
+            <div className="px-6 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-0.5 max-w-xl">
+                <div className="text-[14px] font-medium text-ink-900">滚动执行间隔</div>
+                <p className="wb-meta text-[12.5px]">
+                  仅配置单个时刻时生效；支持快捷预设或 1–1440 分钟自定义（1440 分钟即每天仅执行 1 次）。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  aria-label="批量任务执行间隔"
+                  disabled={!scheduleEnabled}
+                  value={
+                    SCHEDULE_INTERVAL_PRESETS.some((p) => p.value === scheduleIntervalMinutes)
+                      ? String(scheduleIntervalMinutes)
+                      : 'custom'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') {
+                      onChangeScheduleIntervalMinutes(Number(e.target.value));
+                    }
+                  }}
+                  className="wb-input h-9 px-3 pr-8 text-[13.5px]"
+                >
+                  {SCHEDULE_INTERVAL_PRESETS.map((preset) => (
+                    <option key={preset.value} value={String(preset.value)}>
+                      {preset.label}
+                    </option>
+                  ))}
+                  {!SCHEDULE_INTERVAL_PRESETS.some((p) => p.value === scheduleIntervalMinutes) && (
+                    <option value="custom">自定义 ({scheduleIntervalMinutes} 分钟)</option>
+                  )}
+                </select>
+                <input
+                  type="number"
+                  aria-label="自定义执行间隔分钟"
+                  min={1}
+                  max={1440}
+                  disabled={!scheduleEnabled}
+                  value={scheduleIntervalMinutes}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (!Number.isNaN(val)) {
+                      onChangeScheduleIntervalMinutes(Math.max(1, Math.min(1440, Math.round(val))));
+                    }
+                  }}
+                  className="wb-input wb-num h-9 w-[84px] px-2.5 text-[13.5px]"
+                />
+                <span className="wb-meta text-[12.5px]">分钟</span>
+              </div>
+            </div>
+          )}
 
           <div className="px-6 sm:px-7 py-4 space-y-2 bg-surface-1/35">
             <div className="flex items-center justify-between gap-2">

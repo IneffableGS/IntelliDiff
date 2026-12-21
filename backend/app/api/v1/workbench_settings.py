@@ -68,7 +68,7 @@ def write_workbench_settings(
             "updatedKeys": sorted(payload.keys()),
             "scheduleEnabled": bool(row.schedule_enabled),
             "scheduleTime": row.schedule_time,
-            "scheduleIntervalMinutes": int(getattr(row, "schedule_interval_minutes", 60) or 60),
+            "scheduleIntervalMinutes": int(getattr(row, "schedule_interval_minutes", 1440) or 1440),
             "fileRetentionDays": int(getattr(row, "file_retention_days", 7) or 0),
         },
     )
@@ -78,7 +78,7 @@ def write_workbench_settings(
         apply_batch(
             bool(row.schedule_enabled),
             time_to_cron(row.schedule_time),
-            int(getattr(row, "schedule_interval_minutes", 60) or 60),
+            int(getattr(row, "schedule_interval_minutes", 1440) or 1440),
             row.schedule_time,
         )
     apply_cleanup = getattr(request.app.state, "apply_cleanup_schedule", None)

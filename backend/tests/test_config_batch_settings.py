@@ -52,8 +52,8 @@ def test_batch_and_s3_settings_defaults(monkeypatch):
     s = Settings(database_url="sqlite+pysqlite:///:memory:")
     assert s.s3_prefix == "pdf-verify/"
     assert s.s3_qingcloud_scan_root == "print-verify/inbound/new-pdf/"
-    assert s.batch_cron == "0 8 * * *"
-    assert s.batch_schedule_interval_minutes == 60
+    assert s.batch_cron == "30 11,16 * * *"
+    assert s.batch_schedule_interval_minutes == 1440
     assert s.batch_timezone == "Asia/Shanghai"
     assert s.batch_concurrency == 0
     assert s.batch_schedule_enabled is False

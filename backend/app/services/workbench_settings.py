@@ -9,10 +9,14 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.workbench_settings import WorkbenchSettingsRow
 from app.services.batch_scheduler import (
+    DEFAULT_SCHEDULE_CRON,
+    DEFAULT_SCHEDULE_TIME,
     MAX_INTERVAL_MINUTES,
     MIN_INTERVAL_MINUTES,
     format_schedule_summary,
     normalize_interval_minutes,
+    normalize_schedule_time,
+    parse_schedule_times,
 )
 from app.services.crypto_aead import (
     MASKED_PASSWORD_PLACEHOLDER,
@@ -65,17 +69,29 @@ DEFAULT_ALERTS: dict[str, Any] = {
 
 def cron_to_time(cron: str) -> str:
     parts = (cron or "").split()
-    if len(parts) == 5 and parts[0].isdigit() and parts[1].isdigit():
-        return f"{int(parts[1]):02d}:{int(parts[0]):02d}"
-    return "08:00"
+    if len(parts) == 5 and parts[0].isdigit():
+        minute = int(parts[0])
+        hour_tokens = [tok.strip() for tok in parts[1].split(",") if tok.strip()]
+        if (
+            0 <= minute <= 59
+            and hour_tokens
+            and all(tok.isdigit() and 0 <= int(tok) <= 23 for tok in hour_tokens)
+        ):
+            hours = sorted({int(tok) for tok in hour_tokens})
+            return ",".join(f"{h:02d}:{minute:02d}" for h in hours)
+    return DEFAULT_SCHEDULE_TIME
 
 
 def time_to_cron(hhmm: str) -> str:
-    match = _TIME.fullmatch(hhmm or "")
-    if not match:
-        raise ApiError(400, "validation_error", "每天时刻须为 HH:MM")
-    hour, minute = match.group(1), match.group(2)
-    return f"{int(minute)} {int(hour)} * * *"
+    times = parse_schedule_times(hhmm or "")
+    if not times:
+        raise ApiError(400, "validation_error", "每天时刻须为 HH:MM，多个时刻用逗号分隔（如 11:30,16:30）")
+    minutes = {minute for _, minute in times}
+    if len(minutes) == 1:
+        minute = times[0][1]
+        hours = ",".join(str(hour) for hour, _ in times)
+        return f"{minute} {hours} * * *"
+    return "; ".join(f"{minute} {hour} * * *" for hour, minute in times)
 
 
 def _seed_focus(settings: Settings) -> list[str]:
@@ -255,8 +271,8 @@ def public_llm_assist(row: WorkbenchSettingsRow) -> dict[str, Any]:
 
 
 def _default_interval_minutes(settings: Settings) -> int:
-    raw = getattr(settings, "batch_schedule_interval_minutes", 60)
-    return normalize_interval_minutes(raw, default=60)
+    raw = getattr(settings, "batch_schedule_interval_minutes", MAX_INTERVAL_MINUTES)
+    return normalize_interval_minutes(raw, default=MAX_INTERVAL_MINUTES)
 
 
 def _interval_minutes(row: WorkbenchSettingsRow) -> int:
@@ -307,6 +323,15 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
             dirty = True
         if getattr(row, "schedule_interval_minutes", None) is None:
             row.schedule_interval_minutes = _default_interval_minutes(settings)
+            dirty = True
+        if (
+            row.schedule_time == "08:00"
+            and getattr(row, "schedule_interval_minutes", None) == 60
+            and (settings.batch_cron or "").strip() == DEFAULT_SCHEDULE_CRON
+            and _default_interval_minutes(settings) == MAX_INTERVAL_MINUTES
+        ):
+            row.schedule_time = DEFAULT_SCHEDULE_TIME
+            row.schedule_interval_minutes = MAX_INTERVAL_MINUTES
             dirty = True
         if not getattr(row, "old_source_mode", None):
             row.old_source_mode = "LOCAL_DIR"
@@ -370,7 +395,7 @@ def update_settings(session: Session, settings: Settings, payload: dict) -> Work
     if "scheduleTime" in payload:
         value = str(payload.get("scheduleTime") or "")
         time_to_cron(value)
-        row.schedule_time = value
+        row.schedule_time = normalize_schedule_time(value) or value
     if "scheduleIntervalMinutes" in payload:
         raw_interval = payload.get("scheduleIntervalMinutes")
         if isinstance(raw_interval, bool):

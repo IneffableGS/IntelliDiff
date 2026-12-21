@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 MAX_INTERVAL_MINUTES = 1440
 MIN_INTERVAL_MINUTES = 1
+DEFAULT_SCHEDULE_TIME = "11:30,16:30"
+DEFAULT_SCHEDULE_CRON = "30 11,16 * * *"
 
 
 def _resolve_timezone(timezone_name: str) -> tzinfo:
@@ -33,7 +35,32 @@ def parse_schedule_time(schedule_time: str) -> tuple[int, int] | None:
     return (hour, minute)
 
 
-def normalize_interval_minutes(interval_minutes: int | None, *, default: int = 60) -> int:
+def parse_schedule_times(schedule_time: str) -> list[tuple[int, int]]:
+    raw = (schedule_time or "").replace("，", ",").strip()
+    if not raw:
+        return []
+    tokens = [tok.strip() for tok in raw.split(",") if tok.strip()]
+    if not tokens:
+        return []
+    parsed_set: set[tuple[int, int]] = set()
+    for tok in tokens:
+        item = parse_schedule_time(tok)
+        if item is None:
+            return []
+        parsed_set.add(item)
+    return sorted(parsed_set)
+
+
+def normalize_schedule_time(schedule_time: str) -> str | None:
+    times = parse_schedule_times(schedule_time)
+    if not times:
+        return None
+    return ",".join(f"{hour:02d}:{minute:02d}" for hour, minute in times)
+
+
+def normalize_interval_minutes(
+    interval_minutes: int | None, *, default: int = MAX_INTERVAL_MINUTES
+) -> int:
     if interval_minutes is None:
         return max(MIN_INTERVAL_MINUTES, min(MAX_INTERVAL_MINUTES, int(default)))
     try:
@@ -46,7 +73,15 @@ def normalize_interval_minutes(interval_minutes: int | None, *, default: int = 6
 
 
 def format_schedule_summary(schedule_time: str, interval_minutes: int | None = None) -> str:
-    hhmm = (schedule_time or "08:00").strip() or "08:00"
+    times = parse_schedule_times(schedule_time)
+    if len(times) > 1:
+        labels = "、".join(f"{hour:02d}:{minute:02d}" for hour, minute in times)
+        return f"每天 {labels} 自动执行（共 {len(times)} 次）"
+    hhmm = (
+        f"{times[0][0]:02d}:{times[0][1]:02d}"
+        if len(times) == 1
+        else ((schedule_time or DEFAULT_SCHEDULE_TIME).strip() or DEFAULT_SCHEDULE_TIME)
+    )
     mins = normalize_interval_minutes(interval_minutes, default=MAX_INTERVAL_MINUTES)
     if mins >= MAX_INTERVAL_MINUTES:
         return f"每天 {hhmm} 执行一次"
@@ -66,18 +101,48 @@ def compute_next_schedule_run(
     interval_minutes: int | None = MAX_INTERVAL_MINUTES,
     allow_equal: bool = False,
 ) -> datetime | None:
-    """Compute the next local fire time for a daily-anchored interval schedule.
+    """Compute the next local fire time for a daily fixed-slot or interval schedule.
 
-    Slots on any calendar day D start at D HH:MM and advance by ``interval_minutes``
-    while staying on the same calendar day D; after the last slot of day D, the next
-    fire wraps to (D + 1) HH:MM. When ``interval_minutes >= 1440``, fires once daily
-    at HH:MM. This is deterministic and invariant across process restarts.
+    When ``schedule_time`` specifies multiple comma-separated HH:MM slots (e.g.
+    ``"11:30,16:30"``), fires at each fixed slot every calendar day in ascending
+    order, wrapping to the first slot of the next day after the last slot passes.
+    When ``schedule_time`` is a single HH:MM, slots on day D start at D HH:MM and
+    advance by ``interval_minutes`` while staying on day D (or once daily when
+    ``interval_minutes >= 1440``). Deterministic and invariant across restarts.
     """
-    parsed = parse_schedule_time(schedule_time)
-    if parsed is None:
+    times = parse_schedule_times(schedule_time)
+    if not times:
         return None
-    hour, minute = parsed
     tz = now_local.tzinfo or timezone(timedelta(hours=8))
+
+    if len(times) > 1:
+        for hour, minute in times:
+            slot = datetime(
+                now_local.year,
+                now_local.month,
+                now_local.day,
+                hour,
+                minute,
+                0,
+                0,
+                tzinfo=tz,
+            )
+            if slot > now_local or (allow_equal and slot == now_local):
+                return slot
+        next_day = now_local.date() + timedelta(days=1)
+        first_hour, first_minute = times[0]
+        return datetime(
+            next_day.year,
+            next_day.month,
+            next_day.day,
+            first_hour,
+            first_minute,
+            0,
+            0,
+            tzinfo=tz,
+        )
+
+    hour, minute = times[0]
     mins = normalize_interval_minutes(interval_minutes, default=MAX_INTERVAL_MINUTES)
     day_start = datetime(
         now_local.year,
@@ -123,12 +188,12 @@ def build_daily_interval_trigger(
     interval_minutes: int | None,
     timezone_name: str,
 ):
-    """Build an APScheduler BaseTrigger implementing daily start time + interval."""
+    """Build an APScheduler BaseTrigger implementing daily fixed slots or start time + interval."""
     from apscheduler.triggers.base import BaseTrigger
 
-    parsed = parse_schedule_time(schedule_time)
-    if parsed is None:
-        raise ValueError(f"invalid schedule_time (expected HH:MM): {schedule_time}")
+    canonical = normalize_schedule_time(schedule_time)
+    if canonical is None:
+        raise ValueError(f"invalid schedule_time (expected HH:MM or HH:MM,HH:MM): {schedule_time}")
     tz = _resolve_timezone(timezone_name)
     mins = normalize_interval_minutes(interval_minutes, default=MAX_INTERVAL_MINUTES)
 
@@ -162,7 +227,7 @@ def build_daily_interval_trigger(
                 f"interval_minutes={self.interval_minutes}, tz='{timezone_name}']"
             )
 
-    return DailyIntervalTrigger(schedule_time.strip(), mins, tz)
+    return DailyIntervalTrigger(canonical, mins, tz)
 
 
 def get_next_scheduled_at(
@@ -209,14 +274,19 @@ def _cron_to_hhmm(cron: str) -> str | None:
     if (
         len(parts) == 5
         and parts[0].isdigit()
-        and parts[1].isdigit()
         and parts[2] == "*"
         and parts[3] == "*"
         and parts[4] == "*"
     ):
-        hour, minute = int(parts[1]), int(parts[0])
-        if 0 <= hour <= 23 and 0 <= minute <= 59:
-            return f"{hour:02d}:{minute:02d}"
+        minute = int(parts[0])
+        if not (0 <= minute <= 59):
+            return None
+        hour_tokens = [tok.strip() for tok in parts[1].split(",") if tok.strip()]
+        if not hour_tokens or not all(tok.isdigit() for tok in hour_tokens):
+            return None
+        hours = sorted({int(tok) for tok in hour_tokens})
+        if all(0 <= h <= 23 for h in hours):
+            return ",".join(f"{h:02d}:{minute:02d}" for h in hours)
     return None
 
 
@@ -252,7 +322,7 @@ def start_scheduler(app: FastAPI, settings: Settings, run_callable: Callable[[],
         settings.batch_cron,
         settings.batch_timezone,
         run_callable,
-        interval_minutes=getattr(settings, "batch_schedule_interval_minutes", 60),
+        interval_minutes=getattr(settings, "batch_schedule_interval_minutes", MAX_INTERVAL_MINUTES),
     )
 
 
@@ -269,7 +339,7 @@ def _start(
 
     tz = _resolve_timezone(timezone_name)
     scheduler = BackgroundScheduler(timezone=tz)
-    if schedule_time and parse_schedule_time(schedule_time) is not None:
+    if schedule_time and parse_schedule_times(schedule_time):
         resolved_interval = normalize_interval_minutes(
             interval_minutes, default=MAX_INTERVAL_MINUTES
         )

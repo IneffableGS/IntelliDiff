@@ -113,8 +113,8 @@ class Settings(BaseSettings):
     vendor_pdf_dir: str = "/home/ruiapp/rzpdf"
     s3_upload_result_json: bool = True
     batch_schedule_enabled: bool = False
-    batch_cron: str = "0 8 * * *"
-    batch_schedule_interval_minutes: int = 60
+    batch_cron: str = "30 11,16 * * *"
+    batch_schedule_interval_minutes: int = 1440
     batch_timezone: str = "Asia/Shanghai"
     # 0=按宿主机核数/内存自动选择（<=4核或<=10G内存为1槽，避免多份百页合同并发换页/抢核）；>=1 为显式并发槽数
     batch_concurrency: int = 0

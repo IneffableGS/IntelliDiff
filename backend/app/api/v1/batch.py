@@ -243,13 +243,13 @@ def batch_health(
     exec_mode = str(getattr(settings, "batch_executor_mode", "process") or "process").lower()
     interval_minutes = int(
         stored.get("scheduleIntervalMinutes")
-        or getattr(settings, "batch_schedule_interval_minutes", 60)
-        or 60
+        or getattr(settings, "batch_schedule_interval_minutes", 1440)
+        or 1440
     )
     next_scheduled_at = get_next_scheduled_at(
         request.app,
         enabled=bool(stored["scheduleEnabled"]),
-        schedule_time=str(stored.get("scheduleTime") or "08:00"),
+        schedule_time=str(stored.get("scheduleTime") or "11:30,16:30"),
         timezone_name=settings.batch_timezone,
         interval_minutes=interval_minutes,
     )

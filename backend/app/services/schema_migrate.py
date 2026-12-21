@@ -44,7 +44,7 @@ _SQLITE_COLUMNS: list[tuple[str, str, str]] = [
     ("batch_jobs", "config_json", "JSON NOT NULL DEFAULT '{}'"),
     ("batch_jobs", "idempotency_key", "VARCHAR(128)"),
     ("workbench_settings", "llm_assist_json", "JSON NOT NULL DEFAULT '{}'"),
-    ("workbench_settings", "schedule_interval_minutes", "INTEGER NOT NULL DEFAULT 60"),
+    ("workbench_settings", "schedule_interval_minutes", "INTEGER NOT NULL DEFAULT 1440"),
     ("workbench_settings", "old_source_mode", "VARCHAR(32) NOT NULL DEFAULT 'LOCAL_DIR'"),
     ("workbench_settings", "old_scan_prefix", "VARCHAR(300) NOT NULL DEFAULT ''"),
     ("workbench_settings", "file_retention_days", "INTEGER NOT NULL DEFAULT 7"),
@@ -89,7 +89,7 @@ _MYSQL_COLUMNS: list[tuple[str, str, str]] = [
     ("pdf_compare_tasks", "cancel_requested_at", "DATETIME(6) NULL"),
     ("pdf_compare_tasks", "active_artifact_ref", "VARCHAR(512) NULL"),
     ("workbench_settings", "llm_assist_json", "JSON NOT NULL"),
-    ("workbench_settings", "schedule_interval_minutes", "INT NOT NULL DEFAULT 60"),
+    ("workbench_settings", "schedule_interval_minutes", "INT NOT NULL DEFAULT 1440"),
     ("workbench_settings", "old_source_mode", "VARCHAR(32) NOT NULL DEFAULT 'LOCAL_DIR'"),
     ("workbench_settings", "old_scan_prefix", "VARCHAR(300) NOT NULL DEFAULT ''"),
     ("workbench_settings", "file_retention_days", "INT NOT NULL DEFAULT 7"),
@@ -444,6 +444,17 @@ def ensure_schema(engine: Engine) -> None:
         _backfill_json_defaults(conn)
         if dialect == "mysql":
             _enforce_mysql_json_not_null(conn)
+            if "workbench_settings" in set(inspect(conn).get_table_names()):
+                ws_cols = {c["name"]: c for c in inspect(conn).get_columns("workbench_settings")}
+                st_col = ws_cols.get("schedule_time")
+                st_len = getattr(st_col["type"], "length", None) if st_col else None
+                if st_len is not None and st_len < 64:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE workbench_settings "
+                            "MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT '11:30,16:30'"
+                        )
+                    )
         if "verification_records" in set(inspect(conn).get_table_names()):
             _backfill_document_identity(conn)
             _backfill_round_chains(conn)
