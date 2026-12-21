@@ -79,7 +79,7 @@ const LAYOUT_SHIFT_FINDING_KINDS = new Set([
   'page_geometry',
 ]);
 
-function isLayoutShiftFinding(f: BatchJobFinding): boolean {
+function isLayoutShiftFinding(f: BatchFinding): boolean {
   const section = String(f.section || '').trim();
   const label = String(f.fieldLabel || '').trim();
   if (
@@ -100,10 +100,8 @@ function isLayoutShiftFinding(f: BatchJobFinding): boolean {
 function sanitizeDisplayText(text: string | null | undefined): string {
   if (!text) return '';
   return text
-    .replace(/(?:生效目录|路径|目录|Dir|Path)[：:]\s*\/(?:home|var|opt|srv|data|tmp|mnt|usr)\/[^\s，,。)）;；
-]+/gi, '')
-    .replace(/\/(?:home|var|opt|srv|data|tmp|mnt|usr)\/[^\s，,。)）;；
-]+/g, '（服务器目录）')
+    .replace(/(?:生效目录|路径|目录|Dir|Path)[：:]\s*\/(?:home|var|opt|srv|data|tmp|mnt|usr)\/[^\s，,。)）;；\n]+/gi, '')
+    .replace(/\/(?:home|var|opt|srv|data|tmp|mnt|usr)\/[^\s，,。)）;；\n]+/g, '（服务器目录）')
     .replace(/[（(]\s*[，,]?\s*[）)]/g, '')
     .trim();
 }
