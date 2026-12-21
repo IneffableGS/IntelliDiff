@@ -499,10 +499,10 @@ def _substantive(diff: dict[str, Any]) -> bool:
     kind = ev.get("kind")
     if kind == "undecodable_image_pair":
         return False
-    if diff.get("risk") == "low" and bool(ev.get("informational")):
-        return False
     if diff["diffType"] in _CONTENT_TYPES:
         return True
+    if diff.get("risk") == "low" and bool(ev.get("informational")):
+        return False
     if diff["diffType"] == "pdf_object":
         return kind in {
             "acroform_field",
@@ -514,7 +514,7 @@ def _substantive(diff: dict[str, Any]) -> bool:
         } or diff.get("risk") in {"high", "medium"}
     if diff["diffType"] != "page_structure":
         return False
-    if kind == "reordered":
+    if kind in {"reordered", "page_count_shortage"}:
         return True
     if kind in {"missing", "added"}:
         # P0-4 Fail-Closed：删除或新增纯图页/矢量页与文字页一样属于实质差异
@@ -542,6 +542,8 @@ def _page_covered(page: dict[str, Any], coverage: dict[str, Any], ocr_state: str
     return False
 
 
+LAYOUT_REFLOW_PAGE_TOLERANCE = 2
+
 _LAYOUT_SHIFT_KINDS = frozenset(
     {
         "position",
@@ -553,17 +555,117 @@ _LAYOUT_SHIFT_KINDS = frozenset(
     }
 )
 
+_FORMAT_DIFF_KINDS = frozenset(
+    {
+        "font",
+        "color",
+        "style",
+        "formatting",
+        "whitespace",
+        "page_geometry",
+    }
+)
+
+_NON_DIFF_LAYOUT_FORMAT_KINDS = _LAYOUT_SHIFT_KINDS | _FORMAT_DIFF_KINDS
+
 
 def is_layout_shift_diff(diff: dict[str, Any]) -> bool:
-    """Return True when a diff represents pure layout/coordinate shift (not a business difference)."""
+    """Return True when a diff represents pure layout shift or font/format styling change.
+
+    Neither pure layout/coordinate shift nor font/color/size formatting changes are treated
+    as business differences. Content differences and pdf_object integrity/encoding issues
+    (such as font_encoding_cmap) are strictly preserved.
+    """
     if not isinstance(diff, dict):
         return False
     dtype = str(diff.get("diffType") or "").strip().lower()
-    if dtype != "layout":
+    if dtype not in {"layout", "technical"}:
         return False
     ev = diff.get("evidence") if isinstance(diff.get("evidence"), dict) else {}
     kind = str(ev.get("kind") or "").strip().lower()
-    return kind in _LAYOUT_SHIFT_KINDS
+    return kind in _NON_DIFF_LAYOUT_FORMAT_KINDS
+
+
+def evaluate_page_count_integrity(
+    old_page_count: int,
+    new_page_count: int,
+    *,
+    reflow_windows: int = 0,
+) -> dict[str, Any]:
+    """Evaluate target PDF page-count completeness against baseline PDF.
+
+    - Missing >= 3 pages (old - new > 2): severe page-count shortage ("shortage").
+    - Missing 1-2 pages (1 <= old - new <= 2) caused by layout reflow: tolerated ("tolerant_reflow").
+    - Missing 1-2 pages without detected reflow: flagged for per-page check ("check_missing_pages").
+    - Equal pages: "ok".
+    - Extra pages in target: "extra_pages".
+    """
+    old_n = max(0, int(old_page_count or 0))
+    new_n = max(0, int(new_page_count or 0))
+    missing_delta = old_n - new_n
+    if missing_delta > LAYOUT_REFLOW_PAGE_TOLERANCE:
+        return {
+            "status": "shortage",
+            "oldPageCount": old_n,
+            "newPageCount": new_n,
+            "delta": -missing_delta,
+            "missingCount": missing_delta,
+            "tolerancePages": LAYOUT_REFLOW_PAGE_TOLERANCE,
+            "isSevereDiff": True,
+            "note": (
+                f"目标文档比基准文档少 {missing_delta} 页，超出排版重排容差（1-{LAYOUT_REFLOW_PAGE_TOLERANCE} 页），"
+                "判定为严重缺页差异。"
+            ),
+        }
+    if 1 <= missing_delta <= LAYOUT_REFLOW_PAGE_TOLERANCE:
+        if reflow_windows > 0:
+            return {
+                "status": "tolerant_reflow",
+                "oldPageCount": old_n,
+                "newPageCount": new_n,
+                "delta": -missing_delta,
+                "missingCount": missing_delta,
+                "tolerancePages": LAYOUT_REFLOW_PAGE_TOLERANCE,
+                "isSevereDiff": False,
+                "note": (
+                    f"目标文档因排版重排少 {missing_delta} 页，在容差（1-{LAYOUT_REFLOW_PAGE_TOLERANCE} 页）内，"
+                    "不计为页数差异。"
+                ),
+            }
+        return {
+            "status": "check_missing_pages",
+            "oldPageCount": old_n,
+            "newPageCount": new_n,
+            "delta": -missing_delta,
+            "missingCount": missing_delta,
+            "tolerancePages": LAYOUT_REFLOW_PAGE_TOLERANCE,
+            "isSevereDiff": False,
+            "note": (
+                f"目标文档少 {missing_delta} 页，处于排版容差（1-{LAYOUT_REFLOW_PAGE_TOLERANCE} 页）范围内；"
+                "将结合逐页内容匹配结果确认是否存在实质漏页。"
+            ),
+        }
+    if missing_delta == 0:
+        return {
+            "status": "ok",
+            "oldPageCount": old_n,
+            "newPageCount": new_n,
+            "delta": 0,
+            "missingCount": 0,
+            "tolerancePages": LAYOUT_REFLOW_PAGE_TOLERANCE,
+            "isSevereDiff": False,
+            "note": f"页数完整一致（均为 {old_n} 页）。",
+        }
+    return {
+        "status": "extra_pages",
+        "oldPageCount": old_n,
+        "newPageCount": new_n,
+        "delta": -missing_delta,
+        "missingCount": 0,
+        "tolerancePages": LAYOUT_REFLOW_PAGE_TOLERANCE,
+        "isSevereDiff": False,
+        "note": f"目标文档比基准文档多 {-missing_delta} 页（基准 {old_n} 页 / 目标 {new_n} 页）。",
+    }
 
 
 def _evaluate_verdict(
@@ -613,6 +715,12 @@ def _evaluate_verdict(
             reasons.append("检出 PDF 内部对象（表单/超链接/附件/图层/字体编码/签章）实质差异")
         if any(diff.get("diffType") in _CONTENT_TYPES and _substantive(diff) for diff in diffs):
             reasons.append("检出内容/数值/表格/图形或二维码实质差异")
+        if any(
+            diff.get("diffType") == "page_structure"
+            and str((diff.get("evidence") or {}).get("kind") or "") == "page_count_shortage"
+            for diff in diffs
+        ):
+            reasons.append("目标文档页数完整性校验未通过（缺页超出排版容差 1–2 页，属严重差异）")
         if any(diff.get("diffType") == "page_structure" and _substantive(diff) for diff in diffs):
             reasons.append("检出实质页面增删（含纯图页）或页序重排差异")
         if coverage.get("integrity") == "failed":
@@ -1571,8 +1679,59 @@ def compare_pdf_bytes(
         for roi_un in semantic_roi_report.get("uninspectedRegions") or []:
             uninspected_regions.append(roi_un)
         uninspected_regions = deduplicate_uninspected_regions(uninspected_regions)
-        # 版式位移不算差异：在视觉解释框计算完成后统一剔除纯位移项，避免影响裁决或输出至前端
+        # 版式位移与字体格式变化不算差异：在视觉解释框计算完成后统一剔除，避免影响裁决或输出至前端
         diffs = [d for d in diffs if not is_layout_shift_diff(d)]
+
+        # 页数完整性检查：目标文档少 3 页及以上必判严重缺页差异；排版重排引起的少 1–2 页不算差异
+        page_count_integrity = evaluate_page_count_integrity(
+            int(old_doc.get("pageCount") or 0),
+            int(new_doc.get("pageCount") or 0),
+            reflow_windows=len(reflow_audits),
+        )
+        if page_count_integrity["status"] == "tolerant_reflow":
+            diffs = [
+                d
+                for d in diffs
+                if not (
+                    str(d.get("diffType") or "").strip().lower() == "page_structure"
+                    and str((d.get("evidence") or {}).get("kind") or "").strip().lower() == "missing"
+                )
+            ]
+        elif page_count_integrity["status"] == "shortage":
+            has_shortage_diff = any(
+                str(d.get("diffType") or "").strip().lower() == "page_structure"
+                and str((d.get("evidence") or {}).get("kind") or "").strip().lower() == "page_count_shortage"
+                for d in diffs
+            )
+            if not has_shortage_diff:
+                old_cnt = page_count_integrity["oldPageCount"]
+                new_cnt = page_count_integrity["newPageCount"]
+                miss_cnt = page_count_integrity["missingCount"]
+                diffs.append(
+                    {
+                        "id": f"page-shortage-{old_cnt}-to-{new_cnt}",
+                        "diffType": "page_structure",
+                        "risk": "high",
+                        "confidence": 1.0,
+                        "needsReview": True,
+                        "oldPage": None,
+                        "newPage": None,
+                        "oldText": f"基准文档共 {old_cnt} 页",
+                        "newText": f"目标文档共 {new_cnt} 页（缺 {miss_cnt} 页）",
+                        "oldBBox": None,
+                        "newBBox": None,
+                        "method": "page-count-integrity",
+                        "evidence": {
+                            "kind": "page_count_shortage",
+                            "oldPageCount": old_cnt,
+                            "newPageCount": new_cnt,
+                            "missingCount": miss_cnt,
+                            "tolerancePages": LAYOUT_REFLOW_PAGE_TOLERANCE,
+                            "note": page_count_integrity["note"],
+                        },
+                    }
+                )
+
         unresolved_conflicts = ledger.export_unresolved_conflicts()
         verdict, verdict_code, verdict_reasons = _evaluate_verdict(
             diffs,
@@ -2027,6 +2186,7 @@ def compare_pdf_bytes(
                 "puaNormalizations": pua_summary,
                 "logicalTables": logical_tables_summary,
                 "globalReflow": global_reflow_summary,
+                "pageCountIntegrity": page_count_integrity,
                 "visualAudit": visual_audit_summary,
                 "semanticRoiVisual": {
                     k: v for k, v in semantic_roi_report.items() if k != "uninspectedRegions"

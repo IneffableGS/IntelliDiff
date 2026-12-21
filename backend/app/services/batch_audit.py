@@ -187,9 +187,15 @@ def _map_compare_diff_type(raw_type: str, kind: str, old_text: str, new_text: st
     return "modified"
 
 
+_CONTENT_DIFF_TYPES = frozenset({"text", "business_content", "numeric", "table_data", "qr"})
+
+
 def _map_compare_severity(raw_type: str, risk: str) -> str:
-    if risk == "high":
-        if raw_type in {
+    norm_type = (raw_type or "").strip().lower()
+    norm_risk = (risk or "").strip().lower()
+    if norm_risk == "high":
+        if norm_type in {
+            "text",
             "numeric",
             "business_content",
             "table_data",
@@ -200,7 +206,10 @@ def _map_compare_severity(raw_type: str, risk: str) -> str:
         }:
             return "blocker"
         return "major"
-    if risk == "medium":
+    # 内容不同一定算是严重差异（即使引擎风险分级为 medium/low）
+    if norm_type in _CONTENT_DIFF_TYPES:
+        return "major"
+    if norm_risk == "medium":
         return "major"
     return "minor"
 
@@ -230,6 +239,11 @@ def _compare_diff_label(diff: dict[str, Any], section: str) -> str:
         return f"字体编码 CMap 损坏（旧P.{old_page or '-'} / 新P.{new_page or '-'}）"
     if kind == "page_geometry":
         return f"页面几何盒子异动（旧P.{old_page or '-'} / 新P.{new_page or '-'}）"
+    if kind == "page_count_shortage":
+        old_cnt = evidence.get("oldPageCount")
+        new_cnt = evidence.get("newPageCount")
+        miss_cnt = evidence.get("missingCount")
+        return f"严重缺页（基准 {old_cnt} 页 / 目标 {new_cnt} 页，缺 {miss_cnt} 页）"
     if kind == "missing":
         return f"缺失页面（旧P.{old_page or '-'}）"
     if kind == "added":
@@ -352,7 +366,7 @@ def findings_from_checks(
             diff_type = _map_compare_diff_type(raw_type, kind, old_text, new_text)
             severity = _map_compare_severity(raw_type, risk)
             is_rule_exc = not exempted and (
-                raw_type in {"numeric", "business_content", "table_data", "qr", "page_structure", "pdf_object"}
+                raw_type in {"text", "numeric", "business_content", "table_data", "qr", "page_structure", "pdf_object"}
                 or (raw_type == "graphic" and risk == "high")
             )
             basis_text = _compare_diff_basis(diff)

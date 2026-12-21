@@ -60,6 +60,12 @@ _LAYOUT_SHIFT_KINDS = frozenset(
         "anchor_band_shift",
         "image_shift",
         "table_pagination_shift",
+        "font",
+        "color",
+        "style",
+        "formatting",
+        "whitespace",
+        "page_geometry",
     }
 )
 
@@ -70,15 +76,22 @@ def _is_layout_shift_diff(diff: dict[str, Any]) -> bool:
     dtype = str(diff.get("diffType") or "").strip().lower()
     ev = diff.get("evidence") if isinstance(diff.get("evidence"), dict) else {}
     kind = str(ev.get("kind") or "").strip().lower()
-    if dtype == "layout" and kind in _LAYOUT_SHIFT_KINDS:
+    if dtype in {"layout", "technical"} and kind in _LAYOUT_SHIFT_KINDS:
         return True
     pos = diff.get("positionJson") if isinstance(diff.get("positionJson"), dict) else {}
     pos_ev = pos.get("evidence") if isinstance(pos.get("evidence"), dict) else {}
     pos_kind = str(pos_ev.get("kind") or "").strip().lower()
-    if pos_kind in _LAYOUT_SHIFT_KINDS and str(pos.get("engineDiffType") or "").strip().lower() == "layout":
+    pos_dtype = str(pos.get("engineDiffType") or "").strip().lower()
+    if pos_kind in _LAYOUT_SHIFT_KINDS and pos_dtype in {"layout", "technical"}:
         return True
+    section = str(diff.get("section") or "").strip()
     label = str(diff.get("fieldLabel") or "").strip()
-    if label.startswith("版式位移") or label.startswith("版面位置差异"):
+    if (
+        section == "版式与字体格式"
+        or label.startswith("版式位移")
+        or label.startswith("版面位置差异")
+        or label.startswith("字体/字号变化")
+    ):
         return True
     return False
 
