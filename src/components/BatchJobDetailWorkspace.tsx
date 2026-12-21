@@ -71,16 +71,30 @@ const LAYOUT_SHIFT_FINDING_KINDS = new Set([
   'anchor_band_shift',
   'image_shift',
   'table_pagination_shift',
+  'font',
+  'color',
+  'style',
+  'formatting',
+  'whitespace',
+  'page_geometry',
 ]);
 
 function isLayoutShiftFinding(f: BatchJobFinding): boolean {
+  const section = String(f.section || '').trim();
   const label = String(f.fieldLabel || '').trim();
-  if (label.startsWith('版式位移') || label.startsWith('版面位置差异')) return true;
+  if (
+    section === '版式与字体格式' ||
+    label.startsWith('版式位移') ||
+    label.startsWith('版面位置差异') ||
+    label.startsWith('字体/字号变化')
+  ) {
+    return true;
+  }
   const pos = (f.positionJson && typeof f.positionJson === 'object' ? f.positionJson : {}) as Record<string, unknown>;
   const engineDiffType = String(pos.engineDiffType || '').trim().toLowerCase();
   const ev = (pos.evidence && typeof pos.evidence === 'object' ? pos.evidence : {}) as Record<string, unknown>;
   const kind = String(ev.kind || '').trim().toLowerCase();
-  return engineDiffType === 'layout' && LAYOUT_SHIFT_FINDING_KINDS.has(kind);
+  return (engineDiffType === 'layout' || engineDiffType === 'technical') && LAYOUT_SHIFT_FINDING_KINDS.has(kind);
 }
 
 function sanitizeDisplayText(text: string | null | undefined): string {

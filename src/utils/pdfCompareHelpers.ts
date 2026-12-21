@@ -104,17 +104,26 @@ export const LAYOUT_SHIFT_KINDS = new Set([
   'anchor_band_shift',
   'image_shift',
   'table_pagination_shift',
+  'font',
+  'color',
+  'style',
+  'formatting',
+  'whitespace',
+  'page_geometry',
 ]);
 
 /**
- * Return true when a diff represents pure layout/coordinate shift (版式位移),
- * which is NOT treated as a business difference and must not be displayed in the UI.
+ * Return true when a diff represents pure layout/coordinate shift (版式位移)
+ * or font/format styling change (版式与字体格式差异), neither of which is
+ * treated as a business difference or displayed in the UI.
+ * Content differences and pdf_object integrity issues (e.g. font_encoding_cmap)
+ * are always preserved.
  */
 export function isLayoutShiftDiff(
   diff: Pick<PdfCompareDiff, 'diffType' | 'evidence'>,
 ): boolean {
   const dtype = String(diff.diffType || '').trim().toLowerCase();
-  if (dtype !== 'layout') return false;
+  if (dtype !== 'layout' && dtype !== 'technical') return false;
   const kind = String(diff.evidence?.kind || '').trim().toLowerCase();
   return LAYOUT_SHIFT_KINDS.has(kind);
 }
