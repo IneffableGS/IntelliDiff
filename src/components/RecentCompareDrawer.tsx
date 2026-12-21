@@ -27,6 +27,7 @@ import {
   COMPARE_STRUCTURED_PATH,
   COMPARE_TEXT_PATH,
 } from '../workbenchRoutes';
+import { LiveTaskDuration } from './LiveTaskDuration';
 import { SIDEBAR_NAV_ITEMS, type SidebarNavItem } from './SidebarNav';
 
 type DrawerFilterMode = 'all' | 'active' | 'review' | 'passed';
@@ -132,8 +133,7 @@ function renderStatusBadge(status: UnifiedTaskStatus, verdict: UnifiedVerdict): 
 
 /**
  * Lightweight right-side slide-over drawer hosting recent multi-format single-run
- * comparisons (folded out of the left sidebar so Task Center focuses strictly on
- * Batch Jobs & Schedules while retaining full history & active-task cancellation).
+ * comparisons with unified backend-anchored live elapsed-time tracking.
  */
 export const RecentCompareDrawer: React.FC<RecentCompareDrawerProps> = ({
   open,
@@ -171,7 +171,6 @@ export const RecentCompareDrawer: React.FC<RecentCompareDrawerProps> = ({
     void fetchTasks();
   }, [open, fetchTasks]);
 
-  // Escape key closes drawer cleanly
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -195,7 +194,6 @@ export const RecentCompareDrawer: React.FC<RecentCompareDrawerProps> = ({
     return { all: tasks.length, active, review, passed };
   }, [tasks]);
 
-  // Auto-poll every 4s only while drawer is open and active tasks exist
   useEffect(() => {
     if (!open || stats.active === 0) return;
     const timer = window.setInterval(() => {
@@ -450,9 +448,18 @@ export const RecentCompareDrawer: React.FC<RecentCompareDrawerProps> = ({
                     <span className="wb-mono truncate">
                       {task.engineId} · {task.compareMode || 'default'}
                     </span>
-                    <span className="wb-num shrink-0">
-                      {formatTimestamp(task.finishedAt || task.createdAt)}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <LiveTaskDuration
+                        status={task.status}
+                        createdAt={task.createdAt}
+                        finishedAt={task.finishedAt}
+                        prefix={active ? '已运行 ' : '耗时 '}
+                      />
+                      <span className="text-ink-300" aria-hidden="true">·</span>
+                      <span className="wb-num">
+                        {formatTimestamp(task.finishedAt || task.createdAt)}
+                      </span>
+                    </div>
                   </div>
 
                   {task.errorMessage && (

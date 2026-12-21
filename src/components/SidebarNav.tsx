@@ -532,7 +532,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     });
   }, [normalizedRoute, visibleItems, isItemActive]);
 
-  // Dismiss compact tooltip & hover icon swap whenever sidebar expands/collapses
+  // Dismiss compact tooltip & hover state whenever sidebar expands/collapses
   useEffect(() => {
     setBrandHovered(false);
     if (!collapsed) {
@@ -601,12 +601,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           collapsed ? 'wb-sidebar-collapsed' : 'wb-sidebar-expanded'
         }`}
       >
-        {/* Top Brand Lockup */}
+        {/* Top Brand Lockup — unified hover-to-toggle interaction */}
         <div
           className={`wb-sidebar-brand relative z-10 flex items-center shrink-0 overflow-hidden ${
             collapsed
               ? 'h-14 justify-center px-2'
-              : 'min-h-[4.75rem] py-2.5 justify-between gap-2 px-3.5'
+              : 'min-h-[4.75rem] py-2.5 justify-start px-3.5'
           }`}
         >
           {collapsed ? (
@@ -619,7 +619,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               }}
               onMouseEnter={(e) => {
                 setBrandHovered(true);
-                handleShowTooltip(e.currentTarget, '展开导航栏');
+                handleShowTooltip(e.currentTarget, '打开边栏');
               }}
               onMouseLeave={() => {
                 setBrandHovered(false);
@@ -627,7 +627,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               }}
               onFocus={(e) => {
                 setBrandHovered(true);
-                handleShowTooltip(e.currentTarget, '展开导航栏');
+                handleShowTooltip(e.currentTarget, '打开边栏');
               }}
               onBlur={() => {
                 setBrandHovered(false);
@@ -636,8 +636,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               className={`wb-sidebar-brand-btn w-10 h-10 flex items-center justify-center text-ink-700 hover:text-brand-700 hover:bg-brand-600/8 transition-colors focus-visible:outline-none ${
                 brandHovered ? 'bg-brand-600/8 text-brand-700' : ''
               }`}
-              aria-label="展开导航栏"
+              aria-label="打开边栏"
               aria-expanded={false}
+              title="打开边栏 (快捷键 [)"
             >
               {brandHovered ? (
                 <PanelLeftOpen className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
@@ -650,35 +651,48 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               )}
             </button>
           ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => handleSelectItem(SIDEBAR_NAV_ITEMS[0])}
-                className="wb-sidebar-brand-btn flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none"
-                aria-label="瑞智核芯 • 智核比对"
+            <button
+              type="button"
+              onClick={() => {
+                setBrandHovered(false);
+                onToggleCollapsed();
+              }}
+              onMouseEnter={() => setBrandHovered(true)}
+              onMouseLeave={() => setBrandHovered(false)}
+              onFocus={() => setBrandHovered(true)}
+              onBlur={() => setBrandHovered(false)}
+              className={`wb-sidebar-brand-btn relative w-full flex items-center gap-2.5 min-w-0 py-1 px-1 text-left transition-colors focus-visible:outline-none ${
+                brandHovered ? 'bg-brand-600/6' : ''
+              }`}
+              aria-label="收起边栏"
+              aria-expanded={true}
+              title="收起边栏 (快捷键 [)"
+            >
+              <img
+                src="/assets/rui-insurance-logo.jpg"
+                alt="瑞智核芯"
+                className={`wb-sidebar-logo w-auto object-contain shrink-0 h-12 transition-opacity duration-150 ${
+                  brandHovered ? 'opacity-65' : 'opacity-100'
+                }`}
+              />
+              <span
+                className={`wb-sidebar-brand-stack min-w-0 overflow-hidden transition-opacity duration-150 ${
+                  brandHovered ? 'opacity-35' : 'opacity-100'
+                }`}
               >
-                <img
-                  src="/assets/rui-insurance-logo.jpg"
-                  alt="瑞智核芯"
-                  className="wb-sidebar-logo w-auto object-contain shrink-0 h-12"
-                />
-                <span className="wb-sidebar-brand-stack min-w-0 overflow-hidden">
-                  <span className="wb-sidebar-brand-title">瑞智核芯</span>
-                  <span className="wb-sidebar-brand-line">智核比对</span>
-                  <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
+                <span className="wb-sidebar-brand-title">瑞智核芯</span>
+                <span className="wb-sidebar-brand-line">智核比对</span>
+                <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
+              </span>
+              {brandHovered && (
+                <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-brand-700 bg-white/95 border border-brand-600/25 shadow-sm rounded-[3px]">
+                    <PanelLeftClose className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                    <span>收起边栏</span>
+                  </span>
                 </span>
-              </button>
-              <button
-                type="button"
-                onClick={onToggleCollapsed}
-                className="wb-sidebar-close-btn p-1.5 text-ink-500 hover:text-brand-700 shrink-0 focus-visible:outline-none"
-                aria-label="收起导航栏"
-                aria-expanded={true}
-                title="收起导航栏 (快捷键 [)"
-              >
-                <PanelLeftClose className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-              </button>
-            </>
+              )}
+            </button>
           )}
         </div>
 
