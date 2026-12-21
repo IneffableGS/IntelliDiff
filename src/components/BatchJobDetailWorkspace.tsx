@@ -64,6 +64,36 @@ const SEVERITY_LABEL: Record<string, string> = {
   none: '无问题',
 };
 
+const LAYOUT_SHIFT_FINDING_KINDS = new Set([
+  'position',
+  'visual_shift',
+  'global_margin_shift',
+  'anchor_band_shift',
+  'image_shift',
+  'table_pagination_shift',
+]);
+
+function isLayoutShiftFinding(f: BatchJobFinding): boolean {
+  const label = String(f.fieldLabel || '').trim();
+  if (label.startsWith('版式位移') || label.startsWith('版面位置差异')) return true;
+  const pos = (f.positionJson && typeof f.positionJson === 'object' ? f.positionJson : {}) as Record<string, unknown>;
+  const engineDiffType = String(pos.engineDiffType || '').trim().toLowerCase();
+  const ev = (pos.evidence && typeof pos.evidence === 'object' ? pos.evidence : {}) as Record<string, unknown>;
+  const kind = String(ev.kind || '').trim().toLowerCase();
+  return engineDiffType === 'layout' && LAYOUT_SHIFT_FINDING_KINDS.has(kind);
+}
+
+function sanitizeDisplayText(text: string | null | undefined): string {
+  if (!text) return '';
+  return text
+    .replace(/(?:生效目录|路径|目录|Dir|Path)[：:]\s*\/(?:home|var|opt|srv|data|tmp|mnt|usr)\/[^\s，,。)）;；
+]+/gi, '')
+    .replace(/\/(?:home|var|opt|srv|data|tmp|mnt|usr)\/[^\s，,。)）;；
+]+/g, '（服务器目录）')
+    .replace(/[（(]\s*[，,]?\s*[）)]/g, '')
+    .trim();
+}
+
 const DIFF_TYPE_LABEL: Record<string, string> = {
   modified: '修改',
   added: '新增',
@@ -842,8 +872,7 @@ export const BatchJobDetailWorkspace: React.FC<BatchJobDetailWorkspaceProps> = (
                           <div className="wb-meta text-ink-900 font-medium">基准文档</div>
                           <div className="wb-data">{itemDetail.item.oldPdfName || '—'}</div>
                           <div className="wb-meta">
-                            页数：<span className="wb-num">{itemDetail.item.oldPageCount ?? 0}</span> · 路径：
-                            <span className="wb-mono text-ink-700 break-all">{itemDetail.item.oldPdfKey || '—'}</span>
+                            页数：<span className="wb-num">{itemDetail.item.oldPageCount ?? 0}</span>
                           </div>
                           <div className="wb-meta break-all">
                             SHA256：<span className="wb-mono text-ink-800">{itemDetail.item.oldSha256 || '—'}</span>
@@ -853,10 +882,7 @@ export const BatchJobDetailWorkspace: React.FC<BatchJobDetailWorkspaceProps> = (
                           <div className="wb-meta text-ink-900 font-medium">目标文档</div>
                           <div className="wb-data">{itemDetail.item.newPdfName || '—'}</div>
                           <div className="wb-meta">
-                            页数：<span className="wb-num">{itemDetail.item.newPageCount ?? 0}</span> · 路径：
-                            <span className="wb-mono text-ink-700 break-all">
-                              {itemDetail.item.newPdfLocalPath || itemDetail.item.newPdfKey || '—'}
-                            </span>
+                            页数：<span className="wb-num">{itemDetail.item.newPageCount ?? 0}</span>
                           </div>
                           <div className="wb-meta break-all">
                             SHA256：<span className="wb-mono text-ink-800">{itemDetail.item.newSha256 || '—'}</span>
@@ -869,16 +895,16 @@ export const BatchJobDetailWorkspace: React.FC<BatchJobDetailWorkspaceProps> = (
                           role="alert"
                           className="rounded-[3px] bg-danger-soft border border-danger-line px-3 py-2 text-[13px] font-medium text-danger"
                         >
-                          处理异常：{itemDetail.item.errorMessage}
+                          处理异常：{sanitizeDisplayText(itemDetail.item.errorMessage)}
                         </div>
                       )}
 
-                      {itemDetail.findings.length > 0 && (
+                      {itemDetail.findings.filter((f) => !isLayoutShiftFinding(f)).length > 0 && (
                         <div className="space-y-1.5 max-h-[280px] overflow-y-auto">
                           <h5 className="wb-meta text-ink-900 font-medium">
-                            检出差异 ({itemDetail.findings.length})
+                            检出差异 ({itemDetail.findings.filter((f) => !isLayoutShiftFinding(f)).length})
                           </h5>
-                          {itemDetail.findings.map((f) => {
+                          {itemDetail.findings.filter((f) => !isLayoutShiftFinding(f)).map((f) => {
                             const focused = highlightedFindingId === f.id;
                             return (
                               <div
@@ -995,18 +1021,18 @@ export const BatchJobDetailWorkspace: React.FC<BatchJobDetailWorkspaceProps> = (
                   >
                     <span className="wb-data text-danger">{item.policyNo}</span>
                     {statusBadge(item.status)}
-                    <span className="wb-meta text-danger flex-1 min-w-0">{item.errorMessage || '执行异常'}</span>
+                    <span className="wb-meta text-danger flex-1 min-w-0">{sanitizeDisplayText(item.errorMessage) || '执行异常'}</span>
                     <span className="wb-meta text-brand-700">查看诊断</span>
                   </button>
                 ))}
               </div>
             )}
 
-            {findings.length === 0 ? (
+            {findings.filter((f) => !isLayoutShiftFinding(f)).length === 0 ? (
               <p className="wb-meta py-8 text-center">当前筛选条件下没有字段或内容差异问题。</p>
             ) : (
               <div className="space-y-1.5 max-h-[480px] overflow-y-auto">
-                {findings.map((finding) => {
+                {findings.filter((f) => !isLayoutShiftFinding(f)).map((finding) => {
                   const matchedItem = items.find((it) => it.id === finding.itemId);
                   const linkedRecordId = matchedItem?.verificationRecordId;
                   return (

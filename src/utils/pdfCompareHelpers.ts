@@ -97,6 +97,28 @@ export function formatDiffTypeLabel(diffType: PdfCompareDiffType | string): stri
 
 const RAW_HEX_HASH_RE = /^[0-9a-f]{8,64}$/i;
 const PAGE_DIMENSION_TEXT_RE = /^\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?$/i;
+export const LAYOUT_SHIFT_KINDS = new Set([
+  'position',
+  'visual_shift',
+  'global_margin_shift',
+  'anchor_band_shift',
+  'image_shift',
+  'table_pagination_shift',
+]);
+
+/**
+ * Return true when a diff represents pure layout/coordinate shift (版式位移),
+ * which is NOT treated as a business difference and must not be displayed in the UI.
+ */
+export function isLayoutShiftDiff(
+  diff: Pick<PdfCompareDiff, 'diffType' | 'evidence'>,
+): boolean {
+  const dtype = String(diff.diffType || '').trim().toLowerCase();
+  if (dtype !== 'layout') return false;
+  const kind = String(diff.evidence?.kind || '').trim().toLowerCase();
+  return LAYOUT_SHIFT_KINDS.has(kind);
+}
+
 const WHOLE_PAGE_TECH_KINDS = new Set([
   'global_margin_shift',
   'visual_shift',
@@ -337,6 +359,7 @@ export function filterSidebarEngineDiffs<
   }> = [];
 
   for (const diff of diffs) {
+    if (isLayoutShiftDiff(diff)) continue;
     if (shouldHideSidebarDiffForDocumentType(diff, documentType)) continue;
     const oldText = formatReadableDiffText(diff, 'old');
     const newText = formatReadableDiffText(diff, 'new');

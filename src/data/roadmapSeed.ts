@@ -113,7 +113,7 @@ export const ROADMAP_SEED_ENTRIES: RoadmapEntry[] = [
     entryDate: '2026-12-16',
     title: '批量 PDF 路径切换为本地只读目录与青云新路径、AI 场景参数对齐及离线包校验',
     summary:
-      '将打印商电子保单来源由 Oracle 数据库查询切换为部署服务器本地可配置只读目录（默认 /home/ruiapp/rzpdf/{保单号}.pdf，保留原 Oracle 逻辑注释停用以便恢复），并同步将青云打印平台 PDF 默认扫描根目录更新为 print-verify/inbound/new-pdf/；修复 AI 基座场景参数个数不匹配引发的 400 错误，完成全量回归测试与 Linux 离线全量/增量部署包重建校验。',
+      '将打印商电子保单来源由 Oracle 数据库查询切换为部署服务器本地可配置只读目录（默认服务器可配置只读目录，保留原 Oracle 逻辑注释停用以便恢复），并同步将青云打印平台 PDF 默认扫描根目录更新为 print-verify/inbound/new-pdf/；修复 AI 基座场景参数个数不匹配引发的 400 错误，完成全量回归测试与 Linux 离线全量/增量部署包重建校验。',
     category: 'infra',
     status: 'done',
     module: '批量管道 / AI 基座 / 离线部署',

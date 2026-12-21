@@ -334,7 +334,11 @@ def findings_from_checks(
             (d for d in compare_diffs if isinstance(d, dict)),
             key=lambda d: (rank.get(str(d.get("risk") or "low"), 3), str(d.get("id") or "")),
         )
+        from app.services.pdf_compare.engine import is_layout_shift_diff
+
         for diff in ordered[:_MAX_COMPARE_FINDINGS_PER_ITEM]:
+            if is_layout_shift_diff(diff):
+                continue
             exempted = bool(diff.get("exempted"))
             if not exempted and active_checks and any(_diff_overlaps_check(diff, c) for c in active_checks):
                 continue

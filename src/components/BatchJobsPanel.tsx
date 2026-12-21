@@ -802,7 +802,7 @@ export function BatchJobsPanel({
               {!health?.s3Configured
                 ? '青云对象存储未配置，手动跑批暂不可用。'
                 : health?.pipelineMode === 'QINGCLOUD_LOCAL' && health?.vendorPdfDirReady === false
-                  ? health.vendorPdfDirError || '本地 PDF 目录不可用，手动跑批暂不可用。'
+                  ? (health.vendorPdfDirError ? health.vendorPdfDirError.replace(/\/(?:home|var|opt|srv|data|tmp|mnt|usr)\/[^\s，,。)）;；]+/g, '服务器基准目录') : '服务器基准文档目录不可用，手动跑批暂不可用。')
                   : health?.pipelineMode === 'QINGCLOUD_ORACLE' && !health?.oracleConfigured
                     ? `Oracle 未配置完整（缺失：${(health.oracleMissingFields || []).join('、') || 'ORACLE_USER / ORACLE_PASSWORD'}）。`
                     : '批量执行底座尚未就绪，请检查数据源配置。'}
