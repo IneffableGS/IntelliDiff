@@ -516,11 +516,12 @@ test('sidebar filters identical-content layout/style noise while preserving defe
     realDiff1CoLocatedDup,
     realDiff2Elsewhere,
   ]);
-  assert.equal(filtered.length, 4);
-  assert.equal(filtered[0], redEmphasisLost);
-  assert.equal(filtered[1], overlapDefect);
-  assert.equal(filtered[2].risk, 'high'); // higher-risk co-located duplicate wins
-  assert.equal(filtered[3], realDiff2Elsewhere); // distinct location preserved
+  // Font/color/style format diffs (including redEmphasisLost) are excluded by the 2026-12-21 compare policy,
+  // while overlap defects and distinct substantive content diffs remain preserved.
+  assert.equal(filtered.length, 3);
+  assert.equal(filtered[0], overlapDefect);
+  assert.equal(filtered[1].risk, 'high'); // higher-risk co-located duplicate wins
+  assert.equal(filtered[2], realDiff2Elsewhere); // distinct location preserved
 });
 
 test('shouldHideEmptyUnanchoredDiff hides reflow-verified uncertain markers but preserves unverified uncertain markers', () => {

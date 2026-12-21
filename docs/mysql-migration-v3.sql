@@ -300,6 +300,40 @@ CREATE TABLE IF NOT EXISTS compare_tasks (
 CALL pp_v3_add_index_if_missing('verification_records', 'ix_verification_records_created_at', 'created_at');
 CALL pp_v3_add_index_if_missing('verification_records', 'ix_verification_records_deleted_created', 'deleted_at, created_at');
 
+-- 6b. 2026-12-21 定时调度多时刻支持：扩展 workbench_settings.schedule_time 至 VARCHAR(64) 并更新默认间隔 1440
+SET @ws_st_len := (
+  SELECT CHARACTER_MAXIMUM_LENGTH
+  FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'workbench_settings'
+    AND COLUMN_NAME = 'schedule_time'
+  LIMIT 1
+);
+SET @ws_st_sql := IF(
+  @ws_st_len IS NOT NULL AND @ws_st_len < 64,
+  'ALTER TABLE workbench_settings MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT ''11:30,16:30'' COMMENT ''每日定时执行时间（支持多时刻 HH:MM,HH:MM）''',
+  'SELECT 1'
+);
+PREPARE stmt_ws_st FROM @ws_st_sql;
+EXECUTE stmt_ws_st;
+DEALLOCATE PREPARE stmt_ws_st;
+
+SET @ws_si_exists := (
+  SELECT COUNT(*)
+  FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'workbench_settings'
+    AND COLUMN_NAME = 'schedule_interval_minutes'
+);
+SET @ws_si_sql := IF(
+  @ws_si_exists > 0,
+  'ALTER TABLE workbench_settings MODIFY COLUMN schedule_interval_minutes INT NOT NULL DEFAULT 1440 COMMENT ''执行间隔（分钟，1-1440；1440 表示按 schedule_time 每日触发）''',
+  'SELECT 1'
+);
+PREPARE stmt_ws_si FROM @ws_si_sql;
+EXECUTE stmt_ws_si;
+DEALLOCATE PREPARE stmt_ws_si;
+
 -- 7. 同步 alembic_version（仅在已启用 Alembic 的库上更新；无表则创建并标记为 20261217_0009）
 CREATE TABLE IF NOT EXISTS alembic_version (
   version_num VARCHAR(32) NOT NULL,
