@@ -117,6 +117,8 @@ export interface NavigationRegistryEntry {
   phase: DeliveryPhase;
   /** Feature flag key for planned capabilities (all default to false). */
   featureFlag?: string;
+  /** When true, route remains active & deep-linkable but is omitted from the left sidebar rail (e.g. folded into a topbar drawer). */
+  hiddenInSidebar?: boolean;
 }
 
 /**
@@ -156,7 +158,7 @@ export const TARGET_CAPABILITY_DOMAINS: readonly CapabilityDomainDescriptor[] = 
     id: 'tasks',
     code: '04',
     label: '任务中心',
-    description: '单次与批量比对任务全生命周期管理、历史检索与定时调度',
+    description: '批量跑批队列监控、断点续跑与定时调度管理（单次对比记录收纳至顶栏「最近对比」抽屉）',
     status: 'active',
     phase: 'implemented',
     defaultCollapsed: false,
@@ -403,7 +405,7 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     featureFlag: 'FEATURE_GENERAL_BUSINESS_VERIFY',
   },
 
-  // 04 任务中心（3 项职责独立、零重叠：单次任务 / 批量任务 / 调度管理）
+  // 04 任务中心（精简为 2 项后台作业页：批量任务 / 调度管理；单次对比记录收纳至顶栏「最近对比」抽屉，/tasks 路由保持向后兼容）
   {
     id: 'tasks-all',
     domain: 'tasks',
@@ -411,12 +413,13 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     tab: 'tasks',
     path: TASKS_PATH,
     aliases: [TASKS_HISTORY_PATH],
-    label: '单次任务',
-    shortHint: '多格式交互式单次对比队列、状态追踪、结果恢复与一键重比',
+    label: '最近对比',
+    shortHint: '多格式单次对比记录、执行中任务取消与一键重比（顶栏抽屉入口）',
     iconKey: 'list-checks',
     minRole: 'viewer',
     status: 'active',
     phase: 'implemented',
+    hiddenInSidebar: true,
   },
   {
     id: 'tasks-batch',
@@ -812,7 +815,7 @@ export function getRouteBreadcrumb(pathname: string): {
   }
   const domain = TARGET_CAPABILITY_DOMAINS.find((d) => d.id === entry.domain);
   const itemLabel =
-    normalized === TASKS_HISTORY_PATH ? '全部任务 · 历史记录' : entry.label;
+    normalized === TASKS_HISTORY_PATH ? '最近对比 · 历史记录' : entry.label;
   return {
     domainLabel: domain?.label ?? '工作台',
     itemLabel,
