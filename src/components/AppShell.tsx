@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Search } from 'lucide-react';
+import { History, Menu, Search } from 'lucide-react';
 import { OpticalDepthBackdrop } from './DirectoryPrimitives';
+import { RecentCompareDrawer } from './RecentCompareDrawer';
 import { SidebarNav, type SidebarNavItem } from './SidebarNav';
 import type { WorkbenchTab } from '../workbenchRoutes';
 
@@ -42,7 +43,7 @@ interface AppShellProps {
 /**
  * Reusable 5-Zone IntelliDiff Application Shell (ADR-0002):
  * Zone 1: Left non-overlay collapsible global navigation (`SidebarNav`, 240px / 64px, 220ms smooth transition, `[` shortcut, `<1024px` drawer)
- * Zone 2: Compact 56px sticky contextual top bar (breadcrumb, command palette, focus-mode toggle, operator identity)
+ * Zone 2: Compact 56px sticky contextual top bar (breadcrumb, recent-compare drawer, command palette, operator identity)
  * Zone 3/4: Adaptive center workspace + integrated diff/evidence inspector (synchronized width resize, zero horizontal overflow)
  * Zone 5: Compact bottom status bar
  */
@@ -64,6 +65,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialCollapsed);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [recentDrawerOpen, setRecentDrawerOpen] = useState(false);
 
   const effectiveCollapsed = focusMode || sidebarCollapsed;
 
@@ -126,6 +128,9 @@ export const AppShell: React.FC<AppShellProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  // Preserve showFocusToggle prop signature for callers
+  void showFocusToggle;
+
   return (
     <div
       className={`wb-shell min-h-screen w-full max-w-full overflow-x-clip bg-transparent relative text-ink-700 font-sans antialiased flex ${
@@ -167,6 +172,15 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setRecentDrawerOpen(true)}
+              className="wb-shell-cmd-btn h-9 px-3 text-[12.5px] inline-flex items-center gap-1.5 text-ink-600"
+              title="查看最近单次对比记录与执行中任务"
+            >
+              <History className="w-3.5 h-3.5 text-ink-500" />
+              <span className="hidden sm:inline">最近对比</span>
+            </button>
             {onOpenCommandPalette && (
               <button
                 type="button"
@@ -210,6 +224,13 @@ export const AppShell: React.FC<AppShellProps> = ({
           </footer>
         )}
       </div>
+
+      {/* Lightweight Slide-Over Drawer for Recent Multi-Format Single-Run Comparisons */}
+      <RecentCompareDrawer
+        open={recentDrawerOpen}
+        onClose={() => setRecentDrawerOpen(false)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };
