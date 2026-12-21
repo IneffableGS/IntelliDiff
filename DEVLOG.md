@@ -10,6 +10,38 @@
 
 ## 2026-12-21（周一）
 
+### 界面精修、任务中心收敛、实时耗时统一与电子保单比对/调度核心规则升级（`已完成` · `main` `e737f26`..`1d84993` + 后续规则补丁）
+
+#### 1. 登录页玻璃态精修与全局蓝角标加深（`e737f26`）
+- **登录卡片零白条与高阶玻璃态**：修复登录卡片边缘细白条/隔断问题，在保持透明通透感的前提下增强高阶玻璃折射层次与边缘收敛。
+- **全局方框四角折线加深**：在 `src/styles/visual-refinements.css` 与 `DESIGN.md` 中将全局方框四角折线（蓝色角标）调深并保持清晰美观的冷白纯蓝对比度。
+
+#### 2. 任务中心架构收敛：执行方案 A（`7a1978b` / `8365171` / `fcbf2ed`）
+- **精简左侧任务中心导航**：从侧边栏隐藏冗余的独立「单次任务」页面（`/tasks` 保留直达路由兼容），使「任务中心」聚焦于「批量任务」与「调度管理」两页。
+- **顶栏轻量抽屉承接单次任务历史**：新增 `src/components/RecentCompareDrawer.tsx` 并接入 `AppShell.tsx` 顶栏，就地展示近期单次对比任务、实时进度与取消操作，避免用户频繁切换主导航。
+
+#### 3. 侧边栏品牌区悬停切换与全系统任务耗时实时统一（`2c01687` / `1d84993`）
+- **侧边栏悬停交互**：展开状态下悬停左上角「瑞智核芯 智核对比 IntelliDiff」品牌区提示「收起边栏」，点击收起；收起状态下悬停左上角 LOGO 提示「打开边栏」，点击完整展开（`SidebarNav.tsx`）。
+- **统一后端锚定实时耗时机制**：新增 `src/utils/taskDuration.ts`、`src/hooks/useLiveNow.ts`、`src/components/LiveTaskDuration.tsx` 及单元测试 `src/utils/taskDuration.test.ts`。所有执行中任务均以后端真实启动时间为基准按秒实时动态刷新，跨刷新/路由切换保持连续准确，任务终态后自动停表并展示真实总耗时，确保前后端统计口径一致。
+
+#### 4. 前端隐私路径清理与「主险产品名称」抽取重构
+- **前端禁止展示服务器路径**：清理并过滤 `BatchJobDetailWorkspace.tsx`、`BatchJobsPanel.tsx`、`roadmapSeed.ts` 等前端展示中的 `/home/ruiapp` 等服务器绝对路径，防止泄露宿主机目录结构。
+- **核心字段 `RiskName`（主险产品名称）精准抽取**：重构 `backend/app/services/doc_policies/policy_contract.py` 与前端 `src/utils/pageElements.ts`、`src/utils/pdfReconciler.ts`，优先定位「个人保险合同」页（通常为 PDF 第 3 页）右侧「投保险种」标题正下方的完整险种名称（支持多行拼接与书名号剥离），并保持空值 Fail-Closed 护栏。
+
+#### 5. 批量任务基准/目标文档方向严格固化
+- **青云对象存储 = 目标文档，服务器本地 = 基准文档**：全链路核查并固化 `backend/app/services/batch_pipeline.py`、`backend/app/services/batch_runner.py`、`backend/tests/test_vendor_local_pdf_pipeline.py` 中 `qingcloud_local` 流水线的配对方向，确保青云对象存储（S3）PDF 始终作为目标文档（`new_*` / `new_source_kind="S3"`），服务器本地 PDF（`VENDOR_PDF_DIR`）始终作为基准文档（`old_*` / `old_source_kind="LOCAL_VENDOR"`），杜绝角色混淆。
+
+#### 6. 批量任务默认定时策略改为每日两次（11:30 / 16:30）
+- **默认调度升级**：将默认批量定时策略从每小时一次（`0 8 * * *` + `60` 分钟）调整为**每天中午 11:30 与下午 16:30 自动执行两次**（`30 11,16 * * *`、`schedule_time="11:30,16:30"`、`schedule_interval_minutes=1440`），涉及 `backend/app/core/config.py`、`backend/app/models/workbench_settings.py`（`schedule_time` 扩列至 `String(64)`）、`backend/app/services/schema_migrate.py`（MySQL 幂等扩列迁移）、`backend/app/services/batch_scheduler.py`、`backend/app/services/workbench_settings.py`（自动升级未自定义旧默认记录）、`backend/app/api/v1/batch.py`、`backend/app/api/v1/workbench_settings.py`、`backend/app/main.py` 及 `backend/tests/test_config_batch_settings.py`。
+- **前端多时刻调度面板**：升级 `src/components/BatchSchedulesPanel.tsx`、`src/components/WorkbenchSettingsPanel.tsx`、`src/components/SystemSettingsHub.tsx`，支持多固定时刻增删编辑、未来 5 次触发窗口实时推演及一键恢复默认（11:30 / 16:30）。
+
+#### 7. 差异判定规则升级：排除版式与字体格式差异、内容不同必判严重、新增页数完整性校验
+- **版式位移与字体格式不计为差异**：在 `backend/app/services/pdf_compare/engine.py`、`backend/app/services/final_verdict.py`、`backend/app/services/batch_audit.py`、`src/utils/pdfCompareHelpers.ts`、`src/components/BatchJobDetailWorkspace.tsx` 中统一过滤纯版式位移及 `layout`/`technical` 下的 `font`/`color`/`style`/`formatting`/`whitespace`/`page_geometry` 差异，前端不展示且不影响一致性裁决；同时严格保留 `pdf_object`（如 `font_encoding_cmap` 乱码损坏、数字签章、附件、超链接、表单域与图层）。
+- **内容不同必判严重差异**：确保 `_CONTENT_TYPES`（`text`、`business_content`、`numeric`、`table_data`、`graphic`、`qr`）不被 `informational` 标记吞没；批量审计 `_map_compare_severity` 将内容类差异统一提升至至少 `major`（严重），高风险为 `blocker`（致命），并将 `text` 纳入 `isRuleException`。
+- **目标文档页数完整性检查（1–2 页排版容差）**：在 `engine.py` 新增 `evaluate_page_count_integrity` 并在 `summary.pageCountIntegrity` 输出检查结果。目标文档比基准文档少 **3 页及以上**时强制产出高风险/致命级 `page_count_shortage` 差异（标签「严重缺页」）；因跨页排版重排引起的少 **1–2 页**（存在重排窗口 `reflow_windows > 0`）标记为 `tolerant_reflow` 并剔除对应缺页差异，不计为异常。
+
+---
+
 ### 启动失败根因修复与全量质量门禁恢复（`已完成` · `main` `91f319b`）
 
 #### 1. P0 启动阻断修复
