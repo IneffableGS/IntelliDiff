@@ -41,7 +41,8 @@ for item in \
   "docs" \
   "start.sh" \
   ".env.example" \
-  "BUILD_MANIFEST.json"
+  "BUILD_MANIFEST.json" \
+  "UPGRADE_MANIFEST.json"
 do
   if [ -e "$TARGET_DIR/$item" ]; then
     mkdir -p "$BACKUP_DIR/$(dirname "$item")"
@@ -81,7 +82,7 @@ fi
 
 echo "==> [5/6] 只读检查配置与依赖导入"
 if [ -x "$VENV_PY" ]; then
-  "$VENV_PY" -c "import fastapi, uvicorn, sqlalchemy, pymysql, pydantic_settings, pymupdf, cv2, numpy, scipy, rapidfuzz, httpx, boto3, oracledb, apscheduler, pypdfium2, zxingcpp, pdfplumber, alembic, cryptography, PIL; print('UPGRADE_IMPORT_CHECK_OK')"
+  "$VENV_PY" -c "import fastapi, uvicorn, sqlalchemy, pymysql, pydantic_settings, pymupdf, cv2, numpy, scipy, rapidfuzz, httpx, boto3, oracledb, apscheduler, pypdfium2, zxingcpp, pdfplumber, alembic, cryptography, PIL, yaml; print('UPGRADE_IMPORT_CHECK_OK')"
 fi
 
 echo "==> [6/6] 增量文件升级完成！"

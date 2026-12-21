@@ -31,12 +31,15 @@ for item in \
   "docs" \
   "start.sh" \
   ".env.example" \
-  "BUILD_MANIFEST.json"
+  "BUILD_MANIFEST.json" \
+  "UPGRADE_MANIFEST.json"
 do
   if [ -e "$BACKUP_DIR/$item" ]; then
     rm -rf "$TARGET_DIR/$item"
     mkdir -p "$TARGET_DIR/$(dirname "$item")"
     cp -a "$BACKUP_DIR/$item" "$TARGET_DIR/$item"
+  elif [ "$item" = "UPGRADE_MANIFEST.json" ]; then
+    rm -f "$TARGET_DIR/$item"
   fi
 done
 chmod +x "$TARGET_DIR/start.sh" "$TARGET_DIR"/deploy/*.sh 2>/dev/null || true

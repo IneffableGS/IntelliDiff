@@ -30,7 +30,6 @@ import {
   Info,
   Layers,
   ListChecks,
-  PanelLeftClose,
   PanelLeftOpen,
   Plus,
   ScrollText,
@@ -665,16 +664,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                   <span className="wb-sidebar-brand-line">智核比对</span>
                   <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
                 </span>
-              </button>
-              <button
-                type="button"
-                onClick={onToggleCollapsed}
-                className="wb-sidebar-close-btn p-1.5 text-ink-500 hover:text-brand-700 shrink-0 focus-visible:outline-none"
-                aria-label="收起导航栏"
-                aria-expanded={true}
-                title="收起导航栏 (快捷键 [)"
-              >
-                <PanelLeftClose className="w-4 h-4 shrink-0" strokeWidth={1.75} />
               </button>
             </>
           )}

@@ -16,7 +16,7 @@ function readInitialCollapsed(): boolean {
 }
 
 export interface AppShellStatusBarInfo {
-  engineLabel: string;
+  engineLabel?: string;
   formatLabel: string;
   statusText: string;
   durationText?: string;
@@ -176,7 +176,6 @@ export const AppShell: React.FC<AppShellProps> = ({
               >
                 <Search className="w-3.5 h-3.5 text-ink-500" />
                 <span>快速跳转</span>
-                <kbd className="wb-kbd">Ctrl+K</kbd>
               </button>
             )}
             {topRightSlot}
@@ -201,17 +200,12 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
               <span className="wb-mono text-ink-800 font-medium">{statusBar.formatLabel}</span>
               <span className="text-ink-400" aria-hidden="true">·</span>
-              <span className="wb-mono text-ink-600 truncate">{statusBar.engineLabel}</span>
-              <span className="text-ink-400" aria-hidden="true">·</span>
               <span className="truncate">{statusBar.statusText}</span>
             </div>
             <div className="flex items-center gap-3 shrink-0">
               {statusBar.durationText && (
                 <span className="wb-num text-ink-700">耗时 {statusBar.durationText}</span>
               )}
-              <span className="hidden lg:inline text-ink-500">
-                <kbd className="wb-kbd">[</kbd> 侧栏 · <kbd className="wb-kbd">Ctrl+K</kbd> 跳转
-              </span>
             </div>
           </footer>
         )}

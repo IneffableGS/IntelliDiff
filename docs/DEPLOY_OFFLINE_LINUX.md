@@ -54,7 +54,7 @@ IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**�
 本版本提供两类离线压缩包（均**不包含** Docker/Compose 文件、Windows wheel、真实保单 PDF、`.env` 凭据或 `.data` 本地数据）：
 
 1. **完整离线部署包**：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
-2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。`UPGRADE_MANIFEST.json` 的 `replacedPaths` 须与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 备份替换清单一致（含 `docs`、`.env.example`）。
+2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。`UPGRADE_MANIFEST.json` 的 `replacedPaths` 与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 备份替换清单严格一致（含 `docs`、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json`）。
 
 > **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经打包脚本硬校验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。离线包内置的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展。
 
@@ -85,6 +85,7 @@ idiff-linux-x86_64-offline-full/
 │   ├── mysql-migration-v3.sql     # 存量库幂等增量升级脚本（v3 / Alembic 0004→0009，含台账排序索引）
 │   ├── mysql-migration-v3-rollback.sql  # v3 安全回滚脚本
 │   ├── core-fields-reference.md   # 电子保单（16 项）与产品说明书（10 项）核心字段对照矩阵规范
+│   ├── OFFLINE_VERIFICATION_REPORT.md  # 离线验证记录
 │   └── DEPLOY_OFFLINE_LINUX.md    # 本部署手册
 ├── scripts/
 │   ├── doctor.py                  # 启动前/后离线环境诊断脚本（输出脱敏报告）
@@ -923,7 +924,7 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 
 1. **零新增外部依赖**：Phase 1A（后端统一对比平台底座）与 Phase 1B（左侧可折叠导航与五区前端壳层）均**不新增任何 Python wheel、不新增任何 npm 包、不新增系统共享库或离线模型**，现有 `backend/vendor/wheels/`、`backend/vendor/paddleocr/` 与 `dist/fonts/` 离线清单无需扩增。
 2. **数据库增量迁移（`20261214_0008_p1a_unified_compare_tasks`）**：新增轻量表 `compare_tasks`（`down_revision = 20261213_0007`），纯增量建表、不修改或删除任何既有 `pdf_compare_tasks` / `verification_records` / `batch_*` 表结构与历史数据。使用 MySQL 生产库（`DATABASE_AUTO_MIGRATE=false`）升级时，请由 DBA 审批执行 `alembic upgrade 20261214_0008` 或等价 DDL 建表；SQLite 调试环境由应用启动幂等自动创建。
-3. **历史 M0 DBA 预检脚本缺失说明**：历史审计文档中曾引用 `docs/pilot/m0_intranet_readonly_checks.sql` 与 `docs/pilot/M0_DBA_EXECUTION_GUIDE.md`，但该两份文件当前不在仓库磁盘中。存量库升级前请改用本手册第六/九节标准只读检查与 `backend/.venv/bin/python scripts/doctor.py diagnose --env-file .env --check mysql`，并与现场 DBA 确认 `alembic_version` 后再执行迁移。
+3. **历史 M0 DBA 预检脚本缺失说明**：历史审计文档中曾引用 `docs/pilot/m0_intranet_readonly_checks.sql` 与 `docs/pilot/M0_DBA_EXECUTION_GUIDE.md`，但该两份文件当前不在仓库磁盘中，构建脚本 `AUDIT_DOCS` 已移除这两项失效引用。存量库升级前请改用本手册第六/九节标准只读检查与 `backend/.venv/bin/python scripts/doctor.py diagnose --env-file .env --check mysql`，并与现场 DBA 确认 `alembic_version` 后再执行迁移。
 
 ---
 

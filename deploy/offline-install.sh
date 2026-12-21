@@ -134,7 +134,7 @@ if [ -f "$ROOT/.data/ocr_runtime.env" ] && [ -f "$ROOT/.env" ]; then
 fi
 
 "$VENV_PY" -c "
-import fastapi, uvicorn, sqlalchemy, pymysql, pydantic_settings, pymupdf, cv2, numpy, scipy, rapidfuzz, httpx, boto3, oracledb, apscheduler, pypdfium2, zxingcpp, pdfplumber, alembic, cryptography
+import fastapi, uvicorn, sqlalchemy, pymysql, pydantic_settings, pymupdf, cv2, numpy, scipy, rapidfuzz, httpx, boto3, oracledb, apscheduler, pypdfium2, zxingcpp, pdfplumber, alembic, cryptography, PIL, yaml
 print('ALL_REQUIRED_PYTHON_MODULES_OK')
 "
 "$PYTHON_BIN" "$ROOT/scripts/doctor.py" post --root "$ROOT" --python "$VENV_PY" --profile standalone

@@ -81,6 +81,7 @@ FORBIDDEN_ARCHIVE_PATTERNS = (
 DEPLOY_DOCS = (
     "DEPLOY_OFFLINE_LINUX.md",
     "INTRANET_ACCEPTANCE_1.0.0.md",
+    "OFFLINE_VERIFICATION_REPORT.md",
     "core-fields-reference.md",
     "mysql-schema.sql",
     "mysql-migration-v2.sql",
@@ -93,8 +94,6 @@ DEPLOY_DOCS = (
 )
 
 AUDIT_DOCS = (
-    "m0_intranet_readonly_checks.sql",
-    "M0_DBA_EXECUTION_GUIDE.md",
     "GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md",
     "PHASE3_V1_V2_V3_ACCEPTANCE_RUNBOOK.md",
     "OFFLINE_DEPENDENCIES_MANIFEST.json",
@@ -406,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
             "start.sh",
             ".env.example",
             "BUILD_MANIFEST.json",
+            "UPGRADE_MANIFEST.json",
         ],
         "preservedPaths": [
             ".env",

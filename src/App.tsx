@@ -1825,13 +1825,6 @@ export default function App() {
     () => checkRouteAccess(routePath, authSession?.role),
     [routePath, authSession?.role]
   );
-  const activePdfEngine =
-    platformCapabilities.engines.find((e) => e.formatFamilies.includes('pdf')) ||
-    platformCapabilities.engines[0];
-  const activeEngineCount = platformCapabilities.engines.length;
-  const activeEngineLabel = activePdfEngine
-    ? `${activePdfEngine.engineId} · ${activePdfEngine.engineVersion}`
-    : 'pdf_v31 · engine-v3.1-recovery-rc1';
   const activePdfViewer = viewerRegistry.get('pdf');
 
   // Display-only projection of legacy `/api/v1/pdf-compare/*` task into unified-diff-protocol-v1.0
@@ -1857,11 +1850,6 @@ export default function App() {
       ? activeMultiFormatMode !== null
         ? {
             formatLabel: routeBreadcrumb.title,
-            engineLabel: multiFormatResult
-              ? `${multiFormatResult.engineId} · v${multiFormatResult.engineVersion}`
-              : capabilitiesStatus === 'live'
-                ? `${activeEngineCount} 大原生引擎就绪`
-                : '多格式引擎（未连通）',
             statusText: multiFormatResult
               ? `最新裁定：${multiFormatResult.verdictLabel} (${multiFormatResult.verdict}) · 差异 ${multiFormatResult.differences.length} 项`
               : '就绪 · 上传基准与目标文件或加载内置示例',
@@ -1878,10 +1866,6 @@ export default function App() {
               : isManualVerifyMode
                 ? '产品说明书核验'
                 : 'PDF 内容对比',
-            engineLabel:
-              capabilitiesStatus === 'live'
-                ? activeEngineLabel
-                : `${activeEngineLabel}（未连通）`,
             statusText:
               enginePhase === 'running'
                 ? engineProgressText || '双版引擎比对中…'
