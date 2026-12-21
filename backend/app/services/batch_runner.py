@@ -1552,7 +1552,7 @@ def _local_vendor_verified_fingerprints(session: Session, policy_nos: list[str])
             .where(
                 BatchJobItemRow.policy_no.in_(policy_nos[offset:offset + 500]),
                 BatchJobItemRow.status == "SUCCESS",
-                BatchJobItemRow.new_source_kind == "LOCAL_VENDOR",
+                BatchJobItemRow.old_source_kind == "LOCAL_VENDOR",
                 VerificationRecordRow.deleted_at.is_(None),
             )
             .order_by(BatchJobItemRow.finished_at.desc(), BatchJobItemRow.updated_at.desc())
@@ -1624,7 +1624,8 @@ def _run_qingcloud_local_scan(
             cutoff=cutoff,
             date_layout=date_layout,
         )
-    old_by_policy = {art.policy_no: art for art in artifacts}
+    # 批量任务语义：青云对象存储 PDF 为目标文档（new），服务器本地目录 PDF 为基准文档（old）
+    new_by_policy = {art.policy_no: art for art in artifacts}
 
     dir_status = check_vendor_pdf_dir(settings.vendor_pdf_dir)
     if not dir_status.ok:
@@ -1634,9 +1635,12 @@ def _run_qingcloud_local_scan(
     if not force:
         for row in session.scalars(select(BatchJobItemRow).where(
             BatchJobItemRow.pairing_state == "WAITING_PAIR",
-            BatchJobItemRow.new_source_kind.in_(("LOCAL_VENDOR", "ORACLE_URL")),
+            (
+                (BatchJobItemRow.old_source_kind == "LOCAL_VENDOR")
+                | BatchJobItemRow.new_source_kind.in_(("LOCAL_VENDOR", "ORACLE_URL"))
+            ),
         )):
-            if row.policy_no in old_by_policy:
+            if row.policy_no in new_by_policy:
                 waiting_by_policy.setdefault(row.policy_no, []).append(row)
 
     requested_policies: list[str] = []
@@ -1656,9 +1660,9 @@ def _run_qingcloud_local_scan(
             session,
             job_id,
             "scan",
-            f"{pol} 在青云存在 {len(dup_list)} 份同名基准文档，已按最新路径选取 {chosen.key}",
+            f"{pol} 在青云存在 {len(dup_list)} 份同名目标文档，已按最新文件选取 {chosen.filename}",
             level="warning",
-            detail="\n".join(d.key for d in dup_list),
+            detail="\n".join(d.filename for d in dup_list),
         )
 
     created_items: list[BatchJobItemRow] = []
@@ -1667,11 +1671,11 @@ def _run_qingcloud_local_scan(
     created = _now()
 
     if requested_policies:
-        candidate_policies = [pol for pol in requested_policies if pol in old_by_policy]
-        missing_old_policies = [pol for pol in requested_policies if pol not in old_by_policy]
+        candidate_policies = [pol for pol in requested_policies if pol in new_by_policy]
+        missing_new_policies = [pol for pol in requested_policies if pol not in new_by_policy]
     else:
-        candidate_policies = sorted(old_by_policy)
-        missing_old_policies = []
+        candidate_policies = sorted(new_by_policy)
+        missing_new_policies = []
 
     latest_verified = {} if force else _local_vendor_verified_fingerprints(session, candidate_policies)
     unchanged_skipped = 0
@@ -1695,7 +1699,7 @@ def _run_qingcloud_local_scan(
             max_size_mb=int(getattr(settings, "pdf_download_max_size_mb", 100)),
             validate_content=False,
             index=vendor_index,
-            target_date=(old_by_policy[pol].yyyy, old_by_policy[pol].mm, old_by_policy[pol].dd),
+            target_date=(new_by_policy[pol].yyyy, new_by_policy[pol].mm, new_by_policy[pol].dd),
         )
         for pol in candidate_policies
     }
@@ -1712,11 +1716,11 @@ def _run_qingcloud_local_scan(
         session,
         job_id,
         "vendor_local",
-        f"打印商本地目录递归扫描完成（生效目录：{vendor_index.directory}，扫描 {vendor_index.scanned_dirs} 个目录，"
+        f"服务器基准文档扫描完成（扫描 {vendor_index.scanned_dirs} 个目录，"
         f"共发现 {vendor_index.total_pdf_files} 份 PDF{scan_err_clause}）：待配对 {len(candidate_policies)} 份，"
-        f"命中有效 PDF {found_cnt} 份，文件不存在 {missing_cnt} 份，异常（权限/冲突/损坏/检索失败）{err_cnt} 份",
+        f"命中有效基准 PDF {found_cnt} 份，文件不存在 {missing_cnt} 份，异常（权限/冲突/损坏/检索失败）{err_cnt} 份",
         level="warning" if (vendor_index.scan_errors or err_cnt > 0) else "info",
-        detail="\n".join(f"{d}: {e}" for d, e in vendor_index.scan_errors[:20]) if vendor_index.scan_errors else "",
+        detail="",
     )
 
     if not requested_policies:
@@ -1730,16 +1734,16 @@ def _run_qingcloud_local_scan(
                 status="SKIPPED",
                 s3_uri=f"inbound://unreadable/{bad_policy}",
                 xml_key="",
-                old_pdf_key=bad_key,
-                new_pdf_key="",
+                old_pdf_key="",
+                new_pdf_key=bad_key,
                 contract_name=fname[:200],
-                old_pdf_name=fname[:255],
-                new_pdf_name="",
+                old_pdf_name="",
+                new_pdf_name=fname[:255],
                 skip_reason="UNREADABLE_NAME",
                 pairing_state="PAIRED",
-                old_source_kind="S3",
-                new_source_kind="LOCAL_VENDOR",
-                error_message=f"青云文件名无法提取保单号：{bad_key}",
+                old_source_kind="LOCAL_VENDOR",
+                new_source_kind="S3",
+                error_message=f"青云目标文件名无法提取保单号：{fname}",
                 created_at=created,
                 updated_at=created,
                 finished_at=created,
@@ -1750,12 +1754,12 @@ def _run_qingcloud_local_scan(
                 session,
                 job_id,
                 "scan",
-                f"跳过无法识别保单号的文件：{bad_key}",
+                f"跳过无法识别保单号的目标文件：{fname}",
                 item_id=item.id,
                 level="warning",
             )
 
-    for missing_pol in missing_old_policies:
+    for missing_pol in missing_new_policies:
         item = BatchJobItemRow(
             id=_new_id("BI"),
             job_id=job_id,
@@ -1766,11 +1770,11 @@ def _run_qingcloud_local_scan(
             old_pdf_key="",
             new_pdf_key="",
             contract_name=missing_pol[:200],
-            skip_reason="MISSING_OLD",
+            skip_reason="MISSING_NEW",
             pairing_state="WAITING_PAIR",
-            old_source_kind="S3",
-            new_source_kind="LOCAL_VENDOR",
-            error_message=f"青云对象存储 {scan_root} 中未找到文档 {missing_pol} 的基准文档",
+            old_source_kind="LOCAL_VENDOR",
+            new_source_kind="S3",
+            error_message=f"青云对象存储中未找到文档 {missing_pol} 的目标文档",
             created_at=created,
             updated_at=created,
             finished_at=created,
@@ -1781,7 +1785,7 @@ def _run_qingcloud_local_scan(
             session,
             job_id,
             "scan",
-            f"{missing_pol} 跳过：青云未找到基准文档",
+            f"{missing_pol} 跳过：青云未找到目标文档",
             item_id=item.id,
             level="warning",
         )
@@ -1789,23 +1793,18 @@ def _run_qingcloud_local_scan(
     object_ids = {
         pol: compute_qingcloud_object_identity(
             bucket=settings.s3_bucket,
-            object_key=old_by_policy[pol].key,
-            etag=old_by_policy[pol].etag,
-            file_size=old_by_policy[pol].file_size,
+            object_key=new_by_policy[pol].key,
+            etag=new_by_policy[pol].etag,
+            file_size=new_by_policy[pol].file_size,
         )
         for pol in candidate_policies
-        if old_by_policy[pol].fingerprint
+        if new_by_policy[pol].fingerprint
     }
     # 手动全量跑批（force=True）必须实时从青云拉取 PDF，不得复用历史本地下载缓存
     cached_paths = {} if force else _qingcloud_cached_paths(session, list(object_ids.values()))
 
     for pol in candidate_policies:
-        art = old_by_policy[pol]
-        old_fp = art.fingerprint or (
-            storage.object_fingerprint(art.key)
-            if hasattr(storage, "object_fingerprint")
-            else ""
-        )
+        art = new_by_policy[pol]
         vres = vendor_results[pol]
         result_prefix = build_verify_result_prefix(
             settings.s3_prefix, art.yyyy, art.mm, art.dd, pol
@@ -1819,16 +1818,16 @@ def _run_qingcloud_local_scan(
                 status="SKIPPED",
                 s3_uri=f"inbound://{art.yyyy}/{art.mm}/{art.dd}/{pol}",
                 xml_key="",
-                old_pdf_key=art.key,
-                new_pdf_key="",
+                old_pdf_key="",
+                new_pdf_key=art.key,
                 contract_name=art.filename[:200] or pol,
-                old_pdf_name=art.filename[:255],
-                new_pdf_name=f"{pol}.pdf"[:255],
+                old_pdf_name=f"{pol}.pdf"[:255],
+                new_pdf_name=art.filename[:255],
                 skip_reason="VENDOR_PDF_NOT_FOUND",
                 pairing_state="WAITING_PAIR",
-                old_source_kind="S3",
-                new_source_kind="LOCAL_VENDOR",
-                error_message=vres.error_message[:2000],
+                old_source_kind="LOCAL_VENDOR",
+                new_source_kind="S3",
+                error_message=f"服务器基准文档不存在：{pol}.pdf",
                 created_at=created,
                 updated_at=created,
                 finished_at=created,
@@ -1839,7 +1838,7 @@ def _run_qingcloud_local_scan(
                 session,
                 job_id,
                 "vendor_local",
-                f"{pol} 跳过：{vres.error_message}",
+                f"{pol} 跳过：服务器基准文档不存在",
                 item_id=item.id,
                 level="warning",
             )
@@ -1853,15 +1852,15 @@ def _run_qingcloud_local_scan(
                 status="FAILED",
                 s3_uri=result_prefix,
                 xml_key="",
-                old_pdf_key=art.key,
-                new_pdf_key=str(vres.path or ""),
+                old_pdf_key=str(vres.path or ""),
+                new_pdf_key=art.key,
                 contract_name=art.filename[:200] or pol,
-                old_pdf_name=art.filename[:255],
-                new_pdf_name=f"{pol}.pdf"[:255],
+                old_pdf_name=f"{pol}.pdf"[:255],
+                new_pdf_name=art.filename[:255],
                 skip_reason="",
                 pairing_state="PAIRED",
-                old_source_kind="S3",
-                new_source_kind="LOCAL_VENDOR",
+                old_source_kind="LOCAL_VENDOR",
+                new_source_kind="S3",
                 error_message=vres.error_message[:2000],
                 created_at=created,
                 updated_at=created,
@@ -1873,7 +1872,7 @@ def _run_qingcloud_local_scan(
                 session,
                 job_id,
                 "vendor_local",
-                f"{pol} 失败（{vres.status}）：{vres.error_message}",
+                f"{pol} 失败（{vres.status}）：服务器基准文档异常",
                 item_id=item.id,
                 level="error",
             )
@@ -1893,18 +1892,18 @@ def _run_qingcloud_local_scan(
             status="PENDING",
             s3_uri=result_prefix,
             xml_key="",
-            old_pdf_key=art.key,
-            new_pdf_key=str(vres.path),
+            old_pdf_key=str(vres.path),
+            new_pdf_key=art.key,
             contract_name=art.filename[:200] or pol,
-            old_pdf_name=art.filename[:255],
-            new_pdf_name=vres.path.name[:255],
+            old_pdf_name=vres.path.name[:255],
+            new_pdf_name=art.filename[:255],
             old_sha256="",
             new_sha256="",
             skip_reason="",
             pairing_state="PAIRED",
-            old_source_kind="S3",
-            new_source_kind="LOCAL_VENDOR",
-            new_pdf_local_path=str(vres.path),
+            old_source_kind="LOCAL_VENDOR",
+            new_source_kind="S3",
+            new_pdf_local_path=cached_paths.get(object_ids.get(pol, ""), ""),
             qingcloud_object_identity=object_ids.get(pol, ""),
             source_fingerprint=pair_fp,
             error_message="",
@@ -1920,7 +1919,7 @@ def _run_qingcloud_local_scan(
                 session,
                 job_id,
                 "vendor_local",
-                f"{pol} 历史待配对记录已在打印商本地目录补齐 {vres.path.name}，纳入本轮核对",
+                f"{pol} 历史待配对记录已在服务器基准目录补齐 {vres.path.name}，纳入本轮核对",
                 item_id=item.id,
             )
 
@@ -1932,14 +1931,14 @@ def _run_qingcloud_local_scan(
                     mm=art.mm,
                     dd=art.dd,
                     policy_no=pol,
-                    old_pdf_key=art.key,
-                    new_pdf_key=str(vres.path),
+                    old_pdf_key=str(vres.path),
+                    new_pdf_key=art.key,
                     xml_key=None,
                     hour=art.hh,
-                    old_source_kind="S3",
-                    new_source_kind="LOCAL_VENDOR",
+                    old_source_kind="LOCAL_VENDOR",
+                    new_source_kind="S3",
                     new_pdf_url="",
-                    old_fingerprint=old_fp,
+                    old_fingerprint="",
                     qingcloud_object_identity=object_ids.get(pol, ""),
                     qingcloud_etag=art.etag,
                     qingcloud_file_size=art.file_size,
@@ -1952,7 +1951,7 @@ def _run_qingcloud_local_scan(
 
     extra_cfg = {
         "pipelineMode": "qingcloud_local",
-        "oldS3Root": scan_root,
+        "newS3Root": scan_root,
         "vendorPdfDir": vendor_index.directory,
         "vendorScannedDirs": vendor_index.scanned_dirs,
         "vendorTotalPdfFiles": vendor_index.total_pdf_files,
@@ -3442,7 +3441,10 @@ def run_batch(
         elif pipeline_mode not in {"qingcloud_oracle", "qingcloud_local"}:
             date_prefix = _resolve_scan_date_prefix(prefix) or now_local.strftime("%Y/%m/%d")
         old_source_kind, old_s3_root = _resolve_old_source_config(session, settings)
-        if pipeline_mode in {"qingcloud_local", "qingcloud_mysql", "qingcloud_oracle"}:
+        if pipeline_mode == "qingcloud_local":
+            old_source_kind = "LOCAL_VENDOR"
+            old_s3_root = ""
+        elif pipeline_mode in {"qingcloud_mysql", "qingcloud_oracle"}:
             old_source_kind = "S3"
             old_s3_root = _normalize_prefix(settings.s3_qingcloud_scan_root) or "print-verify/inbound/new-pdf/"
         from sqlalchemy import or_ as sa_or
@@ -4071,11 +4073,13 @@ def resume_batch_job(
                         cutoff=cutoff,
                         date_layout=date_layout,
                     )
-                s3_olds_by_policy = {artifact.policy_no: artifact for artifact in artifacts}
+                s3_news_by_policy = {artifact.policy_no: artifact for artifact in artifacts}
                 for item in targets:
-                    art = s3_olds_by_policy.get(item.policy_no)
-                    old_key = art.key if art is not None else item.old_pdf_key
-                    if not old_key:
+                    art = s3_news_by_policy.get(item.policy_no)
+                    new_key = art.key if art is not None else (
+                        item.new_pdf_key if item.new_source_kind == "S3" else item.old_pdf_key
+                    )
+                    if not new_key:
                         continue
                     vres = lookup_vendor_local_pdf(
                         settings.vendor_pdf_dir,
@@ -4102,10 +4106,12 @@ def resume_batch_job(
                     item.skip_reason = ""
                     item.error_message = ""
                     item.pairing_state = "PAIRED"
-                    item.new_source_kind = "LOCAL_VENDOR"
-                    item.new_pdf_key = str(vres.path)
-                    item.new_pdf_local_path = str(vres.path)
-                    item.new_pdf_name = vres.path.name[:255]
+                    item.old_source_kind = "LOCAL_VENDOR"
+                    item.old_pdf_key = str(vres.path)
+                    item.old_pdf_name = vres.path.name[:255]
+                    item.new_source_kind = "S3"
+                    item.new_pdf_key = new_key
+                    item.new_pdf_name = (art.filename if art is not None else Path(new_key).name)[:255]
                     item.updated_at = now
                     ready.append(
                         (
@@ -4115,12 +4121,12 @@ def resume_batch_job(
                                 mm=mm,
                                 dd=dd,
                                 policy_no=item.policy_no,
-                                old_pdf_key=old_key,
-                                new_pdf_key=str(vres.path),
+                                old_pdf_key=str(vres.path),
+                                new_pdf_key=new_key,
                                 xml_key=None,
                                 hour=art.hh if art is not None else None,
-                                old_source_kind="S3",
-                                new_source_kind="LOCAL_VENDOR",
+                                old_source_kind="LOCAL_VENDOR",
+                                new_source_kind="S3",
                                 new_pdf_url="",
                                 qingcloud_object_identity=obj_id,
                                 qingcloud_etag=art.etag if art is not None else "",

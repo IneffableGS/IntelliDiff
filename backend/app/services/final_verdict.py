@@ -52,6 +52,37 @@ NON_BLOCKING_CHECK_STATUSES = frozenset(
 FAIL_CHECK_STATUSES = frozenset({"NEW_PLATFORM_ERR", "BOTH_DIFF", "DIFF"})
 REVIEW_CHECK_STATUSES = frozenset({"OLD_PLATFORM_DIFF"})
 
+_LAYOUT_SHIFT_KINDS = frozenset(
+    {
+        "position",
+        "visual_shift",
+        "global_margin_shift",
+        "anchor_band_shift",
+        "image_shift",
+        "table_pagination_shift",
+    }
+)
+
+
+def _is_layout_shift_diff(diff: dict[str, Any]) -> bool:
+    if not isinstance(diff, dict):
+        return False
+    dtype = str(diff.get("diffType") or "").strip().lower()
+    ev = diff.get("evidence") if isinstance(diff.get("evidence"), dict) else {}
+    kind = str(ev.get("kind") or "").strip().lower()
+    if dtype == "layout" and kind in _LAYOUT_SHIFT_KINDS:
+        return True
+    pos = diff.get("positionJson") if isinstance(diff.get("positionJson"), dict) else {}
+    pos_ev = pos.get("evidence") if isinstance(pos.get("evidence"), dict) else {}
+    pos_kind = str(pos_ev.get("kind") or "").strip().lower()
+    if pos_kind in _LAYOUT_SHIFT_KINDS and str(pos.get("engineDiffType") or "").strip().lower() == "layout":
+        return True
+    label = str(diff.get("fieldLabel") or "").strip()
+    if label.startswith("版式位移") or label.startswith("版面位置差异"):
+        return True
+    return False
+
+
 _LOW_RISK_LAYOUT_DIFF_TYPES = frozenset(
     {"layout", "formatting", "style", "metadata", "page_geometry", "whitespace"}
 )
@@ -569,7 +600,7 @@ def evaluate_document_verdict(
         diffs_list = [d for d in res["diffs"] if isinstance(d, dict)]
 
     if diffs_list is not None:
-        active_diffs = [d for d in diffs_list if not bool(d.get("exempted"))]
+        active_diffs = [d for d in diffs_list if not bool(d.get("exempted")) and not _is_layout_shift_diff(d)]
         incomplete_diffs = [d for d in active_diffs if _diff_is_incomplete_signal(d)]
         high_subst = [
             d
@@ -621,7 +652,8 @@ def evaluate_document_verdict(
 
     # 5. Findings fallback (when provided, inspect both core and non-core findings).
     if findings:
-        f_fail, f_inc, f_rev, f_blk, f_reasons = _inspect_findings(findings)
+        filtered_findings = [f for f in findings if not (isinstance(f, dict) and _is_layout_shift_diff(f))]
+        f_fail, f_inc, f_rev, f_blk, f_reasons = _inspect_findings(filtered_findings)
         if f_fail:
             has_confirmed_fail = True
             blocking_count += f_blk

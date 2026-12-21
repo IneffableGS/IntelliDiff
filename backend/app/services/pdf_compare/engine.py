@@ -542,6 +542,30 @@ def _page_covered(page: dict[str, Any], coverage: dict[str, Any], ocr_state: str
     return False
 
 
+_LAYOUT_SHIFT_KINDS = frozenset(
+    {
+        "position",
+        "visual_shift",
+        "global_margin_shift",
+        "anchor_band_shift",
+        "image_shift",
+        "table_pagination_shift",
+    }
+)
+
+
+def is_layout_shift_diff(diff: dict[str, Any]) -> bool:
+    """Return True when a diff represents pure layout/coordinate shift (not a business difference)."""
+    if not isinstance(diff, dict):
+        return False
+    dtype = str(diff.get("diffType") or "").strip().lower()
+    if dtype != "layout":
+        return False
+    ev = diff.get("evidence") if isinstance(diff.get("evidence"), dict) else {}
+    kind = str(ev.get("kind") or "").strip().lower()
+    return kind in _LAYOUT_SHIFT_KINDS
+
+
 def _evaluate_verdict(
     diffs: list[dict[str, Any]],
     coverage: dict[str, Any],
@@ -1547,6 +1571,8 @@ def compare_pdf_bytes(
         for roi_un in semantic_roi_report.get("uninspectedRegions") or []:
             uninspected_regions.append(roi_un)
         uninspected_regions = deduplicate_uninspected_regions(uninspected_regions)
+        # 版式位移不算差异：在视觉解释框计算完成后统一剔除纯位移项，避免影响裁决或输出至前端
+        diffs = [d for d in diffs if not is_layout_shift_diff(d)]
         unresolved_conflicts = ledger.export_unresolved_conflicts()
         verdict, verdict_code, verdict_reasons = _evaluate_verdict(
             diffs,

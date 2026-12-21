@@ -159,9 +159,14 @@ def _upsert_qingcloud_download_record(
     if not obj_id:
         return
     now = _now()
-    key_hash = hashlib.sha256((bundle.old_pdf_key or "").encode("utf-8")).hexdigest()
+    s3_key = (
+        bundle.new_pdf_key
+        if str(getattr(bundle, "new_source_kind", "") or "") == "S3"
+        else bundle.old_pdf_key
+    )
+    key_hash = hashlib.sha256((s3_key or "").encode("utf-8")).hexdigest()
     scan_date = f"{bundle.yyyy}-{bundle.mm}-{bundle.dd}"
-    file_name = Path(bundle.old_pdf_key).name or f"{bundle.policy_no}.pdf"
+    file_name = Path(s3_key).name or f"{bundle.policy_no}.pdf"
     bucket = str(getattr(bundle, "qingcloud_bucket", "") or "")
     etag = str(getattr(bundle, "qingcloud_etag", "") or "")
     last_mod = str(getattr(bundle, "qingcloud_last_modified", "") or "")
@@ -189,7 +194,7 @@ def _upsert_qingcloud_download_record(
                     id=f"QD-{secrets.token_hex(4)}",
                     object_identity=obj_id,
                     bucket=bucket[:128],
-                    object_key=bundle.old_pdf_key[:1024],
+                    object_key=s3_key[:1024],
                     object_key_hash=key_hash,
                     etag=etag[:128],
                     file_size=size_val,
@@ -227,6 +232,7 @@ def _download_s3_with_retry(
     *,
     max_attempts: int = 3,
     backoff_seconds: float = 0.5,
+    doc_label: str = "目标文档",
 ) -> None:
     attempts = max(1, int(max_attempts))
     for attempt in range(1, attempts + 1):
@@ -237,7 +243,7 @@ def _download_s3_with_retry(
             raise
         except Exception as exc:  # noqa: BLE001
             if attempt >= attempts:
-                raise RuntimeError(f"从青云对象存储拉取基准文档失败（已重试 {attempt} 次）：{exc}") from exc
+                raise RuntimeError(f"从青云对象存储拉取{doc_label}失败（已重试 {attempt} 次）：{exc}") from exc
             time.sleep(max(0.0, backoff_seconds) * (2 ** (attempt - 1)))
 
 
@@ -506,17 +512,20 @@ def process_policy_bundle(
             _commit_with_retry(session)
             return "SKIPPED"
 
-        old_is_s3 = getattr(bundle, "old_source_kind", "LOCAL") == "S3"
+        old_source_kind = str(getattr(bundle, "old_source_kind", "LOCAL") or "LOCAL")
+        old_is_s3 = old_source_kind == "S3"
+        old_is_local_vendor = old_source_kind == "LOCAL_VENDOR"
         new_source_kind = str(getattr(bundle, "new_source_kind", "S3") or "S3")
         new_is_url = new_source_kind in {"ORACLE_URL", "MYSQL_URL"}
         new_is_local_vendor = new_source_kind == "LOCAL_VENDOR"
+        new_is_s3 = new_source_kind == "S3"
         qc_obj_id = str(getattr(bundle, "qingcloud_object_identity", "") or "").strip()
         old_source = Path(bundle.old_pdf_key)
         transition_item_status(item, "RUNNING")
         item.started_at = _now()
         item.updated_at = item.started_at
         item.xml_key = ""
-        item.old_source_kind = "S3" if old_is_s3 else "LOCAL"
+        item.old_source_kind = old_source_kind
         item.new_source_kind = new_source_kind
         item.new_pdf_url = bundle.new_pdf_url[:2048] if new_is_url else ""
         item.oracle_match_count = int(getattr(bundle, "oracle_match_count", 0) or 0)
@@ -632,9 +641,51 @@ def process_policy_bundle(
                             item_id=item_id,
                         )
                         _commit_with_retry(session)
+        elif old_is_local_vendor:
+            from app.services.vendor_pdf_loader import VendorPdfError, lookup_vendor_local_pdf
+
+            vendor_res = lookup_vendor_local_pdf(
+                settings.vendor_pdf_dir,
+                bundle.policy_no,
+                max_size_mb=int(getattr(settings, "pdf_download_max_size_mb", 100)),
+                validate_content=True,
+                target_date=(bundle.yyyy, bundle.mm, bundle.dd),
+                direct_path=bundle.old_pdf_key or None,
+            )
+            if vendor_res.status != "OK" or vendor_res.path is None:
+                with _sqlite_write_guard(session):
+                    add_event(
+                        session,
+                        job_id,
+                        "vendor_local",
+                        f"{bundle.policy_no} 服务器基准文档读取/校验失败（{vendor_res.status}）",
+                        item_id=item_id,
+                        level="error",
+                        detail=f"File: {bundle.policy_no}.pdf\nCode: {vendor_res.status}",
+                    )
+                    _commit_with_retry(session)
+                raise VendorPdfError(vendor_res.status, vendor_res.error_message, target_path=str(vendor_res.path or ""))
+
+            shutil.copyfile(vendor_res.path, old_path)
+            observed_old_pages = max(observed_old_pages, int(vendor_res.page_count or 0))
+            with _sqlite_write_guard(session):
+                item = session.get(BatchJobItemRow, item_id)
+                if item is not None:
+                    item.old_pdf_key = str(vendor_res.path)
+                    item.old_pdf_name = vendor_res.path.name
+                    item.updated_at = _now()
+                add_event(
+                    session,
+                    job_id,
+                    "vendor_local",
+                    f"{bundle.policy_no} 已从服务器读取并校验基准文档（{vendor_res.page_count} 页，{vendor_res.file_size} 字节）",
+                    item_id=item_id,
+                    detail=f"SHA256: {vendor_res.sha256}",
+                )
+                _commit_with_retry(session)
         else:
             if not old_source.is_file():
-                raise FileNotFoundError(f"本地旧合同不存在：{old_source}")
+                raise FileNotFoundError(f"本地基准文档不存在：{old_source.name}")
             shutil.copyfile(old_source, old_path)
 
         if new_is_local_vendor:
@@ -772,7 +823,110 @@ def process_policy_bundle(
                 )
                 _commit_with_retry(session)
         else:
-            storage.download(bundle.new_pdf_key, new_path)
+            if new_is_s3 and qc_obj_id:
+                cached_candidate_str = str(getattr(bundle, "qingcloud_local_path", "") or "").strip()
+                if cached_candidate_str:
+                    cached_candidate = Path(cached_candidate_str)
+                    if cached_candidate.is_file():
+                        try:
+                            cached_val = validate_pdf_file(cached_candidate, label="目标文档")
+                            cached_sha = session.scalar(select(QingcloudPdfDownloadRow.sha256).where(
+                                QingcloudPdfDownloadRow.object_identity == qc_obj_id
+                            ))
+                            if cached_val.sha256 != cached_sha:
+                                raise ValueError("青云 PDF 缓存校验和不匹配")
+                            shutil.copyfile(cached_candidate, new_path)
+                            qc_reused = True
+                            qc_saved_path = cached_candidate
+                            observed_new_pages = max(observed_new_pages, int(cached_val.page_count or 0))
+                            _upsert_qingcloud_download_record(
+                                session,
+                                job_id=job_id,
+                                bundle=bundle,
+                                local_path=cached_candidate,
+                                sha256=cached_val.sha256,
+                                page_count=cached_val.page_count,
+                                file_size=cached_val.file_size,
+                            )
+                            with _sqlite_write_guard(session):
+                                item = session.get(BatchJobItemRow, item_id)
+                                if item is not None:
+                                    item.qingcloud_object_identity = qc_obj_id
+                                    item.qingcloud_local_path = str(cached_candidate)
+                                    item.new_pdf_local_path = str(cached_candidate)
+                                    item.qingcloud_reused = 1
+                                    item.updated_at = _now()
+                                add_event(
+                                    session,
+                                    job_id,
+                                    "download",
+                                    f"{bundle.policy_no} 复用青云本地缓存目标文档（0 次 S3 下载，{cached_val.page_count} 页）",
+                                    item_id=item_id,
+                                )
+                                _commit_with_retry(session)
+                        except (OSError, PdfDownloadError, ValueError):
+                            logger.warning("invalid QingCloud PDF cache item=%s, downloading again", item_id)
+                            qc_reused = False
+                            qc_saved_path = None
+
+                if not qc_reused:
+                    _download_s3_with_retry(storage, bundle.new_pdf_key, new_path, doc_label="目标文档")
+                    new_val = require_valid_pdf_file(new_path, label="目标文档")
+                    observed_new_pages = max(observed_new_pages, int(new_val.page_count or 0))
+                    qc_dest = build_qingcloud_pdf_storage_path(
+                        Path(settings.downloaded_qingcloud_pdf_dir),
+                        yyyy=yyyy,
+                        mm=mm,
+                        dd=dd,
+                        object_identity=qc_obj_id,
+                        policy_no=bundle.policy_no,
+                    )
+                    qc_dest.parent.mkdir(parents=True, exist_ok=True)
+                    part_qc = qc_dest.with_name(f".{qc_dest.name}.{os.getpid()}.part")
+                    try:
+                        shutil.copyfile(new_path, part_qc)
+                        os.replace(part_qc, qc_dest)
+                    finally:
+                        part_qc.unlink(missing_ok=True)
+                    qc_saved_path = qc_dest
+                    _upsert_qingcloud_download_record(
+                        session,
+                        job_id=job_id,
+                        bundle=bundle,
+                        local_path=qc_dest,
+                        sha256=new_val.sha256,
+                        page_count=new_val.page_count,
+                        file_size=new_val.file_size,
+                    )
+                    with _sqlite_write_guard(session):
+                        item = session.get(BatchJobItemRow, item_id)
+                        if item is not None:
+                            item.qingcloud_object_identity = qc_obj_id
+                            item.qingcloud_local_path = str(qc_dest)
+                            item.new_pdf_local_path = str(qc_dest)
+                            item.qingcloud_reused = 0
+                            item.updated_at = _now()
+                        add_event(
+                            session,
+                            job_id,
+                            "download",
+                            f"{bundle.policy_no} 已从青云获取并缓存目标文档（{new_val.page_count} 页，{new_val.file_size} 字节）",
+                            item_id=item_id,
+                        )
+                        _commit_with_retry(session)
+            else:
+                _download_s3_with_retry(storage, bundle.new_pdf_key, new_path, doc_label="目标文档")
+                new_val = require_valid_pdf_file(new_path, label="目标文档")
+                observed_new_pages = max(observed_new_pages, int(new_val.page_count or 0))
+                with _sqlite_write_guard(session):
+                    add_event(
+                        session,
+                        job_id,
+                        "download",
+                        f"{bundle.policy_no} 已从青云获取目标文档（{new_val.page_count} 页，{new_val.file_size} 字节）",
+                        item_id=item_id,
+                    )
+                    _commit_with_retry(session)
             actual_new_path = new_path
 
         if observed_old_pages <= 0:

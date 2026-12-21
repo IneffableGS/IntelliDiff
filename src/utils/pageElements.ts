@@ -505,19 +505,28 @@ function hasUnclosedParen(text: string): boolean {
   return opens > closes;
 }
 
+export function isPersonalContractPageText(text: string): boolean {
+  const s = text || '';
+  if (isDemoIllustrationPageText(s)) return false;
+  return /个\s*人\s*保\s*险\s*合\s*同/.test(s);
+}
+
 export function isDemoIllustrationPageText(text: string): boolean {
   const s = text || '';
   return (
     /(?:【\s*利益演示\s*】|保单利益演示|投保举例|利益演示表|演示假设)/.test(s) &&
-    !/(?:个人保险合同|保险合同编号|保单合同号)/.test(s)
+    !/(?:个\s*人\s*保\s*险\s*合\s*同|保险合同编号|保单合同号)/.test(s)
   );
 }
 
-export function hasExplicitCoverRiskLabel(lines: string[]): boolean {
+export function hasExplicitCoverRiskLabel(lines: string[], onlyToubaoLabel = false): boolean {
+  const rx = onlyToubaoLabel
+    ? /(?:^|[\s|｜])投保险种(?:[：:]|\s*$)/
+    : /(?:^|[\s|｜])(?:投保险种|主险产品)(?:[：:]|\s*$)/;
   for (const raw of lines || []) {
     const line = sanitizePdfText(raw);
     if (!line || /[。？！；]/.test(line)) continue;
-    if (/(?:^|[\s|｜])(?:投保险种|主险产品)(?:[：:]|\s*$)/.test(line)) {
+    if (rx.test(line)) {
       return true;
     }
   }
@@ -570,7 +579,7 @@ function joinWrappedRiskLines(rows: Array<{ text: string; gap: number }>): strin
  * cover pages (e.g. left column: 保险合同编号/投保人姓名/被保险人姓名, right column:
  * stacked 投保险种 + product name) never interleave or truncate.
  */
-export function extractStackedRiskPlansFromItems(items: PdfTextItem[]): string[] {
+export function extractStackedRiskPlansFromItems(items: PdfTextItem[], options?: { onlyToubaoLabel?: boolean }): string[] {
   if (!items || items.length === 0) return [];
 
   const usable = items
@@ -619,14 +628,19 @@ export function extractStackedRiskPlansFromItems(items: PdfTextItem[]): string[]
       const y = cl.reduce((acc, c) => acc + c.y, 0) / cl.length;
       const h = Math.max(...cl.map((c) => c.height));
 
+      const onlyToubao = Boolean(options?.onlyToubaoLabel);
+      const inlineRx = onlyToubao
+        ? /^投保险种\s*[：:]\s*(.+)$/
+        : /^(?:投保险种|主险产品|投保产品)\s*[：:]\s*(.+)$/;
+      const stackedRx = onlyToubao ? /^投保险种[：:]?$/ : STACKED_RISK_LABEL_RE;
       // Case A: Inline "投保险种：瑞众..." within the same cluster
-      const inlineM = clText.match(/^(?:投保险种|主险产品|投保产品)\s*[：:]\s*(.+)$/);
+      const inlineM = clText.match(inlineRx);
       if (inlineM?.[1]) {
         const val = cleanRiskCandidateText(inlineM[1]);
         if (isPlausibleRiskValue(val)) return [val];
       }
 
-      if (STACKED_RISK_LABEL_RE.test(clText)) {
+      if (stackedRx.test(clText)) {
         // Check if there is an immediate right-hand value on the exact same row
         const rightCluster = clusters[ci + 1];
         if (rightCluster) {
@@ -697,20 +711,28 @@ export function extractStackedRiskPlansFromItems(items: PdfTextItem[]): string[]
  * are unavailable (e.g. plain-text tests or OCR output). Safely skips interleaved
  * left-column KV lines and supports wrapped multi-line product names.
  */
-export function extractStackedRiskPlansFromLines(lines: string[]): string[] {
+export function extractStackedRiskPlansFromLines(
+  lines: string[],
+  options?: { onlyToubaoLabel?: boolean },
+): string[] {
   if (!lines || lines.length === 0) return [];
+  const onlyToubao = Boolean(options?.onlyToubaoLabel);
+  const labelDetectRx = onlyToubao
+    ? /(?:^|[\s|｜])投保险种(?:[：:\s]|$|[\u4e00-\u9fa5])/
+    : /(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(?:[：:\s]|$|[\u4e00-\u9fa5])/;
+  const inlineRx = onlyToubao
+    ? /(?:^|[\s|｜])投保险种(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{2,}))([^\n|｜]+)$/
+    : /(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{2,}))([^\n|｜]+)$/;
 
   for (let i = 0; i < lines.length; i++) {
     const line = sanitizePdfText(lines[i]);
-    if (!/(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(?:[：:\s]|$|[\u4e00-\u9fa5])/.test(line)) {
+    if (!labelDetectRx.test(line)) {
       continue;
     }
     if (/[。？！；]/.test(line)) continue;
 
     // 1. Inline value after 投保险种[：:]? on the same line (including OCR-glued "投保险种瑞众...")
-    const inlineM = line.match(
-      /(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{2,}))([^\n|｜]+)$/
-    );
+    const inlineM = line.match(inlineRx);
     if (inlineM?.[2]) {
       const sep = inlineM[1] || '';
       const candidate = cleanRiskCandidateText(

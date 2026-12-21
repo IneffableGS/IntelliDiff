@@ -156,7 +156,8 @@ def test_qingcloud_local_batch_e2e_without_oracle(tmp_path: Path) -> None:
         assert job["source"] == "QINGCLOUD_LOCAL"
         items_by_pol = {it["policyNo"]: it for it in job["items"]}
         assert items_by_pol["POL10001"]["status"] == "SUCCESS"
-        assert items_by_pol["POL10001"]["newSourceKind"] == "LOCAL_VENDOR"
+        assert items_by_pol["POL10001"]["oldSourceKind"] == "LOCAL_VENDOR"
+        assert items_by_pol["POL10001"]["newSourceKind"] == "S3"
         assert items_by_pol["POL10002"]["status"] == "SKIPPED"
         assert items_by_pol["POL10002"]["skipReason"] == "VENDOR_PDF_NOT_FOUND"
         assert items_by_pol["POL10002"]["pairingState"] == "WAITING_PAIR"

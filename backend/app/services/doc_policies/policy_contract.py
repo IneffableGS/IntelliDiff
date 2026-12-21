@@ -1357,94 +1357,134 @@ def _join_wrapped_risk_lines(rows: list[str]) -> list[str]:
     return merged
 
 
+_PERSONAL_CONTRACT_PAGE_RE = re.compile(r"个\s*人\s*保\s*险\s*合\s*同")
+
+
+def _extract_risk_from_single_page_lines(
+    lines: list[str],
+    *,
+    only_toubao_label: bool = False,
+) -> tuple[str | None, bool]:
+    """Extract RiskName from a single page's normalized lines.
+
+    Returns (extracted_value_or_none, saw_explicit_cover_risk_label).
+    """
+    label_group = "投保险种" if only_toubao_label else "(?:投保险种|主险产品|投保产品)"
+    label_detect_re = re.compile(
+        rf"(?:^|[\s|｜]){label_group}(?:[：:\s]|$|[\u4e00-\u9fa5])"
+    )
+    inline_re = re.compile(
+        rf"(?:^|[\s|｜]){label_group}(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{{2,}}))([^\n|｜]+)$"
+    )
+    explicit_label_re = (
+        re.compile(r"(?:^|[\s|｜])投保险种(?:[：:]|\s*$)")
+        if only_toubao_label
+        else _EXPLICIT_COVER_RISK_LABEL_RE
+    )
+
+    saw_explicit = False
+    for i, line in enumerate(lines):
+        if not label_detect_re.search(line):
+            continue
+        if re.search(r"[。？！；]", line):
+            continue
+        if explicit_label_re.search(line):
+            saw_explicit = True
+
+        inline_m = inline_re.search(line)
+        if inline_m and inline_m.group(2):
+            sep = inline_m.group(1) or ""
+            candidate = _clean_risk_candidate(
+                re.split(
+                    r"(?:保险合同编号|保单号|投保人|被保险人|基本保险金额|每期保险费|保险期间|交费)",
+                    inline_m.group(2),
+                )[0]
+            )
+            sep_explicit = bool(re.search(r"[：:\s]", sep))
+            if _is_plausible_risk_value(candidate) and (
+                sep_explicit or bool(_COMPLETE_RISK_SUFFIX_RE.search(candidate))
+            ):
+                rows = [candidate]
+                if i + 1 < len(lines):
+                    next_clean = _clean_risk_candidate(lines[i + 1])
+                    if _is_plausible_risk_value(next_clean) and (
+                        _has_unclosed_paren(candidate)
+                        or bool(re.match(r"^保险(?:[（(][^）)]*[）)])?$", next_clean))
+                        or bool(re.match(r"^[（(][^）)]+[）)]$", next_clean))
+                    ):
+                        rows.append(next_clean)
+                joined = _join_wrapped_risk_lines(rows)
+                if joined:
+                    return joined[0], saw_explicit
+
+        collected: list[str] = []
+        for j in range(i + 1, min(i + 7, len(lines))):
+            raw_next = lines[j]
+            if not raw_next:
+                continue
+            if _RISK_STOP_RE.search(raw_next):
+                break
+            if _LEFT_COL_KV_PREFIX_RE.match(raw_next):
+                stripped = _clean_risk_candidate(_LEFT_COL_KV_PREFIX_RE.sub("", raw_next))
+                if _is_plausible_risk_value(stripped) and (
+                    collected or bool(_RISK_KEYWORD_RE.search(stripped)) or len(stripped) >= 6
+                ):
+                    collected.append(stripped)
+                continue
+            if re.search(r"[：:]", raw_next):
+                if collected:
+                    break
+                continue
+            if _is_plausible_risk_value(raw_next):
+                collected.append(raw_next)
+                next_peek = lines[j + 1] if j + 1 < len(lines) else ""
+                next_is_cont = (
+                    bool(re.match(r"^[）)]|^[（(][^）)]+[）)]$", next_peek))
+                    or bool(_RISK_KEYWORD_RE.search(next_peek))
+                    or bool(re.match(r"^保险(?:[（(][^）)]*[）)])?$", next_peek))
+                )
+                if (
+                    _COMPLETE_RISK_SUFFIX_RE.search(raw_next)
+                    and not _has_unclosed_paren(raw_next)
+                    and not next_is_cont
+                ):
+                    break
+            elif collected:
+                break
+        joined = _join_wrapped_risk_lines(collected)
+        if joined:
+            return joined[0], saw_explicit
+    return None, saw_explicit
+
+
 def _extract_risk_name_from_pages(
     pages: list[tuple[int, str]],
     *,
     _norm_cache: dict[int, tuple[list[str], str]] | None = None,
 ) -> tuple[str, int] | None:
+    # Pass 0: Prioritize "个人保险合同" page (typically PDF page 3) -> extract strictly below "投保险种"
+    for page_no, text in pages:
+        if _is_demo_illustration_page(text):
+            continue
+        lines, norm_text = _get_page_norm_lines(page_no, text, _norm_cache)
+        if not (_PERSONAL_CONTRACT_PAGE_RE.search(text or "") or _PERSONAL_CONTRACT_PAGE_RE.search(norm_text)):
+            continue
+        hit_val, saw_toubao = _extract_risk_from_single_page_lines(lines, only_toubao_label=True)
+        if hit_val:
+            return hit_val, page_no
+        if saw_toubao:
+            return "", page_no
+
     # Pass 1: Cover-page / two-column stacked or inline 投保险种 / 主险产品 / 投保产品
     for page_no, text in pages:
         if _is_demo_illustration_page(text):
             continue
         lines, _ = _get_page_norm_lines(page_no, text, _norm_cache)
-        saw_explicit_cover_risk_label = False
-        for i, line in enumerate(lines):
-            if not re.search(
-                r"(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(?:[：:\s]|$|[\u4e00-\u9fa5])",
-                line,
-            ):
-                continue
-            if re.search(r"[。？！；]", line):
-                continue
-            if _EXPLICIT_COVER_RISK_LABEL_RE.search(line):
-                saw_explicit_cover_risk_label = True
-
-            inline_m = re.search(
-                r"(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{2,}))([^\n|｜]+)$",
-                line,
-            )
-            if inline_m and inline_m.group(2):
-                sep = inline_m.group(1) or ""
-                candidate = _clean_risk_candidate(
-                    re.split(
-                        r"(?:保险合同编号|保单号|投保人|被保险人|基本保险金额|每期保险费|保险期间|交费)",
-                        inline_m.group(2),
-                    )[0]
-                )
-                sep_explicit = bool(re.search(r"[：:\s]", sep))
-                if _is_plausible_risk_value(candidate) and (
-                    sep_explicit or bool(_COMPLETE_RISK_SUFFIX_RE.search(candidate))
-                ):
-                    rows = [candidate]
-                    if i + 1 < len(lines):
-                        next_clean = _clean_risk_candidate(lines[i + 1])
-                        if _is_plausible_risk_value(next_clean) and (
-                            _has_unclosed_paren(candidate)
-                            or bool(re.match(r"^保险(?:[（(][^）)]*[）)])?$", next_clean))
-                            or bool(re.match(r"^[（(][^）)]+[）)]$", next_clean))
-                        ):
-                            rows.append(next_clean)
-                    joined = _join_wrapped_risk_lines(rows)
-                    if joined:
-                        return joined[0], page_no
-
-            collected: list[str] = []
-            for j in range(i + 1, min(i + 7, len(lines))):
-                raw_next = lines[j]
-                if not raw_next:
-                    continue
-                if _RISK_STOP_RE.search(raw_next):
-                    break
-                if _LEFT_COL_KV_PREFIX_RE.match(raw_next):
-                    stripped = _clean_risk_candidate(_LEFT_COL_KV_PREFIX_RE.sub("", raw_next))
-                    if _is_plausible_risk_value(stripped) and (
-                        collected or bool(_RISK_KEYWORD_RE.search(stripped)) or len(stripped) >= 6
-                    ):
-                        collected.append(stripped)
-                    continue
-                if re.search(r"[：:]", raw_next):
-                    if collected:
-                        break
-                    continue
-                if _is_plausible_risk_value(raw_next):
-                    collected.append(raw_next)
-                    next_peek = lines[j + 1] if j + 1 < len(lines) else ""
-                    next_is_cont = (
-                        bool(re.match(r"^[）)]|^[（(][^）)]+[）)]$", next_peek))
-                        or bool(_RISK_KEYWORD_RE.search(next_peek))
-                        or bool(re.match(r"^保险(?:[（(][^）)]*[）)])?$", next_peek))
-                    )
-                    if (
-                        _COMPLETE_RISK_SUFFIX_RE.search(raw_next)
-                        and not _has_unclosed_paren(raw_next)
-                        and not next_is_cont
-                    ):
-                        break
-                elif collected:
-                    break
-            joined = _join_wrapped_risk_lines(collected)
-            if joined:
-                return joined[0], page_no
+        hit_val, saw_explicit_cover_risk_label = _extract_risk_from_single_page_lines(
+            lines, only_toubao_label=False
+        )
+        if hit_val:
+            return hit_val, page_no
         if saw_explicit_cover_risk_label:
             return "", page_no
 

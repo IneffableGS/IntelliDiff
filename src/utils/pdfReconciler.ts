@@ -17,6 +17,7 @@ import {
   extractStackedRiskPlansFromLines,
   hasExplicitCoverRiskLabel,
   isDemoIllustrationPageText,
+  isPersonalContractPageText,
   sanitizePdfText,
 } from './pageElements';
 
@@ -1541,6 +1542,27 @@ function extractInsuredIdValidDateFromPages(
 function extractRiskNameFromPages(
   pages: PdfPageData[]
 ): { value: string; page: number } | null {
+  // Pass 0: Prioritize "个人保险合同" page (typically PDF page 3) -> extract strictly below "投保险种"
+  for (const p of pages) {
+    const pageText = p.fullText || p.lines.join('\n');
+    if (!isPersonalContractPageText(pageText)) {
+      continue;
+    }
+    if (p.items && p.items.length > 0) {
+      const fromItems = extractStackedRiskPlansFromItems(p.items, { onlyToubaoLabel: true });
+      if (fromItems.length > 0) {
+        return { value: fromItems[0], page: p.pageNumber };
+      }
+    }
+    const fromLines = extractStackedRiskPlansFromLines(p.lines, { onlyToubaoLabel: true });
+    if (fromLines.length > 0) {
+      return { value: fromLines[0], page: p.pageNumber };
+    }
+    if (hasExplicitCoverRiskLabel(p.lines, true)) {
+      return { value: '', page: p.pageNumber };
+    }
+  }
+
   // Pass 1: Cover-page / two-column stacked or inline 投保险种 / 主险产品 / 投保产品
   for (const p of pages) {
     const pageText = p.fullText || p.lines.join('\n');
@@ -1738,32 +1760,6 @@ function extractValueFromPdfPages(
             );
             if (pyMatch) {
               return { value: pyMatch[1].replace(/\s+/g, ''), page: p.pageNumber };
-            }
-          }
-        }
-      }
-    }
-  }
-
-  if (spec.fieldKey === 'RiskName') {
-    for (const p of pages) {
-      for (let i = 0; i < p.lines.length; i++) {
-        if (/险种名称/.test(p.lines[i])) {
-          for (let j = i + 1; j <= Math.min(i + 5, p.lines.length - 1); j++) {
-            const candidateLine = p.lines[j];
-            const riskMatch = candidateLine.match(
-              /(?:^(?:\d{4,8}|主险|附加险|险)?\s*)([^\s]+(?:终身寿险|年金保险|重大疾病保险|两全保险|意外伤害保险|医疗保险|养老年金保险|年金)(?:（[^）]+）|\([^)]+\))*)/
-            );
-            if (riskMatch) {
-              let rName = riskMatch[1].replace(/^保险(?=瑞众|华夏)/, '');
-              if (
-                !rName.endsWith('）') &&
-                j + 1 < p.lines.length &&
-                /(?:^|\s)保险（[^）]+）/.test(p.lines[j + 1].trim())
-              ) {
-                rName += p.lines[j + 1].trim().match(/(?:^|\s)(保险（[^）]+）)/)?.[1] || '';
-              }
-              return { value: rName, page: p.pageNumber };
             }
           }
         }
