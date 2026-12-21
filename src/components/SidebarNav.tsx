@@ -30,6 +30,7 @@ import {
   Info,
   Layers,
   ListChecks,
+  PanelLeftClose,
   PanelLeftOpen,
   Plus,
   ScrollText,
@@ -154,10 +155,12 @@ export const SIDEBAR_PRIMARY_CTA: SidebarNavItem = toSidebarItem(PRIMARY_CTA_ENT
 
 /**
  * Global IntelliDiff navigation inventory derived directly from the single
- * authoritative `navigationRegistry.ts` (strictly active, real-backed items).
+ * authoritative `navigationRegistry.ts` (strictly active, real-backed items;
+ * omits entries marked `hiddenInSidebar` such as `/tasks` folded into topbar drawer).
  */
-export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] =
-  ACTIVE_NAVIGATION_ENTRIES.map(toSidebarItem);
+export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] = ACTIVE_NAVIGATION_ENTRIES.filter(
+  (entry) => !entry.hiddenInSidebar
+).map(toSidebarItem);
 
 const GROUPS_STORAGE_KEY = 'intellidiff_sidebar_groups_v2';
 
@@ -664,6 +667,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                   <span className="wb-sidebar-brand-line">智核比对</span>
                   <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleCollapsed}
+                className="wb-sidebar-close-btn p-1.5 text-ink-500 hover:text-brand-700 shrink-0 focus-visible:outline-none"
+                aria-label="收起导航栏"
+                aria-expanded={true}
+                title="收起导航栏 (快捷键 [)"
+              >
+                <PanelLeftClose className="w-4 h-4 shrink-0" strokeWidth={1.75} />
               </button>
             </>
           )}
