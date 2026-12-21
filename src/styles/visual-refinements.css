@@ -1,0 +1,87 @@
+/* ============================================================================
+   Visual Refinements — Seamless Clear Liquid Glass & Deeper Architectural Ticks
+   Loaded right after src/index.css to refine tokens and login-card optics
+   without modifying the 111KB base stylesheet wholesale.
+   ============================================================================ */
+
+:root {
+  /* Deeper, refined sapphire architectural blue for all 4-corner L-shaped ticks
+     (upgraded from pale rgba(37, 99, 235, 0.42) to crisp high-contrast cobalt) */
+  --glass-tick-color: rgba(29, 78, 216, 0.78);
+}
+
+/* Deepen segmented-control glider 4-corner focus brackets to match global ticks */
+.wb-radio-group .wb-glider::before {
+  background-image:
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8)),
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8)),
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8)),
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8)),
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8)),
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8)),
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8)),
+    linear-gradient(var(--color-brand-700, #1d4ed8), var(--color-brand-700, #1d4ed8));
+}
+
+/* Login Card: eliminate perimeter white border strips / seam gaps while elevating
+   optical Clear Liquid Glass depth without reducing transparency */
+.wb-login-card {
+  position: relative;
+  border-radius: 0;
+  border: 0;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(240, 248, 255, 0.06) 55%,
+    rgba(219, 234, 254, 0.10) 100%
+  );
+  -webkit-backdrop-filter: blur(10px) saturate(1.38);
+  backdrop-filter: blur(10px) saturate(1.38);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 16px 40px -18px rgba(15, 23, 42, 0.16),
+    0 32px 72px -32px rgba(29, 78, 216, 0.14);
+}
+
+.wb-login-card[data-glass-live="true"] {
+  border: 0;
+  background: transparent;
+  /* Zero blur & zero opacity loss: pure optical vibrancy & micro-contrast over live WebGL glass */
+  -webkit-backdrop-filter: saturate(1.18) contrast(1.03);
+  backdrop-filter: saturate(1.18) contrast(1.03);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 16px 40px -18px rgba(15, 23, 42, 0.16),
+    0 32px 72px -32px rgba(29, 78, 216, 0.14);
+}
+
+/* Flush 4-corner deep sapphire L-brackets on the seamless login card */
+.wb-login-card::before {
+  inset: 0;
+  background-size:
+    9px 1.5px, 1.5px 9px,
+    9px 1.5px, 1.5px 9px,
+    9px 1.5px, 1.5px 9px,
+    9px 1.5px, 1.5px 9px;
+}
+
+/* Continuous diagonal optical crystal light-falloff (zero white seam/border) */
+.wb-login-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 0.15) 0%,
+    rgba(255, 255, 255, 0.03) 34%,
+    rgba(255, 255, 255, 0) 58%,
+    rgba(191, 219, 254, 0.09) 100%
+  );
+}
+
+.wb-login-card > * {
+  position: relative;
+  z-index: 2;
+}
