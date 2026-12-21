@@ -356,7 +356,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 enabled = bool(stored.schedule_enabled)
                 sched_time = stored.schedule_time
                 cron = time_to_cron(sched_time)
-                interval_minutes = int(getattr(stored, "schedule_interval_minutes", 60) or 60)
+                interval_minutes = int(getattr(stored, "schedule_interval_minutes", 1440) or 1440)
                 retention_days = int(getattr(stored, "file_retention_days", 7) or 0)
             _apply_schedule(enabled, cron, interval_minutes, sched_time)
             _apply_cleanup_schedule(retention_days)

@@ -280,7 +280,19 @@ export function SystemSettingsHub({
       statusBadge: scheduleEnabled ? '定时已开启' : '定时已暂停',
       badgeTone: scheduleEnabled ? 'wb-badge-brand' : '',
       summary: scheduleEnabled
-        ? `每日 ${scheduleTime} 起，每 ${scheduleIntervalMinutes} 分钟自动扫描批次`
+        ? (() => {
+            const slots = (scheduleTime || '11:30,16:30')
+              .replace(/，/g, ',')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (slots.length > 1) {
+              return `每日 ${slots.join('、')} 自动执行（共 ${slots.length} 次）`;
+            }
+            return scheduleIntervalMinutes >= 1440
+              ? `每日 ${slots[0] || '11:30'} 自动执行一次`
+              : `每日 ${slots[0] || '11:30'} 起，每 ${scheduleIntervalMinutes} 分钟自动扫描批次`;
+          })()
         : '当前仅通过批量任务页手动触发跑批',
     },
     {

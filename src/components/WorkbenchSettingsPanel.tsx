@@ -215,8 +215,8 @@ function makeDefaultSnapshot(): SettingsSnapshot {
   return {
     focusFields: defaultCoreFieldKeys(),
     scheduleEnabled: false,
-    scheduleTime: '08:00',
-    scheduleIntervalMinutes: 60,
+    scheduleTime: '11:30,16:30',
+    scheduleIntervalMinutes: 1440,
     scanPrefix: '',
     oldSourceMode: 'LOCAL_DIR',
     oldScanPrefix: '',
@@ -257,8 +257,8 @@ export function WorkbenchSettingsPanel({
   const [fieldGuardNotice, setFieldGuardNotice] = useState<string | null>(null);
 
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
-  const [scheduleTime, setScheduleTime] = useState('08:00');
-  const [scheduleIntervalMinutes, setScheduleIntervalMinutes] = useState(60);
+  const [scheduleTime, setScheduleTime] = useState('11:30,16:30');
+  const [scheduleIntervalMinutes, setScheduleIntervalMinutes] = useState(1440);
   const [scanPrefix, setScanPrefix] = useState('');
   const [oldSourceMode, setOldSourceMode] = useState<'LOCAL_DIR' | 'S3_PREFIX'>('LOCAL_DIR');
   const [oldScanPrefix, setOldScanPrefix] = useState('');
@@ -327,11 +327,11 @@ export function WorkbenchSettingsPanel({
         };
         const resolvedInterval = Math.max(
           1,
-          Math.min(1440, Number(settings.scheduleIntervalMinutes ?? 60) || 60)
+          Math.min(1440, Number(settings.scheduleIntervalMinutes ?? 1440) || 1440)
         );
         setFocusFields(settings.focusFields);
         setScheduleEnabled(settings.scheduleEnabled);
-        setScheduleTime(settings.scheduleTime || '08:00');
+        setScheduleTime(settings.scheduleTime || '11:30,16:30');
         setScheduleIntervalMinutes(resolvedInterval);
         setScanPrefix(settings.scanPrefix || '');
         setOldSourceMode(resolvedMode);
@@ -347,7 +347,7 @@ export function WorkbenchSettingsPanel({
         setSavedSnapshot({
           focusFields: [...settings.focusFields],
           scheduleEnabled: settings.scheduleEnabled,
-          scheduleTime: settings.scheduleTime || '08:00',
+          scheduleTime: settings.scheduleTime || '11:30,16:30',
           scheduleIntervalMinutes: resolvedInterval,
           scanPrefix: settings.scanPrefix || '',
           oldSourceMode: resolvedMode,
@@ -692,7 +692,7 @@ export function WorkbenchSettingsPanel({
       setSmtpPassword('');
       const resolvedInterval = Math.max(
         1,
-        Math.min(1440, Number(settings.scheduleIntervalMinutes ?? scheduleIntervalMinutes) || 60)
+        Math.min(1440, Number(settings.scheduleIntervalMinutes ?? scheduleIntervalMinutes) || 1440)
       );
       const resolvedRetention = Math.max(
         0,
@@ -704,7 +704,7 @@ export function WorkbenchSettingsPanel({
       setSavedSnapshot({
         focusFields: [...settings.focusFields],
         scheduleEnabled: settings.scheduleEnabled,
-        scheduleTime: settings.scheduleTime || '08:00',
+        scheduleTime: settings.scheduleTime || '11:30,16:30',
         scheduleIntervalMinutes: resolvedInterval,
         scanPrefix: settings.scanPrefix || '',
         oldSourceMode: resolvedMode,
