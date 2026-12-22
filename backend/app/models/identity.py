@@ -8,10 +8,11 @@ from app.models.records import Base
 
 class UserRow(Base):
     __tablename__ = "users"
-    __table_args__ = {"comment": "系统账号（含所属单位与 4 角色 RBAC）"}
+    __table_args__ = {"comment": "系统账号（含绑定邮箱、所属单位与 4 角色 RBAC）"}
 
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, comment="登录账号")
+    email: Mapped[str] = mapped_column(String(200), unique=True, nullable=False, comment="绑定邮箱")
     password_hash: Mapped[str] = mapped_column(String(200), nullable=False, comment="密码哈希")
     role: Mapped[str] = mapped_column(
         String(32),

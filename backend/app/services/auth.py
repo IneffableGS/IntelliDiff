@@ -1,8 +1,9 @@
-"""Authentication, 4-role RBAC (admin/reviewer/auditor/viewer), organization unit, independent Service Account, Cookie/CSRF & login rate-limiting (ADR-01 / Track S1)."""
+"""Authentication, 4-role RBAC (admin/reviewer/auditor/viewer), mandatory email binding, organization unit, independent Service Account, Cookie/CSRF & login rate-limiting (ADR-01 / Track S1)."""
 
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import threading
 import time
@@ -11,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, Request
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session
@@ -20,6 +21,11 @@ from app.services.rbac_policy import SESSION_COOKIE_NAME, VALID_ROLES
 from app.services.records import ApiError
 
 _ITERATIONS = 120_000
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+DEFAULT_ORG_NAME = "总公司"
+DEFAULT_ADMIN_EMAIL = "linbowen@ruiinsurance.com"
+DEFAULT_EMAIL_DOMAIN = "ruiinsurance.com"
+
 _ALLOWED_SERVICE_SCOPES = frozenset(
     {
         "health:read",
@@ -88,9 +94,6 @@ def _hash_service_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-DEFAULT_ORG_NAME = "总公司"
-
-
 def normalize_org_name(org_name: str | None, *, default: str = DEFAULT_ORG_NAME) -> str:
     cleaned = (org_name or "").strip()
     if not cleaned:
@@ -100,10 +103,28 @@ def normalize_org_name(org_name: str | None, *, default: str = DEFAULT_ORG_NAME)
     return cleaned
 
 
+def normalize_email(email: str | None) -> str:
+    cleaned = (email or "").strip().lower()
+    if not cleaned or len(cleaned) > 200 or not _EMAIL_RE.match(cleaned):
+        raise ApiError(400, "validation_error", "请填写有效的绑定邮箱")
+    return cleaned
+
+
+def _fallback_email_for_username(username: str) -> str:
+    cleaned = (username or "").strip().lower()
+    if cleaned == "linbowen":
+        return DEFAULT_ADMIN_EMAIL
+    if _EMAIL_RE.match(cleaned):
+        return cleaned
+    safe_local = re.sub(r"[^a-z0-9._+-]", "", cleaned) or "user"
+    return f"{safe_local}@{DEFAULT_EMAIL_DOMAIN}"
+
+
 def serialize_user(row: UserRow) -> dict[str, Any]:
     return {
         "id": row.id,
         "username": row.username,
+        "email": (getattr(row, "email", "") or "").strip(),
         "role": row.role,
         "orgName": (row.org_name or "").strip() or DEFAULT_ORG_NAME,
         "isActive": bool(getattr(row, "is_active", True)),
@@ -115,6 +136,7 @@ def ensure_user(
     username: str,
     password: str,
     *,
+    email: str | None = None,
     role: str = "viewer",
     org_name: str = DEFAULT_ORG_NAME,
 ) -> UserRow:
@@ -122,11 +144,16 @@ def ensure_user(
     if norm_role not in VALID_ROLES:
         raise ApiError(400, "validation_error", f"角色必须为 {' / '.join(sorted(VALID_ROLES))} 之一")
     norm_org = normalize_org_name(org_name)
+    norm_email = normalize_email(email) if email is not None else _fallback_email_for_username(username)
     existing = session.scalar(select(UserRow).where(UserRow.username == username))
     if existing:
+        if not (getattr(existing, "email", "") or "").strip():
+            existing.email = norm_email
+            session.flush()
         return existing
     user = UserRow(
         username=username,
+        email=norm_email,
         password_hash=hash_password(password),
         role=norm_role,
         org_name=norm_org,
@@ -142,12 +169,14 @@ def ensure_bootstrap_admin(
     *,
     username: str,
     password: str,
+    email: str = DEFAULT_ADMIN_EMAIL,
     org_name: str = DEFAULT_ORG_NAME,
 ) -> None:
     username = username.strip()
     if not username:
         return
     norm_org = normalize_org_name(org_name)
+    norm_email = normalize_email(email or _fallback_email_for_username(username))
     existing = session.scalar(select(UserRow).where(UserRow.username == username))
     if existing is not None:
         changed = False
@@ -161,6 +190,14 @@ def ensure_bootstrap_admin(
         if not (existing.org_name or "").strip() or (username == "linbowen" and existing.org_name != norm_org):
             existing.org_name = norm_org
             changed = True
+        current_email = (getattr(existing, "email", "") or "").strip().lower()
+        if not current_email or (username == "linbowen" and current_email != norm_email):
+            email_owner = session.scalar(
+                select(UserRow.id).where(func.lower(UserRow.email) == norm_email, UserRow.id != existing.id).limit(1)
+            )
+            if email_owner is None:
+                existing.email = norm_email
+                changed = True
         if not getattr(existing, "is_active", True):
             existing.is_active = True
             changed = True
@@ -169,7 +206,7 @@ def ensure_bootstrap_admin(
         return
     if not password:
         return
-    ensure_user(session, username, password, role="admin", org_name=norm_org)
+    ensure_user(session, username, password, email=norm_email, role="admin", org_name=norm_org)
 
 
 def list_users(session: Session) -> list[dict[str, Any]]:
@@ -182,21 +219,27 @@ def create_user(
     *,
     username: str,
     password: str,
+    email: str,
     role: str = "viewer",
     org_name: str = DEFAULT_ORG_NAME,
 ) -> dict[str, Any]:
     cleaned = username.strip()
     if not cleaned or len(password) < 8:
         raise ApiError(400, "validation_error", "账号不能为空且密码长度不少于 8 位")
+    norm_email = normalize_email(email)
     norm_role = (role or "viewer").strip().lower()
     if norm_role not in VALID_ROLES:
         raise ApiError(400, "validation_error", "角色必须为 viewer / reviewer / auditor / admin")
     norm_org = normalize_org_name(org_name)
     existing = session.scalar(select(UserRow).where(UserRow.username == cleaned))
     if existing is not None:
-        raise ApiError(409, "conflict", f"用户 {cleaned} 已存在")
+        raise ApiError(409, "conflict", f"账号 {cleaned} 已存在")
+    existing_email = session.scalar(select(UserRow).where(func.lower(UserRow.email) == norm_email))
+    if existing_email is not None:
+        raise ApiError(409, "conflict", f"邮箱 {norm_email} 已被其他账号绑定")
     row = UserRow(
         username=cleaned,
+        email=norm_email,
         password_hash=hash_password(password),
         role=norm_role,
         org_name=norm_org,
@@ -211,6 +254,7 @@ def update_user(
     session: Session,
     *,
     username: str,
+    email: str | None = None,
     role: str | None = None,
     org_name: str | None = None,
     is_active: bool | None = None,
@@ -219,7 +263,7 @@ def update_user(
     cleaned = (username or "").strip()
     row = session.scalar(select(UserRow).where(UserRow.username == cleaned))
     if row is None:
-        raise ApiError(404, "not_found", f"未找到用户 {cleaned}")
+        raise ApiError(404, "not_found", f"未找到账号 {cleaned}")
 
     next_role = row.role
     if role is not None:
@@ -241,6 +285,15 @@ def update_user(
         )
         if other_admin is None:
             raise ApiError(400, "validation_error", "系统至少需保留一名启用状态的管理员账号")
+
+    if email is not None:
+        norm_email = normalize_email(email)
+        conflict = session.scalar(
+            select(UserRow.id).where(func.lower(UserRow.email) == norm_email, UserRow.id != row.id).limit(1)
+        )
+        if conflict is not None:
+            raise ApiError(409, "conflict", f"邮箱 {norm_email} 已被其他账号绑定")
+        row.email = norm_email
 
     row.role = next_role
     row.is_active = next_active
@@ -354,7 +407,14 @@ def revoke_service_account(session: Session, account_id: str) -> dict[str, Any] 
 def login(session: Session, username: str, password: str, *, client_ip: str = "unknown") -> dict[str, Any]:
     cleaned = username.strip()
     _check_login_rate_limit(cleaned, client_ip)
-    user = session.scalar(select(UserRow).where(UserRow.username == cleaned))
+    user = session.scalar(
+        select(UserRow).where(
+            or_(
+                UserRow.username == cleaned,
+                func.lower(UserRow.email) == cleaned.lower(),
+            )
+        )
+    )
     if user is None or not verify_password(password, user.password_hash):
         _record_login_failure(cleaned, client_ip)
         raise ApiError(401, "unauthenticated", "账号或密码不正确")
@@ -375,6 +435,7 @@ def login(session: Session, username: str, password: str, *, client_ip: str = "u
         "token": token,
         "csrfToken": csrf_token,
         "username": user.username,
+        "email": (getattr(user, "email", "") or "").strip(),
         "role": user.role,
         "orgName": (user.org_name or "").strip() or DEFAULT_ORG_NAME,
     }
@@ -432,6 +493,7 @@ def authenticate_request(request: Request, session: Session) -> dict[str, Any] |
                 "actorId": str(user.id),
                 "actorName": user.username,
                 "username": user.username,
+                "email": (getattr(user, "email", "") or "").strip(),
                 "role": user.role,
                 "orgName": (user.org_name or "").strip() or DEFAULT_ORG_NAME,
                 "authMethod": "cookie",
@@ -462,6 +524,7 @@ def authenticate_request(request: Request, session: Session) -> dict[str, Any] |
                 "actorId": str(user.id),
                 "actorName": user.username,
                 "username": user.username,
+                "email": (getattr(user, "email", "") or "").strip(),
                 "role": user.role,
                 "orgName": (user.org_name or "").strip() or DEFAULT_ORG_NAME,
                 "authMethod": "bearer",
