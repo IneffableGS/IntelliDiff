@@ -13,6 +13,7 @@ export interface AuthSession {
   token: string;
   username: string;
   role: string;
+  orgName?: string;
 }
 
 export interface OperatorIdentity {
@@ -124,6 +125,7 @@ export function getStoredAuthSession(): AuthSession | null {
       token: '',
       username: parsed.username,
       role: parsed.role || 'viewer',
+      orgName: parsed.orgName || '总公司',
     };
   } catch {
     return null;
@@ -139,7 +141,7 @@ export function saveAuthSession(session: AuthSession): void {
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.setItem(
       AUTH_USER_KEY,
-      JSON.stringify({ username: session.username, role: session.role })
+      JSON.stringify({ username: session.username, role: session.role, orgName: session.orgName || '总公司' })
     );
   } catch {
     // ignore storage errors

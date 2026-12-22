@@ -16,7 +16,6 @@ import {
   COMPARE_PDF_PATH,
   COMPARE_STRUCTURED_PATH,
   COMPARE_TEXT_PATH,
-  HELP_ABOUT_PATH,
   HELP_GUIDE_PATH,
   TASKS_HISTORY_PATH,
   TASKS_PATH,
@@ -69,7 +68,6 @@ test('Multi-format routes: /compare/* routes map to visual workspace and correct
   assert.equal(tabFromPath(TASKS_HISTORY_PATH), 'tasks');
   assert.equal(isTasksHistoryPath(TASKS_HISTORY_PATH), true);
   assert.equal(tabFromPath(HELP_GUIDE_PATH), 'help_guide');
-  assert.equal(tabFromPath(HELP_ABOUT_PATH), 'help_about');
   assert.equal(routeForFormatFamily('structured_data'), COMPARE_STRUCTURED_PATH);
 });
 

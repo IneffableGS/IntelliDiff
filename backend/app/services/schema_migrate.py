@@ -48,6 +48,8 @@ _SQLITE_COLUMNS: list[tuple[str, str, str]] = [
     ("workbench_settings", "old_source_mode", "VARCHAR(32) NOT NULL DEFAULT 'LOCAL_DIR'"),
     ("workbench_settings", "old_scan_prefix", "VARCHAR(300) NOT NULL DEFAULT ''"),
     ("workbench_settings", "file_retention_days", "INTEGER NOT NULL DEFAULT 7"),
+    ("users", "org_name", "VARCHAR(120) NOT NULL DEFAULT '总公司'"),
+    ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
 ]
 
 _MYSQL_COLUMNS: list[tuple[str, str, str]] = [
@@ -93,6 +95,8 @@ _MYSQL_COLUMNS: list[tuple[str, str, str]] = [
     ("workbench_settings", "old_source_mode", "VARCHAR(32) NOT NULL DEFAULT 'LOCAL_DIR'"),
     ("workbench_settings", "old_scan_prefix", "VARCHAR(300) NOT NULL DEFAULT ''"),
     ("workbench_settings", "file_retention_days", "INT NOT NULL DEFAULT 7"),
+    ("users", "org_name", "VARCHAR(120) NOT NULL DEFAULT '总公司'"),
+    ("users", "is_active", "TINYINT(1) NOT NULL DEFAULT 1"),
 ]
 
 REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
@@ -114,6 +118,7 @@ REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("audit_logs", "ix_audit_logs_created_at", "created_at"),
     ("audit_logs", "ix_audit_logs_action", "action"),
     ("roadmap_entries", "ix_roadmap_entries_entry_date", "entry_date"),
+    ("users", "ix_users_org_name", "org_name"),
 )
 
 _JSON_BACKFILL_DEFAULTS: tuple[tuple[str, str, str], ...] = (
