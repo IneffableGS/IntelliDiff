@@ -5,6 +5,7 @@ and deliver them via SMTP to chosen users and/or RBAC roles (using each user's m
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from datetime import datetime, timezone
 from typing import Any
@@ -34,6 +35,58 @@ ROLE_LABELS_ZH: dict[str, str] = {
 }
 
 ROLE_ORDER: tuple[str, ...] = ("admin", "reviewer", "auditor", "viewer")
+
+ALLOWED_EXTRA_EMAIL_DOMAIN = "@ruiinsurance.com"
+_EXTRA_CORP_EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@ruiinsurance\.com$")
+_EXTRA_EMAIL_SPLIT_RE = re.compile(r"[,;，；\s]+")
+MAX_EXTRA_EMAILS = 50
+
+
+def validate_extra_emails(raw_emails: list[str] | str | None) -> list[str]:
+    """Validate optional ad-hoc corporate emails strictly restricted to @ruiinsurance.com."""
+    if raw_emails is None:
+        return []
+    tokens: list[str] = []
+    if isinstance(raw_emails, str):
+        tokens = [tok for tok in _EXTRA_EMAIL_SPLIT_RE.split(raw_emails.strip()) if tok]
+    elif isinstance(raw_emails, list):
+        for item in raw_emails:
+            if not isinstance(item, str):
+                raise ApiError(400, "validation_error", "临时邮箱列表项必须为字符串")
+            tokens.extend(tok for tok in _EXTRA_EMAIL_SPLIT_RE.split(item.strip()) if tok)
+    else:
+        raise ApiError(400, "validation_error", "extraEmails 必须为邮箱数组或字符串")
+
+    if not tokens:
+        return []
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    invalid: list[str] = []
+    for raw in tokens:
+        em = raw.strip().lower()
+        if not em:
+            continue
+        if len(em) > 200 or not _EXTRA_CORP_EMAIL_RE.fullmatch(em):
+            invalid.append(raw.strip()[:80])
+            continue
+        if em not in seen:
+            seen.add(em)
+            cleaned.append(em)
+
+    if invalid:
+        raise ApiError(
+            400,
+            "validation_error",
+            f"仅支持企业邮箱（{ALLOWED_EXTRA_EMAIL_DOMAIN}）临时推送，以下邮箱无效或非企业域名：{', '.join(invalid[:10])}",
+        )
+    if len(cleaned) > MAX_EXTRA_EMAILS:
+        raise ApiError(
+            400,
+            "validation_error",
+            f"单次最多填写 {MAX_EXTRA_EMAILS} 个临时企业邮箱",
+        )
+    return cleaned
 
 VERDICT_LABELS_ZH: dict[str, str] = {
     "PASS": "通过",
@@ -70,7 +123,7 @@ def serialize_push_log(row: ReportPushLogRow) -> dict[str, Any]:
     }
 
 
-def list_push_recipients(session: Session) -> dict[str, Any]:
+def list_push_recipients(session: Session, *, is_admin: bool = False) -> dict[str, Any]:
     """List active users with bound emails and per-role summary counts for selective report push."""
     rows = list(
         session.scalars(
@@ -109,6 +162,8 @@ def list_push_recipients(session: Session) -> dict[str, Any]:
         "users": users,
         "roles": roles,
         "totalActiveUsers": len(users),
+        "canUseExtraEmails": bool(is_admin),
+        "allowedExtraEmailDomain": ALLOWED_EXTRA_EMAIL_DOMAIN,
     }
 
 
@@ -117,8 +172,10 @@ def resolve_target_recipients(
     *,
     target_roles: list[str] | None = None,
     target_usernames: list[str] | None = None,
-) -> tuple[list[str], list[str], list[dict[str, Any]]]:
-    """Resolve union of selected roles and selected usernames into deduplicated active recipients."""
+    extra_emails: list[str] | str | None = None,
+    is_admin: bool = False,
+) -> tuple[list[str], list[str], list[str], list[dict[str, Any]]]:
+    """Resolve union of selected roles, selected usernames, and (admin-only) @ruiinsurance.com temp emails."""
     clean_roles: list[str] = []
     for raw_r in target_roles or []:
         r = str(raw_r or "").strip().lower()
@@ -135,8 +192,16 @@ def resolve_target_recipients(
         if u and u not in clean_usernames:
             clean_usernames.append(u)
 
-    if not clean_roles and not clean_usernames:
-        raise ApiError(400, "validation_error", "请至少选择一位接收人员或一个接收角色")
+    has_raw_extra = bool(
+        (isinstance(extra_emails, str) and extra_emails.strip())
+        or (isinstance(extra_emails, list) and any(str(x or "").strip() for x in extra_emails))
+    )
+    if has_raw_extra and not is_admin:
+        raise ApiError(403, "forbidden", "仅限管理员可使用临时企业邮箱推送")
+    clean_extra_emails = validate_extra_emails(extra_emails) if is_admin else []
+
+    if not clean_roles and not clean_usernames and not clean_extra_emails:
+        raise ApiError(400, "validation_error", "请至少选择一位接收人员、一个接收角色或填写临时企业邮箱")
 
     rows = list(
         session.scalars(
@@ -173,13 +238,27 @@ def resolve_target_recipients(
             }
         )
 
+    for em in clean_extra_emails:
+        if em in seen_emails:
+            continue
+        seen_emails.add(em)
+        resolved.append(
+            {
+                "username": "临时邮箱",
+                "email": em,
+                "role": "temp_email",
+                "orgName": "企业邮箱（临时）",
+                "matchedBy": "extra_email",
+            }
+        )
+
     if not resolved:
         raise ApiError(
             400,
             "validation_error",
             "所选角色或人员下暂无启用且已绑定有效邮箱的接收账号",
         )
-    return clean_roles, clean_usernames, resolved
+    return clean_roles, clean_usernames, clean_extra_emails, resolved
 
 
 def _build_verification_reports_payload(
@@ -336,6 +415,8 @@ def push_comparison_reports(
     report_ids: list[str],
     target_roles: list[str] | None = None,
     target_usernames: list[str] | None = None,
+    extra_emails: list[str] | str | None = None,
+    is_admin: bool = False,
     report_format: str | None = None,
     custom_subject: str | None = None,
     note: str | None = None,
@@ -358,10 +439,12 @@ def push_comparison_reports(
             f"当前报告类型不支持格式 {fmt}，可选：{' / '.join(sorted(allowed_formats))}",
         )
 
-    clean_roles, clean_usernames, resolved_recipients = resolve_target_recipients(
+    clean_roles, clean_usernames, clean_extra_emails, resolved_recipients = resolve_target_recipients(
         session,
         target_roles=target_roles,
         target_usernames=target_usernames,
+        extra_emails=extra_emails,
+        is_admin=is_admin,
     )
 
     if rtype == "verification_record":
@@ -392,6 +475,8 @@ def push_comparison_reports(
         target_desc_bits.append("角色：" + "、".join(role_names))
     if clean_usernames:
         target_desc_bits.append("指定账号：" + "、".join(clean_usernames))
+    if clean_extra_emails:
+        target_desc_bits.append("临时企业邮箱：" + "、".join(clean_extra_emails))
     body_parts.extend(
         [
             "",
@@ -468,13 +553,24 @@ def push_comparison_reports(
             outbox_row.lease_owner = "report-push-sync"
             outbox_row.attempt_count = int(outbox_row.attempt_count or 0) + 1
             session.flush()
+            captured_error: list[BaseException] = []
+
+            def _send_once(_r: Any) -> None:
+                try:
+                    send_smtp_mail(**mail_kwargs)
+                except BaseException as exc:
+                    captured_error.append(exc)
+                    raise
+
             res = deliver_outbox_item(
                 session,
                 outbox_row.id,
                 worker_id="report-push-sync",
-                sender_fn=lambda _r: send_smtp_mail(**mail_kwargs),
+                sender_fn=_send_once,
             )
             if not res.get("delivered"):
+                if captured_error and isinstance(captured_error[0], ApiError):
+                    raise captured_error[0]
                 raise RuntimeError(str(res.get("error") or "SMTP 推送失败"))
         else:
             send_smtp_mail(**mail_kwargs)
@@ -494,6 +590,7 @@ def push_comparison_reports(
                 "recipientCount": len(recipient_emails),
                 "targetRoles": clean_roles,
                 "targetUsernames": clean_usernames,
+                "extraEmails": clean_extra_emails,
                 "error": log_row.error_message,
             },
         )
@@ -515,6 +612,7 @@ def push_comparison_reports(
                 "recipientCount": len(recipient_emails),
                 "targetRoles": clean_roles,
                 "targetUsernames": clean_usernames,
+                "extraEmails": clean_extra_emails,
                 "error": log_row.error_message,
             },
         )
@@ -535,6 +633,7 @@ def push_comparison_reports(
             "recipientCount": len(recipient_emails),
             "targetRoles": clean_roles,
             "targetUsernames": clean_usernames,
+            "extraEmails": clean_extra_emails,
             "format": fmt,
             "subject": subject[:200],
         },

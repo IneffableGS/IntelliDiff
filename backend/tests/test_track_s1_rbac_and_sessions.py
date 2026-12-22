@@ -348,6 +348,26 @@ def test_cookie_httponly_samesite_csrf_and_session_revocation(tmp_path: Path, mo
             json={"isActive": False},
         ).status_code == 400
 
+        # Single active admin policy: cannot create a second admin or promote another account to admin
+        r_dup_admin = client.post(
+            "/api/v1/auth/users",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={
+                "username": "second_admin",
+                "email": "second_admin@ruiinsurance.com",
+                "password": "SecondAdmin!2026",
+                "role": "admin",
+                "orgName": "总公司",
+            },
+        )
+        assert r_dup_admin.status_code == 409
+        r_promote = client.patch(
+            "/api/v1/auth/users/u_new",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={"role": "admin"},
+        )
+        assert r_promote.status_code == 409
+
         # Login via bound email (case-insensitive) succeeds
         user_client = TestClient(app)
         r_email_login = user_client.post(
@@ -697,3 +717,91 @@ def test_selective_report_push_dedup_validation_and_audit_log(
         with app.state.session_factory() as sess:
             statuses = [r.status for r in sess.scalars(select(ReportPushLogRow).order_by(ReportPushLogRow.created_at.asc())).all()]
         assert statuses == ["SENT", "FAILED"]
+
+        # DNS ApiError raised inside outbox delivery is preserved verbatim (not double-wrapped)
+        from app.services.records import ApiError
+
+        def _dns_fail(**_kw):
+            raise ApiError(502, "smtp_dns_error", "无法解析 SMTP 主机「smtp.test.local:587」")
+
+        monkeypatch.setattr(rp_svc, "send_smtp_mail", _dns_fail)
+        r_dns = client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={
+                "reportType": "verification_record",
+                "reportIds": ["VR-20261222-ABCDEF"],
+                "targetUsernames": ["rev_push"],
+                "reportFormat": "summary",
+            },
+        )
+        assert r_dns.status_code == 502
+        err = r_dns.json()["error"]
+        assert err["code"] == "smtp_dns_error"
+        assert "smtp.test.local:587" in err["message"]
+
+        # Admin-only @ruiinsurance.com temporary email push
+        monkeypatch.setattr(rp_svc, "send_smtp_mail", lambda **kw: sent_mails.append(kw))
+        sent_mails.clear()
+
+        rec_admin = client.get("/api/v1/report-pushes/recipients").json()["data"]
+        assert rec_admin["canUseExtraEmails"] is True
+        assert rec_admin["allowedExtraEmailDomain"] == "@ruiinsurance.com"
+
+        # Non-@ruiinsurance.com / spoofed / invalid domains MUST be rejected with 400 (no mail sent)
+        for bad_emails in (
+            ["external@gmail.com"],
+            ["valid@ruiinsurance.com", "evil@notruiinsurance.com"],
+            ["a@sub.ruiinsurance.com"],
+            ["a@ruiinsurance.com.evil.com"],
+            ["not-an-email"],
+        ):
+            r_bad = client.post(
+                "/api/v1/report-pushes",
+                headers={CSRF_HEADER_NAME: csrf},
+                json={
+                    "reportType": "verification_record",
+                    "reportIds": ["VR-20261222-ABCDEF"],
+                    "extraEmails": bad_emails,
+                    "reportFormat": "summary",
+                },
+            )
+            assert r_bad.status_code == 400, (bad_emails, r_bad.text)
+        assert len(sent_mails) == 0
+
+        # Valid corporate-only temp emails succeed and deduplicate against existing system user
+        r_temp = client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={
+                "reportType": "verification_record",
+                "reportIds": ["VR-20261222-ABCDEF"],
+                "targetUsernames": ["rev_push"],
+                "extraEmails": ["TEMP_USER@RUIINSURANCE.COM", "rev_push@ruiinsurance.com"],
+                "reportFormat": "summary",
+            },
+        )
+        assert r_temp.status_code == 201, r_temp.text
+        assert r_temp.json()["data"]["recipientCount"] == 2
+        assert set(sent_mails[0]["recipients"]) == {"rev_push@ruiinsurance.com", "temp_user@ruiinsurance.com"}
+
+        # Reviewer MUST NOT be allowed to use extraEmails (403)
+        rev_client = TestClient(app)
+        assert rev_client.post(
+            "/api/v1/auth/login",
+            json={"username": "rev_push", "password": "ReviewerPass!2026"},
+        ).status_code == 200
+        rev_csrf = rev_client.cookies.get(CSRF_COOKIE_NAME)
+        rec_rev = rev_client.get("/api/v1/report-pushes/recipients").json()["data"]
+        assert rec_rev["canUseExtraEmails"] is False
+        r_rev_extra = rev_client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: rev_csrf},
+            json={
+                "reportType": "verification_record",
+                "reportIds": ["VR-20261222-ABCDEF"],
+                "extraEmails": ["anyone@ruiinsurance.com"],
+                "reportFormat": "summary",
+            },
+        )
+        assert r_rev_extra.status_code == 403

@@ -196,3 +196,59 @@ def test_resolve_mail_from_prefers_username():
 
     assert resolve_mail_from(username="ops@example.com", mail_from="") == "ops@example.com"
     assert resolve_mail_from(username="ops@example.com", mail_from="legacy@example.com") == "ops@example.com"
+
+
+def test_normalize_smtp_host_cleans_scheme_port_and_invisible_spaces():
+    from app.services.alert_notify import normalize_smtp_host
+
+    assert normalize_smtp_host("  smtp://mail.corp.local:465/  ") == "mail.corp.local"
+    assert normalize_smtp_host("smtps://smtp.corp.local\u3000") == "smtp.corp.local"
+    assert normalize_smtp_host("10.0.1.25:587") == "10.0.1.25"
+    assert normalize_smtp_host("[::1]:465") == "::1"
+    assert normalize_smtp_host("2001:db8::1") == "2001:db8::1"
+    assert normalize_smtp_host("  \u200b ") == ""
+
+
+def test_send_smtp_mail_normalizes_host_and_reports_dns_error_clearly():
+    import socket
+
+    import pytest
+
+    from app.services.records import ApiError
+
+    with patch("app.services.alert_notify.smtplib.SMTP_SSL") as smtp_ssl_cls:
+        server = MagicMock()
+        smtp_ssl_cls.return_value.__enter__.return_value = server
+        send_smtp_mail(
+            host="smtps://smtp.example.com:465/",
+            port=465,
+            use_tls=True,
+            username="notify@example.com",
+            password="p",
+            mail_from="notify@example.com",
+            recipients=["to@example.com"],
+            subject="主题",
+            body="正文",
+        )
+        assert smtp_ssl_cls.call_args.args[0] == "smtp.example.com"
+
+    with patch(
+        "app.services.alert_notify.smtplib.SMTP_SSL",
+        side_effect=socket.gaierror(-2, "Name or service not known"),
+    ):
+        with pytest.raises(ApiError) as exc_info:
+            send_smtp_mail(
+                host="smtp.unreachable.invalid",
+                port=465,
+                use_tls=True,
+                username="notify@example.com",
+                password="p",
+                mail_from="notify@example.com",
+                recipients=["to@example.com"],
+                subject="主题",
+                body="正文",
+            )
+        assert exc_info.value.status_code == 502
+        assert exc_info.value.code == "smtp_dns_error"
+        assert "smtp.unreachable.invalid:465" in exc_info.value.message
+        assert "DNS" in exc_info.value.message

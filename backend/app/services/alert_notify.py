@@ -3,10 +3,12 @@ from __future__ import annotations
 import logging
 import re
 import smtplib
+import socket
 import ssl
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -25,6 +27,40 @@ from app.services.workbench_settings import (
 logger = logging.getLogger(__name__)
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_INVISIBLE_WS = re.compile(r"[\s\u3000\u200b\u200c\u200d\ufeff]+")
+
+
+def normalize_smtp_host(raw_host: str | None) -> str:
+    """Clean pasted SMTP host strings without altering valid hostnames or IPv4/IPv6 literals."""
+    cleaned = _INVISIBLE_WS.sub("", str(raw_host or ""))
+    if not cleaned:
+        return ""
+    if "://" in cleaned:
+        parsed = urlsplit(cleaned)
+        if parsed.hostname:
+            return parsed.hostname
+    # Strip trailing path/query if pasted without scheme (e.g. smtp.corp.com/relay)
+    cleaned = re.split(r"[/?#]", cleaned, maxsplit=1)[0]
+    if cleaned.startswith("["):
+        end = cleaned.find("]")
+        if end != -1:
+            return cleaned[1:end]
+    # Strip single trailing :port suffix for plain hostnames/IPv4 (preserve multi-colon IPv6 literals)
+    if cleaned.count(":") == 1:
+        host_part, port_part = cleaned.rsplit(":", 1)
+        if host_part and port_part.isdigit():
+            cleaned = host_part
+    return cleaned
+
+
+def _format_smtp_dns_error(host: str, port: int, exc: socket.gaierror) -> ApiError:
+    return ApiError(
+        502,
+        "smtp_dns_error",
+        f"无法解析 SMTP 主机「{host}:{port}」（{exc}）。"
+        "请前往「系统设置 → 通知与告警」确认 SMTP 主机名或 IP 正确（勿包含协议或端口），"
+        "并检查服务器 DNS（/etc/resolv.conf）或 /etc/hosts 解析。",
+    )
 
 LEVEL_LABELS = {
     "P1": "紧急",
@@ -74,7 +110,8 @@ def send_smtp_mail(
     attachments: list[dict[str, Any]] | None = None,
     message_id: str | None = None,
 ) -> None:
-    if not host.strip():
+    cleaned_host = normalize_smtp_host(host)
+    if not cleaned_host:
         raise ApiError(400, "validation_error", "请填写 SMTP 主机")
     if not recipients:
         raise ApiError(400, "validation_error", "请至少添加一个收件人")
@@ -118,19 +155,22 @@ def send_smtp_mail(
 
     raw = message.as_bytes()
     context = ssl.create_default_context()
-    if port == 465:
-        with smtplib.SMTP_SSL(host.strip(), port, context=context, timeout=30) as server:
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(cleaned_host, port, context=context, timeout=30) as server:
+                if username:
+                    server.login(username, password)
+                server.sendmail(resolved_from, recipients, raw)
+            return
+
+        with smtplib.SMTP(cleaned_host, port, timeout=30) as server:
+            if use_tls:
+                server.starttls(context=context)
             if username:
                 server.login(username, password)
             server.sendmail(resolved_from, recipients, raw)
-        return
-
-    with smtplib.SMTP(host.strip(), port, timeout=30) as server:
-        if use_tls:
-            server.starttls(context=context)
-        if username:
-            server.login(username, password)
-        server.sendmail(resolved_from, recipients, raw)
+    except socket.gaierror as exc:
+        raise _format_smtp_dns_error(cleaned_host, port, exc) from exc
 
 
 def build_alert_message(

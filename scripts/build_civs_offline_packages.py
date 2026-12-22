@@ -501,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
                 "docs/mysql-migration-v2.2-users-email-report-push.sql",
             ],
             "rollbackSql": "docs/mysql-migration-v3-rollback.sql",
-            "gateRequired": "Gate B DBA readonly SQL + approval required before executing alembic upgrade on production MySQL. For v2.1 (20261222_0010) and v2.2 (20261222_0011), prefer pre-upgrade mysqldump restore for rollback.",
+            "gateRequired": "Gate B DBA readonly SQL + approval required before executing alembic upgrade on production MySQL. Verify workbench_settings.schedule_time is VARCHAR(64) (run mysql-migration-v3.sql section 6b if still VARCHAR(5)) and verify only one active admin account exists (linbowen). For v2.1 (20261222_0010) and v2.2 (20261222_0011), prefer pre-upgrade mysqldump restore for rollback.",
             "externalDatabases": "NEVER run IntelliDiff Alembic migrations against external Oracle or external MySQL business databases.",
         },
         "newEnvVarsToReview": [

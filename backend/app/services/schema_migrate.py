@@ -379,6 +379,16 @@ def validate_deployed_schema(engine: Engine) -> None:
             missing.extend(f"{table.name}.{col.name}" for col in table.columns if col.name not in columns)
         if missing:
             raise RuntimeError(f"数据库结构缺少运行所需对象，请联系 DBA：{', '.join(missing[:20])}")
+        if engine.dialect.name == "mysql" and "workbench_settings" in tables:
+            ws_cols = {col["name"]: col for col in insp.get_columns("workbench_settings")}
+            st_col = ws_cols.get("schedule_time")
+            st_len = getattr(st_col["type"], "length", None) if st_col else None
+            if st_len is not None and st_len < 64:
+                raise RuntimeError(
+                    f"数据库结构列长度不足，请联系 DBA 扩展：workbench_settings.schedule_time "
+                    f"当前长度 {st_len}，要求至少 64（请执行 docs/mysql-migration-v3.sql 的 6b 段或 "
+                    f"ALTER TABLE workbench_settings MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT '11:30,16:30'）"
+                )
         _validate_required_columns(conn, engine.dialect.name)
 
 

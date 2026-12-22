@@ -11,6 +11,36 @@ from app.models.roadmap import RoadmapEntryRow
 
 SEED_ROADMAP_ENTRIES_20261222: list[dict[str, Any]] = [
     {
+        "id": "RM-20261222-08",
+        "entryDate": "2026-12-22",
+        "title": "调度列宽双层防御、SMTP 推送诊断优化、单管理员约束与企业临时邮箱推送",
+        "summary": "根治离线升级后因 schedule_time 列宽不足触发的「报告中心」503 错误，加固 SMTP 主机清洗与 DNS 错误可诊断提示，落地严格单管理员策略与仅限管理员使用的 @ruiinsurance.com 临时企业邮箱推送，并完成全量回归与离线部署包重签发。",
+        "category": "fix",
+        "status": "done",
+        "module": "报告推送 / 数据库契约 / 权限与部署",
+        "highlights": [
+            "启动校验新增 MySQL workbench_settings.schedule_time 列长度 >= 64 检查，同时在 ensure_settings() 自动升级路径引入 SAVEPOINT 防御性回滚，避免遗漏 v3 扩列时击穿「报告中心」与「工作台设置」",
+            "新增 SMTP 主机名自动清洗（剥离空格、误填协议头、尾部路径与端口后缀）并优化 DNS 解析失败中文提示（直接显示失败的 host:port 与排查指引），同时补齐 STARTTLS 与离线迁移排障手册",
+            "对比报告推送新增「临时企业邮箱」能力：仅限管理员可用，严格限定 @ruiinsurance.com 企业域名（其他域名/子域/伪造后缀一律拒绝并返回 400），自动与账号邮箱去重并落盘推送记录与操作审计",
+            "实施严格单管理员护栏（系统仅允许存在一名启用管理员，生产环境由配置指定为 linbowen，禁止新增或提权第二名管理员），用户管理角色下拉同步锁定",
+            "同步更新 DEVLOG.md、ENGINEERING_KNOWLEDGE.md（新增 EK-DB-06）、AGENTS.md、PRODUCT.md、离线部署手册并完成 Linux 全量与增量离线包重签发",
+        ],
+        "affectedPaths": [
+            "backend/app/services/schema_migrate.py",
+            "backend/app/services/workbench_settings.py",
+            "backend/app/services/alert_notify.py",
+            "backend/app/services/report_push.py",
+            "backend/app/api/v1/report_push.py",
+            "backend/app/services/auth.py",
+            "src/components/ReportPushModal.tsx",
+            "src/components/UsersManagementPanel.tsx",
+            "docs/DEPLOY_OFFLINE_LINUX.md",
+            "ENGINEERING_KNOWLEDGE.md",
+            "DEVLOG.md",
+        ],
+        "author": "研发团队",
+    },
+    {
         "id": "RM-20261222-07",
         "entryDate": "2026-12-22",
         "title": "全系统测试契约一致性审计、安全漏洞修复与发布质量门禁",

@@ -65,6 +65,45 @@
   - Alembic 实库迁移演练（`20261217_0009 → 20261222_0010 → 20261222_0011`）：通过，无重提权且 `ux_users_email` / `report_push_logs` 就绪。
   - 离线包通过 `--full-tests` 门禁签发（`testsVerified: true, testGateScope: "full"`）：全量包 `1.0.0+fad8544f8ccd`（533,471,520 B）、增量包 `1.0.0+9c1d26b0c346`（65,879,276 B）。
 
+#### 8. 生产离线升级排障记录（`VM-0-73-kylin` · MySQL 迁移漏跑与 `schedule_time` `1406` 超长）
+- **故障 1（启动拦截）**：执行 `./start.sh` 时 `validate_deployed_schema`（`backend/app/services/schema_migrate.py:381`）报错 `RuntimeError: 数据库结构缺少运行所需对象，请联系 DBA: users.email, users.org_name, users.is_active, report_push_logs`。
+  - **原因**：`DATABASE_AUTO_MIGRATE=false` 下目标 MySQL 库仍停留在 `v3` / `20261217_0009`，缺少 `v2.1`（`20261222_0010`）与 `v2.2`（`20261222_0011`）新增对象；同时 `./start.sh --check` 仅运行 `doctor post`（依赖与导入检查），未预检 MySQL 表结构。
+  - **处置**：备份后按序执行幂等脚本 `docs/mysql-migration-v2.1-users-org-rbac.sql` → `docs/mysql-migration-v2.2-users-email-report-push.sql`（两脚本均不含 `USE <db>;`，CLI 需显式传入库名）。
+- **故障 2（运行期 503：`报告中心` / `工作台设置` 不可用）**：补跑 `v2.1`/`v2.2` 启动后，登录查看「报告中心」提示 `数据库暂不可用，请稍后重试或联系管理员`（`main.py:478` 全局 `SQLAlchemyError` 兜底）。
+  - **实测日志定位**：`/idiff/.data/diagnostics/server.log` 与 `journalctl -u idiff` 均命中同一根因：
+    - `GET /api/v1/workbench-settings` → `503`：`DataError(1406, "Data too long for column 'schedule_time' at row 1")`
+    - `GET /api/v1/batch/ledger-reports?limit=50` → `503`：`DataError(1406, "Data too long for column 'schedule_time' at row 1")`
+    - （同期 `GET /api/v1/verification-records`、`GET /api/v1/sessions/current`、`GET /api/v1/ignore-rules` 均为 `200 OK`。）
+  - **根因**：存量库 `workbench_settings.schedule_time` 仍为旧版 `docs/mysql-migration-v2.sql` 定义的 `VARCHAR(5)`；`ensure_settings()`（`backend/app/services/workbench_settings.py:327-345`）在默认 `batch_cron="30 11,16 * * *"` 且 `schedule_interval_minutes=1440` 时会自动将旧默认值 `08:00 / 60m` 升级写入 `11:30,16:30`（11 字符）并 `flush()`，而启动校验 `validate_deployed_schema` 仅校验列名存在性、未校验列长度，且漏跑了新版 `docs/mysql-migration-v3.sql` 的 `6b` 扩列段。
+  - **修复与应急方案**（已沉淀至 `docs/DEPLOY_OFFLINE_LINUX.md` 第十节）：
+    - **根治（推荐）**：执行 `docs/mysql-migration-v3.sql`（`6b` 段，保留 `20261222_0010`/`20261222_0011` 版本号），或直接执行 `ALTER TABLE workbench_settings MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT '11:30,16:30'` 与 `schedule_interval_minutes INT NOT NULL DEFAULT 1440`（无 `mysql` CLI 但应用账号有 DDL 权限时，可通过 `/idiff/backend/.venv/bin/python` 读取 `.env` 执行）。
+    - **零 DDL 应急**：若无权限执行任何 SQL，可在 `/idiff/.env` 临时将 `BATCH_CRON` 改为非默认 `30 11,16 * * *` 值（如 `30 11 * * *`）并重启，跳过自动写入 `11:30,16:30`（不改已有调度行），待 DBA 扩列后再改回。
+  - **后续改进项（待办）**：
+    - `validate_deployed_schema` 补齐 `workbench_settings.schedule_time` 列长度 `>= 64` 校验（已于第 9 节完成落地）；
+    - 评估让 `GET /api/v1/batch/ledger-reports` 只读路径进一步解耦 `ensure_settings()` 写入（已于第 9 节通过 `SAVEPOINT` 防御性回滚兜底，确保不击穿读路径）；
+    - 评估为 `./start.sh --check` 增加可选/自动 MySQL 只读表结构预检。
+
+#### 9. `schedule_time` `1406` 代码根治、SMTP 报告推送增强、单管理员与企业临时邮箱及离线包重签发
+- **需求与背景**：针对 `VM-0-73-kylin` 生产升级中暴露的「报告中心」`503 数据库暂不可用`（`DataError 1406`）、报告推送 `gaierror [Errno -2]` DNS 解析失败、`STARTTLS` 握手不匹配，以及「仅限唯一管理员（`linbowen`）临时填写 `@ruiinsurance.com` 企业邮箱推送」业务需求，完成代码级根治、回归验证与离线包重签发。
+- **架构设计与代码实现**：
+  - **`schedule_time` 双层 Fail-Closed/防御加固**：
+    - `backend/app/services/schema_migrate.py`：`validate_deployed_schema()` 在 MySQL 方言下显式校验 `workbench_settings.schedule_time` 列长度 `>= 64`，拦截遗漏 `docs/mysql-migration-v3.sql` `6b` 段的部署并直接输出可执行 `ALTER TABLE` 提示；
+    - `backend/app/services/workbench_settings.py`：`ensure_settings()` 将历史 `08:00 / 60m → 11:30,16:30 / 1440` 自动升级包裹于 `session.begin_nested()` `SAVEPOINT` 中；若仍遇 `DataError`（如旧库 `VARCHAR(5)`），仅回滚该自动升级、保留原值并记录清晰 `WARNING`，避免击穿 `/api/v1/workbench-settings` 与 `/api/v1/batch/ledger-reports`。
+  - **SMTP 主机清洗与 DNS 错误可诊断化**：
+    - `backend/app/services/alert_notify.py`：新增 `normalize_smtp_host()`，自动剥离普通/全角/零宽空格、`smtp://` / `smtps://` / `http(s)://` 协议头、尾部路径与单冒号 `:port` 后缀（保留合法域名、IPv4 与 IPv6 字面量）；`send_smtp_mail()` 捕获 `socket.gaierror` 并转为含具体 `host:port` 与排查指引的 `ApiError(502, "smtp_dns_error", ...)`；
+    - `backend/app/services/workbench_settings.py`：保存 `smtpHost` 时复用 `normalize_smtp_host()`；
+    - `backend/app/services/report_push.py`：在 `deliver_outbox_item` 回调中捕获并原样透传 `ApiError`，消除 `RuntimeError: ApiError: ...` 二次包装。
+    - 同步明确 `SMTPNotSupportedError: STARTTLS extension not supported by server` 排障口径：端口 `25` 明文中继切换「`STARTTLS 关`」，加密端口改用 `465`（隐式 SSL）或 `587`（STARTTLS）。
+  - **管理员专属 `@ruiinsurance.com` 临时邮箱推送 + 严格单管理员约束**：
+    - `backend/app/services/report_push.py` & `backend/app/api/v1/report_push.py`：新增 `validate_extra_emails()`（`^[a-z0-9._%+-]+@ruiinsurance\.com$`，大小写不敏感、单次上限 50 个，严格拒绝外部域名/子域/后缀伪造并返回 `400`，Fail-Closed）；仅真实管理员会话（`actorType == "user"` 且 `role == "admin"`）可传 `extraEmails`（否则 `403`）；`GET /api/v1/report-pushes/recipients` 返回 `canUseExtraEmails` 与 `allowedExtraEmailDomain` 作为前后端单一权威口径；合法临时邮箱自动与已选角色/账号去重，并以 `username="临时邮箱"`、`matchedBy="extra_email"` 落盘 `report_push_logs` 与 `REPORT_PUSH` 审计；
+    - `src/components/ReportPushModal.tsx`：仅管理员展示「临时企业邮箱（仅管理员可用，仅限 `@ruiinsurance.com`）」输入框，实时校验与去重预览，存在任一无效/非企业域名时红字提示并禁用推送按钮；
+    - `backend/app/services/auth.py` & `src/components/UsersManagementPanel.tsx`：保留「禁止降级/停用最后一名启用管理员」，新增「禁止新增/提权/启用第二名管理员」硬护栏（`409 conflict`；生产环境继续由 `BOOTSTRAP_ADMIN_USERNAME=linbowen` 指定唯一管理员，无硬编码提权分支），用户管理界面角色下拉同步锁定 `admin` 选项。
+- **文档与工程知识库同步**：
+  - 更新 `DEVLOG.md`、`docs/devlog/2026-12-22.md`、`docs/DEPLOY_OFFLINE_LINUX.md`（第十节新增 2 条离线排障记录）、`ENGINEERING_KNOWLEDGE.md`（新增 `EK-DB-06`）、`AGENTS.md`、`PRODUCT.md` 及前后端「更新日志」种子 `RM-20261222-08`。
+- **测试验证与离线包状态**：
+  - 新增并覆盖单测：`test_schema_migrate.py`（`validate_deployed_schema` 列长度拦截 + `ensure_settings` `DataError` savepoint 存活）、`test_alert_email.py`（SMTP 主机清洗 + `smtp_dns_error`）、`test_track_s1_rbac_and_sessions.py`（单管理员 `409`、非管理员 `extraEmails` `403`、外部域名/子域/伪造后缀 `400`、合法企业邮箱去重推送 `201`、`smtp_dns_error` 透传）。
+  - 最终回归与离线包重签发结果：前端 `npm run check`（`tsc --noEmit` 0 错误、`113/113` 单测通过、`vite build` 成功）；后端全量 `pytest`：**`568 passed, 4 skipped, 0 failed`**（285.28s）；离线包经 `--full-tests` 门禁重签发并完成 SHA-256 与内容校验（`testsVerified: true, testGateScope: "full"`）：全量包 `1.0.0+e5cac821d443`（533,488,838 B，`1893` 文件，SHA-256 `592443bd00e5130aa079b5e9d8c43755f0383e7f06ade100194f5e54cdd83982`）、增量包 `1.0.0+3d19c9992e9d`（65,893,080 B，`1783` 文件，SHA-256 `2609753b2448d4f390006ef0ef3bb980ff90b70d594571dada998fcd2988d03c`）。
+
 ---
 
 ## 2026-12-21（周一）

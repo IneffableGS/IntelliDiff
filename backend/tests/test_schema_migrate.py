@@ -184,3 +184,113 @@ def test_legacy_users_email_backfill_and_unique_index_migration(tmp_path):
     assert "ux_users_email" in idx_names and idx_names["ux_users_email"]["unique"]
     assert "ix_users_org_name" in idx_names
     engine.dispose()
+
+
+def test_validate_deployed_schema_rejects_short_mysql_schedule_time(monkeypatch):
+    """Fail-closed startup check must flag legacy MySQL workbench_settings.schedule_time VARCHAR(5)."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    import pytest
+
+    from app.services import schema_migrate as sm
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    ensure_schema(engine)
+
+    class _FakeInsp:
+        def __init__(self, real):
+            self._real = real
+
+        def get_table_names(self):
+            return self._real.get_table_names()
+
+        def get_columns(self, table_name):
+            cols = self._real.get_columns(table_name)
+            if table_name == "workbench_settings":
+                out = []
+                for c in cols:
+                    if c["name"] == "schedule_time":
+                        c = dict(c)
+                        c["type"] = SimpleNamespace(length=5)
+                    out.append(c)
+                return out
+            return cols
+
+        def get_indexes(self, table_name):
+            return self._real.get_indexes(table_name)
+
+    real_engine = engine
+
+    class _FakeDialect:
+        name = "mysql"
+
+    class _FakeEngine:
+        dialect = _FakeDialect()
+
+        @contextmanager
+        def connect(self):
+            with real_engine.connect() as conn:
+                yield conn
+
+    monkeypatch.setattr(sm, "_preflight_mysql", lambda _conn: None)
+    monkeypatch.setattr(sm, "inspect", lambda conn: _FakeInsp(sm.inspect_real(conn) if hasattr(sm, "inspect_real") else _real_inspect(conn)))
+
+    from sqlalchemy import inspect as _real_inspect
+
+    with pytest.raises(RuntimeError, match="workbench_settings\\.schedule_time"):
+        sm.validate_deployed_schema(_FakeEngine())  # type: ignore[arg-type]
+    engine.dispose()
+
+
+def test_ensure_settings_survives_schedule_time_data_error(monkeypatch):
+    """If legacy VARCHAR(5) triggers DataError(1406) during auto-upgrade, keep read paths alive."""
+    from sqlalchemy.exc import DataError
+
+    from app.core.config import Settings
+    from app.models.workbench_settings import WorkbenchSettingsRow
+    from app.services.workbench_settings import ensure_settings
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    ensure_schema(engine)
+    settings = Settings(batch_cron="30 11,16 * * *", batch_schedule_interval_minutes=1440)
+
+    from datetime import datetime, timezone
+
+    with Session(engine) as session:
+        session.add(
+            WorkbenchSettingsRow(
+                id="default",
+                updated_at=datetime.now(timezone.utc),
+                focus_fields=[],
+                schedule_enabled=True,
+                schedule_time="08:00",
+                schedule_interval_minutes=60,
+                scan_prefix="",
+                old_source_mode="LOCAL_DIR",
+                old_scan_prefix="",
+                alerts_json={},
+                llm_assist_json={},
+                file_retention_days=7,
+            )
+        )
+        session.commit()
+
+    with Session(engine) as session:
+        orig_flush = session.flush
+        raised = {"done": False}
+
+        def _failing_flush(*args, **kwargs):
+            if not raised["done"] and any(
+                getattr(obj, "schedule_time", None) == "11:30,16:30" for obj in session.dirty
+            ):
+                raised["done"] = True
+                raise DataError("UPDATE ...", {}, Exception(1406, "Data too long for column 'schedule_time' at row 1"))
+            return orig_flush(*args, **kwargs)
+
+        monkeypatch.setattr(session, "flush", _failing_flush)
+        row = ensure_settings(session, settings)
+        assert row.schedule_time == "08:00"
+        assert row.schedule_interval_minutes == 60
+        assert raised["done"] is True
+    engine.dispose()

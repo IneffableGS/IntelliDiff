@@ -103,6 +103,9 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
   const [customSubject, setCustomSubject] = useState('');
   const [note, setNote] = useState('');
   const [userSearch, setUserSearch] = useState('');
+  const [extraEmailsInput, setExtraEmailsInput] = useState('');
+  const [canUseExtraEmails, setCanUseExtraEmails] = useState(false);
+  const [allowedExtraDomain, setAllowedExtraDomain] = useState('@ruiinsurance.com');
 
   const [users, setUsers] = useState<PushRecipientUser[]>([]);
   const [roles, setRoles] = useState<PushRecipientRole[]>([]);
@@ -120,6 +123,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
     setSuccessMsg(null);
     setCustomSubject('');
     setNote('');
+    setExtraEmailsInput('');
     setReportFormat(reportType === 'verification_record' ? 'html' : 'json');
     const validAvailable = new Set(availableReports.map((r) => r.id));
     const initial = initialSelectedIds.filter((id) => validAvailable.has(id));
@@ -133,7 +137,12 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
     setError(null);
     try {
       const { response, data } = await apiJson<{
-        data?: { users?: PushRecipientUser[]; roles?: PushRecipientRole[] };
+        data?: {
+          users?: PushRecipientUser[];
+          roles?: PushRecipientRole[];
+          canUseExtraEmails?: boolean;
+          allowedExtraEmailDomain?: string;
+        };
         error?: { message?: string };
       }>('/api/v1/report-pushes/recipients');
       if (!response.ok) {
@@ -142,6 +151,10 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
       }
       setUsers(data?.data?.users ?? []);
       setRoles(data?.data?.roles ?? []);
+      setCanUseExtraEmails(Boolean(data?.data?.canUseExtraEmails));
+      if (data?.data?.allowedExtraEmailDomain) {
+        setAllowedExtraDomain(data.data.allowedExtraEmailDomain);
+      }
     } catch {
       setError('无法连接服务端加载可推送人员与角色');
     } finally {
@@ -190,6 +203,31 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
     );
   }, [users, userSearch]);
 
+  const parsedExtraEmails = useMemo(() => {
+    if (!canUseExtraEmails) {
+      return { valid: [] as string[], invalid: [] as string[] };
+    }
+    const tokens = extraEmailsInput
+      .split(/[,;，；\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const valid: string[] = [];
+    const invalid: string[] = [];
+    const seen = new Set<string>();
+    const domainLower = allowedExtraDomain.toLowerCase();
+    const corpRe = new RegExp(`^[a-z0-9._%+-]+${domainLower.replace('.', '\\.')}$`);
+    for (const raw of tokens) {
+      const em = raw.toLowerCase();
+      if (em.length > 200 || !corpRe.test(em)) {
+        invalid.push(raw);
+      } else if (!seen.has(em)) {
+        seen.add(em);
+        valid.push(em);
+      }
+    }
+    return { valid, invalid };
+  }, [canUseExtraEmails, extraEmailsInput, allowedExtraDomain]);
+
   const resolvedRecipients = useMemo(() => {
     const roleSet = new Set<string>(selectedRoles);
     const userSet = new Set<string>(selectedUsernames);
@@ -204,8 +242,20 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
         }
       }
     }
+    for (const em of parsedExtraEmails.valid) {
+      if (!seen.has(em)) {
+        seen.add(em);
+        list.push({
+          username: '临时邮箱',
+          email: em,
+          role: 'viewer',
+          roleLabel: '临时企业邮箱',
+          orgName: '企业邮箱（临时）',
+        });
+      }
+    }
     return list;
-  }, [users, selectedRoles, selectedUsernames]);
+  }, [users, selectedRoles, selectedUsernames, parsedExtraEmails.valid]);
 
   const toggleReport = (id: string) => {
     setSelectedReportIds((prev) =>
@@ -232,8 +282,18 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
       setError('请至少勾选一份要推送的对比报告');
       return;
     }
-    if (selectedRoles.length === 0 && selectedUsernames.length === 0) {
-      setError('请至少选择一个目标角色或指定接收人员');
+    if (parsedExtraEmails.invalid.length > 0) {
+      setError(
+        `仅支持企业邮箱（${allowedExtraDomain}）临时推送，以下地址无效或非企业域名：${parsedExtraEmails.invalid.join('、')}`
+      );
+      return;
+    }
+    if (selectedRoles.length === 0 && selectedUsernames.length === 0 && parsedExtraEmails.valid.length === 0) {
+      setError(
+        canUseExtraEmails
+          ? '请至少选择一个目标角色、指定接收人员或填写临时企业邮箱'
+          : '请至少选择一个目标角色或指定接收人员'
+      );
       return;
     }
     if (resolvedRecipients.length === 0) {
@@ -253,6 +313,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
           reportIds: selectedReportIds,
           targetRoles: selectedRoles,
           targetUsernames: selectedUsernames,
+          extraEmails: canUseExtraEmails && parsedExtraEmails.valid.length > 0 ? parsedExtraEmails.valid : undefined,
           reportFormat,
           subject: customSubject.trim() || undefined,
           note: note.trim() || undefined,
@@ -557,13 +618,48 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
                 </div>
               </section>
 
+              {/* Step 3b: Admin-only temporary corporate emails */}
+              {canUseExtraEmails && (
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h4 className="text-[13px] font-semibold text-ink-900 flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5 text-brand-600" />
+                      <span>临时企业邮箱（仅管理员可用，仅限 {allowedExtraDomain}）</span>
+                    </h4>
+                    <span className="wb-meta text-[11.5px]">支持逗号 / 分号 / 换行分隔，自动去重</span>
+                  </div>
+                  <textarea
+                    value={extraEmailsInput}
+                    onChange={(e) => setExtraEmailsInput(e.target.value)}
+                    rows={2}
+                    placeholder={`例如：zhangsan${allowedExtraDomain}, lisi${allowedExtraDomain}`}
+                    className={`wb-input w-full text-[12.5px] wb-mono py-2 ${
+                      parsedExtraEmails.invalid.length > 0 ? 'border-danger focus:border-danger' : ''
+                    }`}
+                  />
+                  {parsedExtraEmails.invalid.length > 0 && (
+                    <p className="text-[12px] text-danger flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        仅支持 {allowedExtraDomain} 企业邮箱，以下地址无效或非企业域名：
+                        {parsedExtraEmails.invalid.join('、')}
+                      </span>
+                    </p>
+                  )}
+                </section>
+              )}
+
               {/* Resolved Recipients Preview */}
               <section className="border border-brand-600/20 bg-brand-50/40 px-3.5 py-2.5 space-y-1.5">
                 <div className="text-[12.5px] font-semibold text-ink-900">
                   实际推送收件人预览（共 {resolvedRecipients.length} 人，按邮箱自动去重）
                 </div>
                 {resolvedRecipients.length === 0 ? (
-                  <p className="wb-meta text-[12px]">请在上方勾选至少一个角色或接收人员。</p>
+                  <p className="wb-meta text-[12px]">
+                    {canUseExtraEmails
+                      ? `请在上方勾选至少一个角色、接收人员，或填写 ${allowedExtraDomain} 临时企业邮箱。`
+                      : '请在上方勾选至少一个角色或接收人员。'}
+                  </p>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {resolvedRecipients.map((r) => (
@@ -697,7 +793,12 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
             {activeTab === 'compose' && (
               <button
                 type="button"
-                disabled={submitting || selectedReportIds.length === 0 || resolvedRecipients.length === 0}
+                disabled={
+                  submitting ||
+                  selectedReportIds.length === 0 ||
+                  resolvedRecipients.length === 0 ||
+                  parsedExtraEmails.invalid.length > 0
+                }
                 onClick={() => void handleSubmitPush()}
                 className="wb-btn-primary h-9 px-4 text-[13px]"
               >

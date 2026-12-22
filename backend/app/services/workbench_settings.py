@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.core.config import Settings
 from app.models.workbench_settings import WorkbenchSettingsRow
@@ -184,7 +188,9 @@ def _normalize_alerts_update(existing: dict[str, Any], payload: dict) -> dict[st
     if "enabled" in payload:
         next_cfg["enabled"] = bool(payload.get("enabled"))
     if "smtpHost" in payload:
-        next_cfg["smtpHost"] = str(payload.get("smtpHost") or "").strip()[:200]
+        from app.services.alert_notify import normalize_smtp_host
+
+        next_cfg["smtpHost"] = normalize_smtp_host(payload.get("smtpHost"))[:200]
     if "smtpPort" in payload:
         try:
             port = int(payload.get("smtpPort"))
@@ -324,14 +330,18 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
         if getattr(row, "schedule_interval_minutes", None) is None:
             row.schedule_interval_minutes = _default_interval_minutes(settings)
             dirty = True
+        prev_schedule_time = row.schedule_time
+        prev_interval = getattr(row, "schedule_interval_minutes", None)
+        upgraded_schedule = False
         if (
             row.schedule_time == "08:00"
-            and getattr(row, "schedule_interval_minutes", None) == 60
+            and prev_interval == 60
             and (settings.batch_cron or "").strip() == DEFAULT_SCHEDULE_CRON
             and _default_interval_minutes(settings) == MAX_INTERVAL_MINUTES
         ):
             row.schedule_time = DEFAULT_SCHEDULE_TIME
             row.schedule_interval_minutes = MAX_INTERVAL_MINUTES
+            upgraded_schedule = True
             dirty = True
         if not getattr(row, "old_source_mode", None):
             row.old_source_mode = "LOCAL_DIR"
@@ -340,8 +350,26 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
             row.old_scan_prefix = ""
             dirty = True
         if dirty:
+            prev_updated_at = row.updated_at
             row.updated_at = datetime.now(timezone.utc)
-            session.flush()
+            if upgraded_schedule:
+                try:
+                    with session.begin_nested():
+                        session.flush()
+                except DataError as exc:
+                    # Defense-in-depth for legacy MySQL VARCHAR(5) schedule_time (errno 1406):
+                    # keep existing schedule values intact so read paths (e.g. Reports Center) stay up.
+                    logger.warning(
+                        "workbench_settings.schedule_time auto-upgrade skipped (likely legacy column length < 64); "
+                        "run docs/mysql-migration-v3.sql section 6b or ALTER TABLE MODIFY COLUMN schedule_time VARCHAR(64): %s",
+                        exc,
+                    )
+                    row.schedule_time = prev_schedule_time
+                    row.schedule_interval_minutes = prev_interval
+                    row.updated_at = prev_updated_at
+                    session.flush()
+            else:
+                session.flush()
         return row
     now = datetime.now(timezone.utc)
     default_old_mode = "S3_PREFIX" if (getattr(settings, "old_s3_prefix", "") or "").strip() else "LOCAL_DIR"

@@ -12,9 +12,22 @@ from app.services.report_push import (
 router = APIRouter(prefix="/report-pushes")
 
 
+def _is_admin_principal(request: Request) -> bool:
+    principal = getattr(request.state, "principal", None)
+    if isinstance(principal, dict):
+        return (
+            principal.get("actorType") == "user"
+            and str(principal.get("role") or "").strip().lower() == "admin"
+        )
+    return False
+
+
 @router.get("/recipients")
-def get_report_push_recipients(session: Session = Depends(get_session)) -> dict:
-    return {"data": list_push_recipients(session)}
+def get_report_push_recipients(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    return {"data": list_push_recipients(session, is_admin=_is_admin_principal(request))}
 
 
 @router.get("")
@@ -33,6 +46,7 @@ def create_report_push(
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> dict:
+    raw_extra = body.get("extraEmails")
     result = push_comparison_reports(
         session,
         settings,
@@ -40,6 +54,8 @@ def create_report_push(
         report_ids=list(body.get("reportIds") or []),
         target_roles=list(body.get("targetRoles") or []),
         target_usernames=list(body.get("targetUsernames") or []),
+        extra_emails=raw_extra,
+        is_admin=_is_admin_principal(request),
         report_format=body.get("reportFormat"),
         custom_subject=body.get("subject"),
         note=body.get("note"),

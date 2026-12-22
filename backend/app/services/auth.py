@@ -245,6 +245,18 @@ def create_user(
     norm_role = (role or "viewer").strip().lower()
     if norm_role not in VALID_ROLES:
         raise ApiError(400, "validation_error", "角色必须为 viewer / reviewer / auditor / admin")
+    if norm_role == "admin":
+        existing_admin = session.scalar(
+            select(UserRow)
+            .where(func.lower(UserRow.role) == "admin", UserRow.is_active.is_(True))
+            .limit(1)
+        )
+        if existing_admin is not None:
+            raise ApiError(
+                409,
+                "conflict",
+                f"系统仅允许设置一名管理员账号（当前为 {existing_admin.username}），无法再新增管理员",
+            )
     norm_org = normalize_org_name(org_name)
     existing = session.scalar(select(UserRow).where(UserRow.username == cleaned))
     if existing is not None:
@@ -289,7 +301,7 @@ def update_user(
 
     next_active = bool(getattr(row, "is_active", True)) if is_active is None else bool(is_active)
 
-    # Guard: never demote or disable the last active admin
+    # Guard: strictly single active admin — never demote/disable the last one, and never allow a second one
     was_active_admin = (row.role or "").strip().lower() == "admin" and bool(getattr(row, "is_active", True))
     will_be_active_admin = next_role == "admin" and next_active
     if was_active_admin and not will_be_active_admin:
@@ -300,6 +312,18 @@ def update_user(
         )
         if other_admin is None:
             raise ApiError(400, "validation_error", "系统至少需保留一名启用状态的管理员账号")
+    if not was_active_admin and will_be_active_admin:
+        other_admin = session.scalar(
+            select(UserRow)
+            .where(func.lower(UserRow.role) == "admin", UserRow.is_active.is_(True), UserRow.id != row.id)
+            .limit(1)
+        )
+        if other_admin is not None:
+            raise ApiError(
+                409,
+                "conflict",
+                f"系统仅允许设置一名管理员账号（当前为 {other_admin.username}），无法再设置其他管理员",
+            )
 
     if email is not None:
         norm_email = normalize_email(email)

@@ -163,6 +163,11 @@ export const UsersManagementPanel: React.FC = () => {
     });
   }, [users, searchQuery, orgFilter]);
 
+  const activeAdminUsername = useMemo(() => {
+    const found = users.find((u) => u.role === 'admin' && u.isActive);
+    return found ? found.username : null;
+  }, [users]);
+
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -469,11 +474,14 @@ export const UsersManagementPanel: React.FC = () => {
                   onChange={(e) => setNewRole(e.target.value as NavRole)}
                   className="wb-input w-full text-[13px]"
                 >
-                  {ROLE_OPTIONS.map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
+                  {ROLE_OPTIONS.map((r) => {
+                    const adminLocked = r.value === 'admin' && activeAdminUsername !== null;
+                    return (
+                      <option key={r.value} value={r.value} disabled={adminLocked}>
+                        {adminLocked ? `${r.label}（仅允许一名，当前：${activeAdminUsername}）` : r.label}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
               <label className="block space-y-1">
@@ -573,11 +581,17 @@ export const UsersManagementPanel: React.FC = () => {
                               onChange={(e) => setEditRole(e.target.value as NavRole)}
                               className="wb-input text-[12.5px] py-1"
                             >
-                              {ROLE_OPTIONS.map((r) => (
-                                <option key={r.value} value={r.value}>
-                                  {r.label}
-                                </option>
-                              ))}
+                              {ROLE_OPTIONS.map((r) => {
+                                const adminLocked =
+                                  r.value === 'admin' &&
+                                  activeAdminUsername !== null &&
+                                  u.username !== activeAdminUsername;
+                                return (
+                                  <option key={r.value} value={r.value} disabled={adminLocked}>
+                                    {adminLocked ? `${r.label}（已存在唯一管理员）` : r.label}
+                                  </option>
+                                );
+                              })}
                             </select>
                           ) : (
                             <span
