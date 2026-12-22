@@ -13,8 +13,9 @@
 
 export const SPRITE_COLS = 16;
 export const SPRITE_ROWS = 2;
-export const SPRITE_CELL_W = 96;
-export const SPRITE_CELL_H = 84;
+export const SPRITE_CELL_W = 256;
+export const SPRITE_CELL_H = 224;
+const SPRITE_VECTOR_SCALE = SPRITE_CELL_W / 96;
 
 function drawCraneFrame(
   ctx: CanvasRenderingContext2D,
@@ -31,7 +32,8 @@ function drawCraneFrame(
   const farWingLift = -Math.sin(theta + 0.24) * 21.5;
 
   ctx.save();
-  ctx.translate(cx, cy + stroke * 1.4);
+  ctx.translate(cx, cy + stroke * 1.4 * SPRITE_VECTOR_SCALE);
+  ctx.scale(SPRITE_VECTOR_SCALE, SPRITE_VECTOR_SCALE);
 
   // 1. Far (rear) wing — slightly cooler blue-gray atmospheric shadow for 3D depth
   ctx.save();
@@ -165,7 +167,8 @@ function drawDistantBirdFrame(
   const farWingY = -Math.sin(theta + 0.3) * 8.0;
 
   ctx.save();
-  ctx.translate(cx, cy + Math.sin(theta) * 0.8);
+  ctx.translate(cx, cy + Math.sin(theta) * 0.8 * SPRITE_VECTOR_SCALE);
+  ctx.scale(SPRITE_VECTOR_SCALE, SPRITE_VECTOR_SCALE);
 
   // Soft muted ink-indigo mountain-mist bird silhouette (facing left)
   ctx.fillStyle = 'rgba(72, 84, 114, 0.82)';
@@ -199,7 +202,7 @@ function drawDistantBirdFrame(
 }
 
 /**
- * Creates the 16x2 offscreen sprite atlas canvas (1536 x 168 px).
+ * Creates the 4K-ready 16x2 offscreen sprite atlas canvas (4096 x 448 px).
  */
 export function createBirdSpriteAtlas(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
