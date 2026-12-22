@@ -163,7 +163,7 @@ export const UsersManagementPanel: React.FC = () => {
     setError(null);
     setNotice(null);
     if (!newUsername.trim() || newPassword.length < 8) {
-      setError('请填写用户名，且初始密码长度不少于 8 位');
+      setError('请填写账号，且初始密码长度不少于 8 位');
       return;
     }
     setCreating(true);
@@ -410,7 +410,7 @@ export const UsersManagementPanel: React.FC = () => {
               className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
             >
               <label className="block space-y-1">
-                <span className="wb-meta text-[12px]">用户名 / 工号</span>
+                <span className="wb-meta text-[12px]">账号</span>
                 <input
                   type="text"
                   value={newUsername}
@@ -493,7 +493,7 @@ export const UsersManagementPanel: React.FC = () => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索用户名 / 单位 / 角色"
+                  placeholder="搜索账号 / 单位 / 角色"
                   className="wb-input text-[12.5px] py-1.5 w-52"
                 />
               </div>
@@ -503,7 +503,7 @@ export const UsersManagementPanel: React.FC = () => {
               <table className="wb-table w-full text-left border-collapse text-[13px]">
                 <thead>
                   <tr className="border-b border-border-strong bg-surface-2/70 text-[12.5px] text-ink-600">
-                    <th className="py-2.5 px-3.5 font-semibold">用户名</th>
+                    <th className="py-2.5 px-3.5 font-semibold">账号</th>
                     <th className="py-2.5 px-3.5 font-semibold">角色</th>
                     <th className="py-2.5 px-3.5 font-semibold">所属单位</th>
                     <th className="py-2.5 px-3.5 font-semibold">状态</th>
