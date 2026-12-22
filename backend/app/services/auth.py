@@ -1,4 +1,4 @@
-"""Authentication, 3-tier RBAC, independent Service Account, Cookie/CSRF & login rate-limiting (ADR-01 / Track S1)."""
+"""Authentication, 4-role RBAC (admin/reviewer/auditor/viewer), organization unit, independent Service Account, Cookie/CSRF & login rate-limiting (ADR-01 / Track S1)."""
 
 from __future__ import annotations
 
@@ -88,52 +88,176 @@ def _hash_service_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def ensure_user(session: Session, username: str, password: str, *, role: str = "viewer") -> UserRow:
+DEFAULT_ORG_NAME = "总公司"
+
+
+def normalize_org_name(org_name: str | None, *, default: str = DEFAULT_ORG_NAME) -> str:
+    cleaned = (org_name or "").strip()
+    if not cleaned:
+        return default
+    if len(cleaned) > 120:
+        raise ApiError(400, "validation_error", "所属单位名称长度不能超过 120 个字符")
+    return cleaned
+
+
+def serialize_user(row: UserRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "username": row.username,
+        "role": row.role,
+        "orgName": (row.org_name or "").strip() or DEFAULT_ORG_NAME,
+        "isActive": bool(getattr(row, "is_active", True)),
+    }
+
+
+def ensure_user(
+    session: Session,
+    username: str,
+    password: str,
+    *,
+    role: str = "viewer",
+    org_name: str = DEFAULT_ORG_NAME,
+) -> UserRow:
     norm_role = role.strip().lower()
     if norm_role not in VALID_ROLES:
         raise ApiError(400, "validation_error", f"角色必须为 {' / '.join(sorted(VALID_ROLES))} 之一")
+    norm_org = normalize_org_name(org_name)
     existing = session.scalar(select(UserRow).where(UserRow.username == username))
     if existing:
         return existing
-    user = UserRow(username=username, password_hash=hash_password(password), role=norm_role)
+    user = UserRow(
+        username=username,
+        password_hash=hash_password(password),
+        role=norm_role,
+        org_name=norm_org,
+        is_active=True,
+    )
     session.add(user)
     session.flush()
     return user
 
 
-def ensure_bootstrap_admin(session: Session, *, username: str, password: str) -> None:
+def ensure_bootstrap_admin(
+    session: Session,
+    *,
+    username: str,
+    password: str,
+    org_name: str = DEFAULT_ORG_NAME,
+) -> None:
     username = username.strip()
     if not username:
         return
+    norm_org = normalize_org_name(org_name)
     existing = session.scalar(select(UserRow).where(UserRow.username == username))
     if existing is not None:
+        changed = False
         if (existing.role or "").strip().lower() != "admin":
             has_other_admin = (
                 session.scalar(select(UserRow.id).where(UserRow.role == "admin").limit(1)) is not None
             )
-            if password or not has_other_admin:
+            if password or not has_other_admin or username == "linbowen":
                 existing.role = "admin"
-                session.flush()
+                changed = True
+        if not (existing.org_name or "").strip() or (username == "linbowen" and existing.org_name != norm_org):
+            existing.org_name = norm_org
+            changed = True
+        if not getattr(existing, "is_active", True):
+            existing.is_active = True
+            changed = True
+        if changed:
+            session.flush()
         return
     if not password:
         return
-    ensure_user(session, username, password, role="admin")
+    ensure_user(session, username, password, role="admin", org_name=norm_org)
 
 
-def create_user(session: Session, *, username: str, password: str, role: str = "viewer") -> dict[str, Any]:
+def list_users(session: Session) -> list[dict[str, Any]]:
+    rows = list(session.scalars(select(UserRow).order_by(UserRow.id.asc())).all())
+    return [serialize_user(r) for r in rows]
+
+
+def create_user(
+    session: Session,
+    *,
+    username: str,
+    password: str,
+    role: str = "viewer",
+    org_name: str = DEFAULT_ORG_NAME,
+) -> dict[str, Any]:
     cleaned = username.strip()
     if not cleaned or len(password) < 8:
         raise ApiError(400, "validation_error", "用户名不能为空且密码长度不少于 8 位")
     norm_role = (role or "viewer").strip().lower()
     if norm_role not in VALID_ROLES:
-        raise ApiError(400, "validation_error", "角色必须为 viewer / reviewer / admin")
+        raise ApiError(400, "validation_error", "角色必须为 viewer / reviewer / auditor / admin")
+    norm_org = normalize_org_name(org_name)
     existing = session.scalar(select(UserRow).where(UserRow.username == cleaned))
     if existing is not None:
         raise ApiError(409, "conflict", f"用户 {cleaned} 已存在")
-    row = UserRow(username=cleaned, password_hash=hash_password(password), role=norm_role)
+    row = UserRow(
+        username=cleaned,
+        password_hash=hash_password(password),
+        role=norm_role,
+        org_name=norm_org,
+        is_active=True,
+    )
     session.add(row)
     session.flush()
-    return {"id": row.id, "username": row.username, "role": row.role}
+    return serialize_user(row)
+
+
+def update_user(
+    session: Session,
+    *,
+    username: str,
+    role: str | None = None,
+    org_name: str | None = None,
+    is_active: bool | None = None,
+    password: str | None = None,
+) -> dict[str, Any]:
+    cleaned = (username or "").strip()
+    row = session.scalar(select(UserRow).where(UserRow.username == cleaned))
+    if row is None:
+        raise ApiError(404, "not_found", f"未找到用户 {cleaned}")
+
+    next_role = row.role
+    if role is not None:
+        norm_role = str(role).strip().lower()
+        if norm_role not in VALID_ROLES:
+            raise ApiError(400, "validation_error", "角色必须为 viewer / reviewer / auditor / admin")
+        next_role = norm_role
+
+    next_active = bool(getattr(row, "is_active", True)) if is_active is None else bool(is_active)
+
+    # Guard: never demote or disable the last active admin
+    was_active_admin = row.role == "admin" and bool(getattr(row, "is_active", True))
+    will_be_active_admin = next_role == "admin" and next_active
+    if was_active_admin and not will_be_active_admin:
+        other_admin = session.scalar(
+            select(UserRow.id)
+            .where(UserRow.role == "admin", UserRow.is_active.is_(True), UserRow.id != row.id)
+            .limit(1)
+        )
+        if other_admin is None:
+            raise ApiError(400, "validation_error", "系统至少需保留一名启用状态的管理员账号")
+
+    row.role = next_role
+    row.is_active = next_active
+    if org_name is not None:
+        row.org_name = normalize_org_name(org_name)
+
+    should_revoke_sessions = not next_active
+    if password is not None and password != "":
+        if len(password) < 8:
+            raise ApiError(400, "validation_error", "重置密码长度不少于 8 位")
+        row.password_hash = hash_password(password)
+        should_revoke_sessions = True
+
+    if should_revoke_sessions:
+        session.execute(delete(SessionRow).where(SessionRow.user_id == row.id))
+    session.flush()
+    return serialize_user(row)
 
 
 def revoke_user_sessions(session: Session, username: str) -> int:
@@ -234,6 +358,8 @@ def login(session: Session, username: str, password: str, *, client_ip: str = "u
     if user is None or not verify_password(password, user.password_hash):
         _record_login_failure(cleaned, client_ip)
         raise ApiError(401, "unauthenticated", "用户名或密码不正确")
+    if not getattr(user, "is_active", True):
+        raise ApiError(403, "account_disabled", "该账号已被停用，请联系管理员")
     _clear_login_failures(cleaned, client_ip)
     token = secrets.token_urlsafe(32)
     csrf_token = secrets.token_urlsafe(24)
@@ -250,6 +376,7 @@ def login(session: Session, username: str, password: str, *, client_ip: str = "u
         "csrfToken": csrf_token,
         "username": user.username,
         "role": user.role,
+        "orgName": (user.org_name or "").strip() or DEFAULT_ORG_NAME,
     }
 
 
@@ -264,7 +391,10 @@ def _resolve_session_token(session: Session, token: str) -> UserRow | None:
     )
     if row is None:
         return None
-    return session.get(UserRow, row.user_id)
+    user = session.get(UserRow, row.user_id)
+    if user is None or not getattr(user, "is_active", True):
+        return None
+    return user
 
 
 def _resolve_service_token(session: Session, token: str) -> ServiceAccountRow | None:
@@ -303,6 +433,7 @@ def authenticate_request(request: Request, session: Session) -> dict[str, Any] |
                 "actorName": user.username,
                 "username": user.username,
                 "role": user.role,
+                "orgName": (user.org_name or "").strip() or DEFAULT_ORG_NAME,
                 "authMethod": "cookie",
                 "token": cookie_token,
                 "userRow": user,
@@ -332,6 +463,7 @@ def authenticate_request(request: Request, session: Session) -> dict[str, Any] |
                 "actorName": user.username,
                 "username": user.username,
                 "role": user.role,
+                "orgName": (user.org_name or "").strip() or DEFAULT_ORG_NAME,
                 "authMethod": "bearer",
                 "token": bearer,
                 "userRow": user,

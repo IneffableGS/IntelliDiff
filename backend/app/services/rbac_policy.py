@@ -6,7 +6,7 @@ Security invariants:
     2. POST /api/v1/auth/login
     3. POST /api/v1/sessions
 - All other 98/101 API v1 endpoints default-deny anonymous access (HTTP 401).
-- Three human roles: viewer < reviewer < admin (new users default to viewer).
+- Four human roles: viewer, reviewer, auditor (orthogonal read-only audit), admin (new users default to viewer).
 - Independent Service Account (`svc:<name>`) authenticated via `Authorization: Bearer`
   with strict minimal Scope whitelist (never admin:* by default; CSRF-exempt).
 - Browser Cookie sessions (`HttpOnly; SameSite=Lax`) enforce double-submit CSRF
@@ -26,9 +26,11 @@ SESSION_COOKIE_NAME = "civs_session"
 CSRF_COOKIE_NAME = "civs_csrf"
 CSRF_HEADER_NAME = "x-csrf-token"
 
-VALID_ROLES = frozenset({"viewer", "reviewer", "admin"})
-ALL_ROLES = frozenset({"viewer", "reviewer", "admin"})
+VALID_ROLES = frozenset({"viewer", "reviewer", "auditor", "admin"})
+ALL_ROLES = frozenset({"viewer", "reviewer", "auditor", "admin"})
 REVIEWER_PLUS = frozenset({"reviewer", "admin"})
+AUDITOR_PLUS = frozenset({"auditor", "admin"})
+REVIEWER_OR_AUDITOR_PLUS = frozenset({"reviewer", "auditor", "admin"})
 ADMIN_ONLY = frozenset({"admin"})
 
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -92,7 +94,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("GET", "/api/v1/sessions/current", roles=ALL_ROLES),
     _p("DELETE", "/api/v1/sessions/current", roles=ALL_ROLES),
     # S1 Admin identity/session/service-account management endpoints
+    _p("GET", "/api/v1/auth/users", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/auth/users", roles=ADMIN_ONLY),
+    _p("PATCH", "/api/v1/auth/users/{username}", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/auth/users/{username}/revoke-sessions", roles=ADMIN_ONLY),
     _p("GET", "/api/v1/auth/service-accounts", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/auth/service-accounts", roles=ADMIN_ONLY),
@@ -113,10 +117,10 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", "/api/v1/records/{record_id}/evidence", roles=REVIEWER_PLUS),
     _p("POST", "/api/v1/records/{record_id}/restore", roles=ADMIN_ONLY),
     # 2.3 Governance, Audit, Ignore Rules, Evidence & Roadmap (15)
-    _p("GET", "/api/v1/audit-logs", roles=ADMIN_ONLY, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/audit-logs", roles=AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("POST", "/api/v1/audit-logs/export-event", roles=REVIEWER_PLUS),
     _p("POST", "/api/v1/audit-logs", roles=REVIEWER_PLUS),
-    _p("GET", "/api/v1/system/status", roles=ADMIN_ONLY, scopes=frozenset({"health:read"})),
+    _p("GET", "/api/v1/system/status", roles=AUDITOR_PLUS, scopes=frozenset({"health:read"})),
     _p("POST", "/api/v1/system/cleanup-files", roles=ADMIN_ONLY, scopes=frozenset({"cleanup:run"})),
     _p("POST", "/api/v1/system/file-cleanups", roles=ADMIN_ONLY, scopes=frozenset({"cleanup:run"})),
     _p("GET", "/api/v1/ignore-rules", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
@@ -129,12 +133,12 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PATCH", "/api/v1/roadmap-entries/{entry_id}", roles=ADMIN_ONLY),
     _p("DELETE", "/api/v1/roadmap-entries/{entry_id}", roles=ADMIN_ONLY),
     # 2.3b Phase 1 / L1 Governance Routes (8)
-    _p("GET", "/api/v1/governance/outbox", roles=ADMIN_ONLY, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/governance/outbox", roles=AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("POST", "/api/v1/governance/outbox/recover", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/governance/outbox/{item_id}/replay", roles=ADMIN_ONLY),
-    _p("GET", "/api/v1/governance/ai-logs", roles=ADMIN_ONLY, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/governance/ai-logs", roles=AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("POST", "/api/v1/governance/ai-probe", roles=ADMIN_ONLY, scopes=frozenset({"health:read"})),
-    _p("GET", "/api/v1/governance/legal-holds", roles=ADMIN_ONLY, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/governance/legal-holds", roles=AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("POST", "/api/v1/governance/legal-holds", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/governance/legal-holds/{hold_id}/release", roles=ADMIN_ONLY),
     # 2.4 PDF Legacy & Multi-Channel Compare Tasks (20 + 2 E0 evidence pagination endpoints)
@@ -152,11 +156,11 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", "/api/v1/pdf-compare/tasks", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     _p("GET", "/api/v1/pdf-compare/tasks", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
     _p("GET", "/api/v1/pdf-compare/tasks/{task_id}", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
-    _p("GET", "/api/v1/pdf-compare/tasks/{task_id}/raw-evidences", roles=REVIEWER_PLUS, scopes=frozenset({"report:read"})),
+    _p("GET", "/api/v1/pdf-compare/tasks/{task_id}/raw-evidences", roles=REVIEWER_OR_AUDITOR_PLUS, scopes=frozenset({"report:read"})),
     _p("GET", "/api/v1/pdf-compare/tasks/{task_id}/evidence-relations", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
     _p("GET", "/api/v1/pdf-compare/tasks/{task_id}/heatmaps/{name}", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
     _p("GET", "/api/v1/pdf-compare/tasks/{task_id}/report", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
-    _p("GET", "/api/v1/pdf-compare/ai-invocations", roles=REVIEWER_PLUS, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/pdf-compare/ai-invocations", roles=REVIEWER_OR_AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("PATCH", "/api/v1/pdf-compare/tasks/{task_id}/diffs/{diff_id}", roles=REVIEWER_PLUS),
     _p("POST", "/api/v1/pdf-compare/tasks/{task_id}/cancel", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     _p("POST", "/api/v1/pdf-compare/tasks/{task_id}/cancellations", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
@@ -166,7 +170,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", "/api/v1/compare/tasks", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     _p("GET", "/api/v1/compare/tasks", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
     _p("GET", "/api/v1/compare/tasks/{task_id}", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
-    _p("GET", "/api/v1/compare/tasks/{task_id}/evidences", roles=REVIEWER_PLUS, scopes=frozenset({"report:read"})),
+    _p("GET", "/api/v1/compare/tasks/{task_id}/evidences", roles=REVIEWER_OR_AUDITOR_PLUS, scopes=frozenset({"report:read"})),
     _p("PATCH", "/api/v1/compare/tasks/{task_id}/diffs/{diff_id}", roles=REVIEWER_PLUS),
     _p("POST", "/api/v1/compare/tasks/{task_id}/cancel", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     # 2.5 Batch & Workbench Settings (24)
@@ -185,8 +189,8 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("GET", "/api/v1/batch/jobs/{job_id}/findings", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
     _p("GET", "/api/v1/batch/jobs/{job_id}/events", roles=ALL_ROLES, scopes=frozenset({"report:read", "audit:read"})),
     _p("GET", "/api/v1/batch/items/{item_id}", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
-    _p("GET", "/api/v1/batch/jobs/{job_id}/items/{item_id}/ai-trace", roles=REVIEWER_PLUS, scopes=frozenset({"audit:read"})),
-    _p("GET", "/api/v1/batch/items/{item_id}/ai-trace", roles=REVIEWER_PLUS, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/batch/jobs/{job_id}/items/{item_id}/ai-trace", roles=REVIEWER_OR_AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
+    _p("GET", "/api/v1/batch/items/{item_id}/ai-trace", roles=REVIEWER_OR_AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("POST", "/api/v1/batch/jobs/{job_id}/cancel", roles=ADMIN_ONLY, scopes=frozenset({"batch:trigger"})),
     _p("POST", "/api/v1/batch/jobs/{job_id}/cancellations", roles=ADMIN_ONLY, scopes=frozenset({"batch:trigger"})),
     _p("GET", "/api/v1/batch/downloads", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
