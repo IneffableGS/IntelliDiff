@@ -485,7 +485,18 @@ def update_settings(session: Session, settings: Settings, payload: dict) -> Work
         existing_llm = row.llm_assist_json if isinstance(getattr(row, "llm_assist_json", None), dict) else {}
         row.llm_assist_json = normalize_llm_assist_config({**existing_llm, **llm_payload})
     row.updated_at = datetime.now(timezone.utc)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.flush()
+    except DataError as exc:
+        if "schedule_time" in str(exc).lower():
+            raise ApiError(
+                400,
+                "validation_error",
+                "当前数据库 workbench_settings.schedule_time 列长度仍为旧版（如 VARCHAR(5)），暂仅支持填写单个时刻（如 11:30）；"
+                "如需配置多时刻（如 11:30,16:30），请先联系 DBA 执行 docs/mysql-migration-v3.sql 的 6b 段扩展为 VARCHAR(64)。",
+            ) from exc
+        raise
     return row
 
 

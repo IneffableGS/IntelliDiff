@@ -86,9 +86,9 @@
 #### 9. `schedule_time` `1406` 代码根治、SMTP 报告推送增强、单管理员与企业临时邮箱及离线包重签发
 - **需求与背景**：针对 `VM-0-73-kylin` 生产升级中暴露的「报告中心」`503 数据库暂不可用`（`DataError 1406`）、报告推送 `gaierror [Errno -2]` DNS 解析失败、`STARTTLS` 握手不匹配，以及「仅限唯一管理员（`linbowen`）临时填写 `@ruiinsurance.com` 企业邮箱推送」业务需求，完成代码级根治、回归验证与离线包重签发。
 - **架构设计与代码实现**：
-  - **`schedule_time` 双层 Fail-Closed/防御加固**：
-    - `backend/app/services/schema_migrate.py`：`validate_deployed_schema()` 在 MySQL 方言下显式校验 `workbench_settings.schedule_time` 列长度 `>= 64`，拦截遗漏 `docs/mysql-migration-v3.sql` `6b` 段的部署并直接输出可执行 `ALTER TABLE` 提示；
-    - `backend/app/services/workbench_settings.py`：`ensure_settings()` 将历史 `08:00 / 60m → 11:30,16:30 / 1440` 自动升级包裹于 `session.begin_nested()` `SAVEPOINT` 中；若仍遇 `DataError`（如旧库 `VARCHAR(5)`），仅回滚该自动升级、保留原值并记录清晰 `WARNING`，避免击穿 `/api/v1/workbench-settings` 与 `/api/v1/batch/ledger-reports`。
+  - **`schedule_time` 兼容与非阻断双层加固（`22d7fe9` 后热修）**：
+    - `backend/app/services/schema_migrate.py`：`validate_deployed_schema()` 在 MySQL 方言下检测到 `workbench_settings.schedule_time` 列长度 `< 64` 时输出醒目 `WARNING`（**不再阻断启动**；此前 `22d7fe9` 的硬抛 `RuntimeError` 在无法立即执行 DDL 的 `VM-0-73-kylin` 上阻断了服务启动）；
+    - `backend/app/services/workbench_settings.py`：`ensure_settings()` 将历史 `08:00 / 60m → 11:30,16:30 / 1440` 自动升级包裹于 `session.begin_nested()` `SAVEPOINT` 中；若仍遇 `DataError`（如旧库 `VARCHAR(5)`），仅回滚该自动升级、保留原值并记录清晰 `WARNING`，避免击穿 `/api/v1/workbench-settings` 与 `/api/v1/batch/ledger-reports`；同时 `update_settings()` 拦截 `schedule_time` `DataError` 并转为明确 `400 validation_error`（提示暂仅支持单时刻）。
   - **SMTP 主机清洗与 DNS 错误可诊断化**：
     - `backend/app/services/alert_notify.py`：新增 `normalize_smtp_host()`，自动剥离普通/全角/零宽空格、`smtp://` / `smtps://` / `http(s)://` 协议头、尾部路径与单冒号 `:port` 后缀（保留合法域名、IPv4 与 IPv6 字面量）；`send_smtp_mail()` 捕获 `socket.gaierror` 并转为含具体 `host:port` 与排查指引的 `ApiError(502, "smtp_dns_error", ...)`；
     - `backend/app/services/workbench_settings.py`：保存 `smtpHost` 时复用 `normalize_smtp_host()`；

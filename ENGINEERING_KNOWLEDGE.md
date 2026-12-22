@@ -345,9 +345,9 @@
 - **分类 / 严重度 / 模块**：MySQL 列宽度契约与启动校验 ｜ **P0** ｜ `schema_migrate.py`、`workbench_settings.py`、`docs/mysql-migration-v3.sql`
 - **环境、触发条件与现象**：存量库仅补跑 `v2.1`/`v2.2`、漏跑新版 `v3` 的 `6b` 扩列段时，应用可正常启动，但打开「报告中心」提示「数据库暂不可用，请稍后重试或联系管理员」；`server.log` 与 `journalctl -u idiff` 记录 `GET /api/v1/workbench-settings` 与 `GET /api/v1/batch/ledger-reports` 均报 `DataError(1406, "Data too long for column 'schedule_time' at row 1")`。
 - **直接原因与深层根因**：旧版 `docs/mysql-migration-v2.sql` 将 `workbench_settings.schedule_time` 建为 `VARCHAR(5)`；`ensure_settings()` 在默认 `batch_cron="30 11,16 * * *"` 下自动将 `08:00 / 60m` 升级写入 `11:30,16:30`（11 字符）并 `flush()`，而启动校验 `validate_deployed_schema` 此前仅校验表/列存在性、未校验列长度。
-- **解决方案**：(1) 根治：执行 `docs/mysql-migration-v3.sql` `6b` 段或 `ALTER TABLE workbench_settings MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT '11:30,16:30'`（无 `mysql` CLI 但有 DDL 权限可用 `.venv/bin/python`；无 DDL 权限可用 `.env` 临时改 `BATCH_CRON` 止血）；(2) 代码防复发：`validate_deployed_schema()` 在 MySQL 方言下强制校验 `schedule_time` 长度 `>= 64`；`ensure_settings()` 将旧默认值自动升级纳入 `begin_nested()` `SAVEPOINT`，遇 `DataError` 仅回滚该升级、保留原值并记告警，避免击穿读路径。
+- **解决方案**：(1) 根治：执行 `docs/mysql-migration-v3.sql` `6b` 段或 `ALTER TABLE workbench_settings MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT '11:30,16:30'`；(2) 代码兼容与防复发：`validate_deployed_schema()` 在 MySQL 方言下检测到 `schedule_time < 64` 时输出醒目 `WARNING`（**不阻断启动**，避免 DBA 未扩列时服务直接起不来）；`ensure_settings()` 将旧默认值自动升级纳入 `begin_nested()` `SAVEPOINT`，遇 `DataError` 仅回滚该升级、保留原值并记告警，确保「报告中心」与「工作台设置」正常运行；`update_settings()` 遇 `schedule_time` `DataError` 时返回明确的 `400 validation_error` 提示仅支持单时刻。
 - **关联变更与文档**：`schema_migrate.py`、`workbench_settings.py`、`test_schema_migrate.py`、`DEVLOG.md`、`docs/DEPLOY_OFFLINE_LINUX.md`（第十节）。
-- **验证证据与状态**：`[已修复并验证]` — 已通过 `test_validate_deployed_schema_rejects_short_mysql_schedule_time` 与 `test_ensure_settings_survives_schedule_time_data_error` 单测。
+- **验证证据与状态**：`[已修复并验证]` — 已通过 `test_validate_deployed_schema_warns_on_short_mysql_schedule_time` 与 `test_ensure_settings_survives_schedule_time_data_error` 单测。
 - **来源与可信度**：现场日志截图 + 源码实现 + `pytest` ｜ **A 级** ｜ v1.0.0+。
 
 ---

@@ -186,12 +186,11 @@ def test_legacy_users_email_backfill_and_unique_index_migration(tmp_path):
     engine.dispose()
 
 
-def test_validate_deployed_schema_rejects_short_mysql_schedule_time(monkeypatch):
-    """Fail-closed startup check must flag legacy MySQL workbench_settings.schedule_time VARCHAR(5)."""
+def test_validate_deployed_schema_warns_on_short_mysql_schedule_time(monkeypatch, caplog):
+    """Legacy MySQL workbench_settings.schedule_time VARCHAR(5) must log a DBA warning instead of blocking startup."""
+    import logging
     from contextlib import contextmanager
     from types import SimpleNamespace
-
-    import pytest
 
     from app.services import schema_migrate as sm
 
@@ -233,13 +232,14 @@ def test_validate_deployed_schema_rejects_short_mysql_schedule_time(monkeypatch)
             with real_engine.connect() as conn:
                 yield conn
 
-    monkeypatch.setattr(sm, "_preflight_mysql", lambda _conn: None)
-    monkeypatch.setattr(sm, "inspect", lambda conn: _FakeInsp(sm.inspect_real(conn) if hasattr(sm, "inspect_real") else _real_inspect(conn)))
-
     from sqlalchemy import inspect as _real_inspect
 
-    with pytest.raises(RuntimeError, match="workbench_settings\\.schedule_time"):
+    monkeypatch.setattr(sm, "_preflight_mysql", lambda _conn: None)
+    monkeypatch.setattr(sm, "inspect", lambda conn: _FakeInsp(_real_inspect(conn)))
+
+    with caplog.at_level(logging.WARNING, logger="app.services.schema_migrate"):
         sm.validate_deployed_schema(_FakeEngine())  # type: ignore[arg-type]
+    assert any("workbench_settings.schedule_time" in rec.message for rec in caplog.records)
     engine.dispose()
 
 

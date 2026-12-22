@@ -384,10 +384,11 @@ def validate_deployed_schema(engine: Engine) -> None:
             st_col = ws_cols.get("schedule_time")
             st_len = getattr(st_col["type"], "length", None) if st_col else None
             if st_len is not None and st_len < 64:
-                raise RuntimeError(
-                    f"数据库结构列长度不足，请联系 DBA 扩展：workbench_settings.schedule_time "
-                    f"当前长度 {st_len}，要求至少 64（请执行 docs/mysql-migration-v3.sql 的 6b 段或 "
-                    f"ALTER TABLE workbench_settings MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT '11:30,16:30'）"
+                logger.warning(
+                    "数据库列长度偏小（非阻断，将兼容以单时刻模式运行）：workbench_settings.schedule_time "
+                    "当前长度 %s，建议 DBA 扩展至 64（请执行 docs/mysql-migration-v3.sql 的 6b 段或 "
+                    "ALTER TABLE workbench_settings MODIFY COLUMN schedule_time VARCHAR(64) NOT NULL DEFAULT '11:30,16:30'）",
+                    st_len,
                 )
         _validate_required_columns(conn, engine.dialect.name)
 
