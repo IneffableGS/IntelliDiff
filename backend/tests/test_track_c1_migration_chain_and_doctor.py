@@ -43,14 +43,15 @@ def test_c1_alembic_single_head_and_live_incremental_upgrade_0003_to_0007(tmp_pa
     env = dict(os.environ)
     env["DATABASE_URL"] = db_url
 
-    # 2. Verify strictly single head 20261213_0007
+    # 2. Verify strictly single head (no branch split) reaching latest migration 20261222_0011
     heads = subprocess.check_output(
         [sys.executable, "-m", "alembic", "heads"],
         cwd=str(BACKEND_DIR),
         env=env,
         text=True,
     ).strip()
-    assert heads.splitlines() == ["20261213_0007 (head)"]
+    assert len(heads.splitlines()) == 1, f"Expected single Alembic head, got: {heads}"
+    assert heads.splitlines() == ["20261222_0011 (head)"]
 
     # 3. Verify offline MySQL DDL upgrade 20261116_0002:head covers 0003->0007 cleanly
     mysql_env = dict(os.environ)
@@ -72,14 +73,19 @@ def test_c1_alembic_single_head_and_live_incremental_upgrade_0003_to_0007(tmp_pa
         "CREATE TABLE ai_invocation_logs",
         "CREATE TABLE legal_holds",
         "CREATE TABLE file_cleanup_audits",
+        "CREATE TABLE compare_tasks",
+        "org_name",
+        "is_active",
+        "ux_users_email",
+        "CREATE TABLE report_push_logs",
     ):
         assert expected in sql_proc.stdout
 
-    # 4. Verify fresh DB ensure_schema creates all 19 ORM tables
+    # 4. Verify fresh DB ensure_schema creates all ORM tables including report_push_logs
     fresh_engine = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'fresh.db').as_posix()}")
     ensure_schema(fresh_engine)
     tables = set(inspect(fresh_engine).get_table_names())
-    assert len(tables) >= 19
+    assert len(tables) >= 20
     for tbl in (
         "service_accounts",
         "distributed_locks",
@@ -87,6 +93,8 @@ def test_c1_alembic_single_head_and_live_incremental_upgrade_0003_to_0007(tmp_pa
         "ai_invocation_logs",
         "legal_holds",
         "file_cleanup_audits",
+        "compare_tasks",
+        "report_push_logs",
     ):
         assert tbl in tables
     fresh_engine.dispose()

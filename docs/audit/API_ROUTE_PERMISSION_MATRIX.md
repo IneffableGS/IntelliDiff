@@ -28,14 +28,17 @@
 | 待定 3 | `GET /api/v1/roadmap` | `viewer / reviewer / admin` | 需登录查看；写操作（`POST/PATCH/DELETE`）仅限 `admin` |
 | 待定 4 | `GET /api/v1/batch/jobs/{job_id}/email-attachments/summary`、`POST /api/v1/batch/jobs/{job_id}/email-notifications` | `admin`（通知额外支持 `batch:notify` SA） | 保守默认收紧为 `admin`，并修复 `batch.py:653` `AUD-SYS-P1-01` |
 
-## 4. 端点精确计数与分组摘要（共 101 个去重 `/api/v1/*` 端点）
+## 4. 端点策略与覆盖说明（动态对齐 `openapi_v1_contract.json`，当前共 109 个去重 `/api/v1/*` 端点）
 
-- **原始 M0 基线端点**：`79` 个
-- **Track E0 新增证据分页端点**：`2` 个（`GET /api/v1/pdf-compare/tasks/{task_id}/raw-evidences`、`GET /api/v1/pdf-compare/tasks/{task_id}/evidence-relations`）
-- **Track S1 新增身份治理端点**：`5` 个（`POST /api/v1/auth/users`、`POST /api/v1/auth/users/{username}/revoke-sessions`、`GET /api/v1/auth/service-accounts`、`POST /api/v1/auth/service-accounts`、`POST /api/v1/auth/service-accounts/{account_id}/revoke`）
-- **Track L1 新增事件投递与治理端点**：`7` 个（`/api/v1/governance/outbox/*`、`/api/v1/governance/ai-observability/*`、`/api/v1/governance/legal-holds/*` 等）
-- **Phase 1A 新增统一多格式对比平台端点**：`8` 个（`GET /api/v1/compare/capabilities`、`POST /api/v1/compare/detect`、`GET/POST /api/v1/compare/tasks`、`GET /api/v1/compare/tasks/{task_id}`、`GET /api/v1/compare/tasks/{task_id}/evidences`、`PATCH /api/v1/compare/tasks/{task_id}/diffs/{diff_id}`、`POST /api/v1/compare/tasks/{task_id}/cancel`）
-- **当前总计**：`79 + 2 + 5 + 7 + 8 = 101` 个（`3` 个公开白名单 + `98` 个默认拒绝受保护路由，零未登记路由）
+> **权威动态校验**：不再依赖易失效的固定数量硬编码断言；`backend/tests/test_track_s1_rbac_and_sessions.py` 与 `test_track_t1_openapi_and_e2e_contract.py` 通过 OpenAPI schema 动态发现全部挂载的 `/api/v1/*` 路由，校验 100% 匹配 `ROUTE_POLICIES` 与 `openapi_v1_contract.json`（零未登记路由、零漂移）。
+
+- **4 角色 RBAC（v2）+ 最小权限 Service Account**：
+  - `admin`：全量读写与身份/系统配置管理；
+  - `reviewer`：对比执行、复核记录读写与导出、报告推送与推送记录查看（无系统配置与用户管理权限）；
+  - `auditor`（正交只读审计）：可只读查阅 `/api/v1/audit-logs`、`/api/v1/system/status`、`/api/v1/governance/outbox`、`/api/v1/governance/ai-logs`、`/api/v1/governance/legal-holds`、`/api/v1/report-pushes`（无业务写权限与用户管理权限）；
+  - `viewer`：仅可只读浏览报告与基础配置（脱敏），禁止查阅 `/api/v1/audit-logs` 及 `/api/v1/report-pushes*`（含收件人邮箱列表）。
+- **报告推送（3 个端点，2026-12-22 新增）**：`GET /api/v1/report-pushes/recipients`（`reviewer`/`admin` + `report:read`）、`GET /api/v1/report-pushes`（`reviewer`/`auditor`/`admin` + `report:read`/`audit:read`）、`POST /api/v1/report-pushes`（`reviewer`/`admin` + `batch:notify`）。
+- **路由级依赖对齐**：`governance.py`（`GET outbox/ai-logs/legal-holds` → `require_auditor_or_admin_access`、`POST audit-logs*` → `require_reviewer_or_admin_access`）与 `records.py`（`POST/PATCH/exports/evidence` → `require_reviewer_or_admin_access`）均已与 `ROUTE_POLICIES` 严格一致。
 
 | 分组 | 端点数量 | 角色 / Scope 策略 |
 |---|---|---|

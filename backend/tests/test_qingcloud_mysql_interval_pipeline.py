@@ -216,7 +216,7 @@ def test_settings_api_persists_interval_and_validates(tmp_path: Path):
         assert r0.status_code == 200
         s0 = r0.json()["data"]["settings"]
         assert s0["scheduleIntervalMinutes"] == 60
-        assert "每隔 1 小时" in s0["scheduleSummary"]
+        assert "每天 11:30、16:30" in s0["scheduleSummary"]
 
         r1 = client.put(
             "/api/v1/workbench-settings",

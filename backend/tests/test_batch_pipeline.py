@@ -139,6 +139,6 @@ def test_process_fails_when_local_old_missing(tmp_path: Path):
         assert status == "FAILED"
         item = session.get(BatchJobItemRow, "item1")
         assert item is not None
-        assert "本地旧合同不存在" in item.error_message
+        assert "本地基准文档不存在" in item.error_message
         assert fake.exists("ppf/new/2026/11/18/09/PN1.pdf")
         assert fake.exists("pdf-verify/2026/11/18/PN1/error.json")

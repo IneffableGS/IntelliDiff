@@ -548,6 +548,22 @@ CREATE TABLE IF NOT EXISTS pp_schema_meta (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='Schema 升级状态与版本标记';
 
+INSERT INTO pp_schema_meta (meta_key, meta_value, updated_at)
+VALUES ('schema_release', '2026.12.09.h1', UTC_TIMESTAMP(6))
+ON DUPLICATE KEY UPDATE
+  meta_value = VALUES(meta_value),
+  updated_at = VALUES(updated_at);
+
+-- Alembic 迁移版本基线（仅在表为空时初始化为当前 head 20261222_0011）
+CREATE TABLE IF NOT EXISTS alembic_version (
+  version_num VARCHAR(32) NOT NULL,
+  PRIMARY KEY (version_num)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO alembic_version (version_num)
+SELECT '20261222_0011'
+WHERE NOT EXISTS (SELECT 1 FROM alembic_version);
+
 -- 对比报告可选择推送记录（支持按人员/角色选择推送）
 CREATE TABLE IF NOT EXISTS report_push_logs (
   id                        VARCHAR(40)   NOT NULL COMMENT '推送记录 ID',

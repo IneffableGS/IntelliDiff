@@ -23,7 +23,6 @@ from app.services.records import ApiError
 _ITERATIONS = 120_000
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DEFAULT_ORG_NAME = "总公司"
-DEFAULT_ADMIN_EMAIL = "linbowen@ruiinsurance.com"
 DEFAULT_EMAIL_DOMAIN = "ruiinsurance.com"
 
 _ALLOWED_SERVICE_SCOPES = frozenset(
@@ -112,8 +111,6 @@ def normalize_email(email: str | None) -> str:
 
 def _fallback_email_for_username(username: str) -> str:
     cleaned = (username or "").strip().lower()
-    if cleaned == "linbowen":
-        return DEFAULT_ADMIN_EMAIL
     if _EMAIL_RE.match(cleaned):
         return cleaned
     safe_local = re.sub(r"[^a-z0-9._+-]", "", cleaned) or "user"
@@ -169,44 +166,62 @@ def ensure_bootstrap_admin(
     *,
     username: str,
     password: str,
-    email: str = DEFAULT_ADMIN_EMAIL,
+    email: str | None = None,
     org_name: str = DEFAULT_ORG_NAME,
-) -> None:
+) -> dict[str, Any] | None:
+    """Create or recover the configured bootstrap admin without hardcoded account overrides.
+
+    Security invariants:
+    - Never special-cases any literal username (driven strictly by Settings / arguments).
+    - Promotes/reactivates an existing account ONLY when `password` is explicitly configured
+      OR zero active admins currently exist in the database.
+    - Never overwrites administrator-edited non-empty `org_name` or `email` on restart.
+    - Returns structured action metadata so startup can emit an audit log entry.
+    """
     username = username.strip()
     if not username:
-        return
+        return None
     norm_org = normalize_org_name(org_name)
-    norm_email = normalize_email(email or _fallback_email_for_username(username))
+    norm_email = normalize_email(email) if (email or "").strip() else _fallback_email_for_username(username)
     existing = session.scalar(select(UserRow).where(UserRow.username == username))
     if existing is not None:
-        changed = False
-        if (existing.role or "").strip().lower() != "admin":
-            has_other_admin = (
-                session.scalar(select(UserRow.id).where(UserRow.role == "admin").limit(1)) is not None
+        changes: list[str] = []
+        has_active_admin = (
+            session.scalar(
+                select(UserRow.id)
+                .where(func.lower(UserRow.role) == "admin", UserRow.is_active.is_(True))
+                .limit(1)
             )
-            if password or not has_other_admin or username == "linbowen":
-                existing.role = "admin"
-                changed = True
-        if not (existing.org_name or "").strip() or (username == "linbowen" and existing.org_name != norm_org):
+            is not None
+        )
+        should_recover = bool(password) or not has_active_admin
+        if (existing.role or "").strip().lower() != "admin" and should_recover:
+            existing.role = "admin"
+            changes.append("promoted_to_admin")
+        if not getattr(existing, "is_active", True) and should_recover:
+            existing.is_active = True
+            changes.append("reactivated")
+        if not (existing.org_name or "").strip():
             existing.org_name = norm_org
-            changed = True
+            changes.append("org_backfilled")
         current_email = (getattr(existing, "email", "") or "").strip().lower()
-        if not current_email or (username == "linbowen" and current_email != norm_email):
+        if not current_email:
             email_owner = session.scalar(
-                select(UserRow.id).where(func.lower(UserRow.email) == norm_email, UserRow.id != existing.id).limit(1)
+                select(UserRow.id)
+                .where(func.lower(UserRow.email) == norm_email, UserRow.id != existing.id)
+                .limit(1)
             )
             if email_owner is None:
                 existing.email = norm_email
-                changed = True
-        if not getattr(existing, "is_active", True):
-            existing.is_active = True
-            changed = True
-        if changed:
+                changes.append("email_backfilled")
+        if changes:
             session.flush()
-        return
+            return {"action": "BOOTSTRAP_ADMIN_RECOVERED", "username": username, "changes": changes}
+        return None
     if not password:
-        return
+        return None
     ensure_user(session, username, password, email=norm_email, role="admin", org_name=norm_org)
+    return {"action": "BOOTSTRAP_ADMIN_CREATED", "username": username, "changes": ["created"]}
 
 
 def list_users(session: Session) -> list[dict[str, Any]]:
@@ -275,12 +290,12 @@ def update_user(
     next_active = bool(getattr(row, "is_active", True)) if is_active is None else bool(is_active)
 
     # Guard: never demote or disable the last active admin
-    was_active_admin = row.role == "admin" and bool(getattr(row, "is_active", True))
+    was_active_admin = (row.role or "").strip().lower() == "admin" and bool(getattr(row, "is_active", True))
     will_be_active_admin = next_role == "admin" and next_active
     if was_active_admin and not will_be_active_admin:
         other_admin = session.scalar(
             select(UserRow.id)
-            .where(UserRow.role == "admin", UserRow.is_active.is_(True), UserRow.id != row.id)
+            .where(func.lower(UserRow.role) == "admin", UserRow.is_active.is_(True), UserRow.id != row.id)
             .limit(1)
         )
         if other_admin is None:

@@ -24,7 +24,14 @@ for req in \
   "backend/pyproject.toml" \
   "docs/mysql-schema.sql" \
   "docs/mysql-migration-v2.sql" \
+  "docs/mysql-migration-v2.1-users-org-rbac.sql" \
+  "docs/mysql-migration-v2.2-users-email-report-push.sql" \
   "docs/mysql-migration-v3.sql" \
+  "deploy/rapidocr-requirements-linux.txt" \
+  "deploy/offline-upgrade.sh" \
+  "deploy/offline-rollback.sh" \
+  "deploy/offline-service.sh" \
+  "deploy/offline-nohup.sh" \
   "scripts/verify_manual_batch_rerun.py"
 do
   if [ ! -e "$ROOT/$req" ]; then
@@ -145,6 +152,6 @@ fi
 
 echo
 echo "离线安装完成！后续启动方式："
-echo "  1. 编辑 $ROOT/.env（配置 DATABASE_URL 等环境变量）"
-echo "  2. 执行 bash deploy/offline-service.sh start（systemd）"
+echo "  1. 编辑 $ROOT/.env（配置 DATABASE_URL 等环境变量；如使用 MySQL 主库，请先由 DBA 确认表结构已达 Alembic 20261222_0011，即 docs/mysql-schema.sql 或 v3 → v2.1 → v2.2 迁移）"
+echo "  2. 执行 bash deploy/offline-service.sh start（systemd）或 bash deploy/offline-nohup.sh start（非 root）"
 echo "  3. 运行 ./deploy/offline-verify.sh http://127.0.0.1:8011 验证服务与字体/离线资源"

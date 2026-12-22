@@ -142,11 +142,10 @@ def test_m10_style_degradation_red_warning_lost_vs_benign_font_family():
         old_name="old.pdf",
         new_name="new.pdf",
     )
-    tech = [d for d in res["diffs"] if d.get("diffType") == "technical"]
-    assert tech
-    assert tech[0]["risk"] in {"medium", "high"}
-    assert tech[0]["needsReview"] is True
-    assert (tech[0].get("evidence") or {}).get("styleDegradation") == "emphasis_color_lost"
+    # 2026-12-21 policy (AGENTS.md #12): pure font/color/style formatting diffs are excluded from business diffs
+    assert res["verdict"] == "一致"
+    assert [d for d in res["diffs"] if d.get("diffType") in {"technical", "layout"}] == []
+    assert [d for d in res["diffs"] if d.get("diffType") in {"text", "business_content", "numeric"}] == []
 
 
 def test_controlled_llm_semantic_fold_redlines_and_cache():
@@ -246,4 +245,4 @@ def test_fault_injection_corrupted_pdf_and_generic_without_core_matrix_fail_clos
         llm_client=_CrashingLlmClient(),
     )
     assert res_llm_err["verdictCode"] == "HAS_DIFFERENCES"
-    assert res_llm_err["llmAssist"]["status"] == "skipped_no_complex_diffs"
+    assert res_llm_err["llmAssist"]["status"] == "degraded_timeout"

@@ -267,13 +267,11 @@ def test_position_shift_is_layout_and_not_hidden():
     right = _pdf([[{"text": "Insured address line stays the same", "y": 220}]])
     result = compare_pdf_bytes(left, right, task_id="PC-TESTID09", old_name="old.pdf", new_name="new.pdf")
 
-    assert result["verdict"] == "需复核"
-    layout = _by_type(result, "layout")
-    assert layout
-    assert layout[0]["evidence"]["dy"] > 15
-    assert layout[0]["oldBBox"]["y"] != layout[0]["newBBox"]["y"]
+    # 2026-12-21 policy (AGENTS.md #12): pure layout/coordinate shifts are excluded from business diffs
+    assert result["verdict"] == "一致"
     assert "text" not in _types(result)
-    assert result["verdict"] != "一致"
+    assert "layout" not in _types(result)
+    assert result["summary"]["coverage"]["text"] == "verified"
 
 
 def test_font_change_is_technical_not_consistency():
@@ -281,10 +279,10 @@ def test_font_change_is_technical_not_consistency():
     right = _pdf([[{"text": "Service phone 95300", "y": 100, "font": "tiro", "size": 18}]])
     result = compare_pdf_bytes(left, right, task_id="PC-TESTID10", old_name="old.pdf", new_name="new.pdf")
 
-    assert result["verdict"] == "需复核"
-    technical = _by_type(result, "technical")
-    assert technical
-    assert technical[0]["evidence"]["oldSize"] != technical[0]["evidence"]["newSize"]
+    # 2026-12-21 policy (AGENTS.md #12): pure font/size formatting changes are excluded from business diffs
+    assert result["verdict"] == "一致"
+    assert "text" not in _types(result)
+    assert "technical" not in _types(result)
     assert result["summary"]["coverage"]["text"] == "verified"
 
 
@@ -327,11 +325,9 @@ def test_visual_shift_keeps_before_and_after_metrics(tmp_path):
     assert page["heatmapBefore"] and page["heatmapAfter"]
     assert (tmp_path / "heat" / page["heatmapBefore"]).is_file()
     assert (tmp_path / "heat" / page["heatmapAfter"]).is_file()
-    assert any(
-        item["diffType"] == "layout"
-        or item["evidence"].get("kind") in {"visual_shift", "visual_content"}
-        for item in result["diffs"]
-    )
+    # Visual shift metrics remain recorded on page level even when pure layout shifts are excluded from diffs[]
+    assert result["verdict"] == "一致"
+    assert not any(item["diffType"] in {"text", "business_content", "numeric"} for item in result["diffs"])
 
 
 def test_corrupt_file_is_undetermined_and_records_the_reason():
@@ -746,10 +742,9 @@ def test_clause_color_and_second_span_font_size_changes_detected():
     right = _styled_pdf(text_color=(0.0, 0.0, 0.0), second_size=18.0)
     res = compare_pdf_bytes(left, right, task_id="PC-STYLE1", old_name="old.pdf", new_name="new.pdf")
 
-    assert res["verdict"] == "需复核"
-    tech = [d for d in res["diffs"] if d["diffType"] == "technical"]
-    assert any((d.get("evidence") or {}).get("kind") == "color" and d["risk"] == "medium" for d in tech)
-    assert any("highlighted suffix" in d.get("oldText", "") for d in tech)
+    # 2026-12-21 policy (AGENTS.md #12): pure color/font-size changes are excluded from business diffs
+    assert res["verdict"] == "一致"
+    assert [d for d in res["diffs"] if d["diffType"] in {"technical", "text", "business_content"}] == []
 
 
 def test_content_anchor_piecewise_shift_suppresses_cascade_and_matches_shifted_image():
@@ -789,18 +784,12 @@ def test_content_anchor_piecewise_shift_suppresses_cascade_and_matches_shifted_i
         old_name="old.pdf",
         new_name="new.pdf",
     )
-    pos_layouts = [
-        d
-        for d in res["diffs"]
-        if d["diffType"] == "layout"
-        and (d.get("evidence") or {}).get("kind") in {"position", "anchor_band_shift", "global_margin_shift"}
-    ]
-    assert len(pos_layouts) == 1
-    assert (pos_layouts[0].get("evidence") or {}).get("kind") in {"anchor_band_shift", "global_margin_shift"}
+    # 2026-12-21 policy: pure layout shifts are excluded from diffs[], while shifted image must NOT trigger missing/added image FPR
     assert not any(
         (d.get("evidence") or {}).get("kind") in {"missing_image", "added_image"}
         for d in res["diffs"]
     )
+    assert not any(d["diffType"] == "layout" for d in res["diffs"])
 
 
 def test_orb_affine_plus_ecc_registers_rotated_scan_page():
@@ -907,7 +896,8 @@ def test_general_keyless_merged_and_cross_page_continuation_tables():
     )
     res_same = compare_pdf_bytes(old_cont, new_same, task_id="PC-CONT1", old_name="old.pdf", new_name="new.pdf")
     assert not any(d["diffType"] == "table_data" for d in res_same["diffs"])
-    assert any((d.get("evidence") or {}).get("kind") == "table_pagination_shift" for d in res_same["diffs"])
+    # 2026-12-21 policy: pure cross-page pagination reflow produces no business diff
+    assert res_same["verdict"] == "一致"
 
     new_mod = _cont_pdf(
         [["1", "1000.00"], ["2", "2000.00"], ["3", "3000.00"], ["4", "4888.00"]],

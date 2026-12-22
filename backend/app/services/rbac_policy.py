@@ -1,11 +1,11 @@
-"""Declarative 101-endpoint RBAC, Service Account, Cookie + CSRF & default-deny policy engine (ADR-01 / Track S1 + Phase 1A).
+"""Declarative RBAC, Service Account, Cookie + CSRF & default-deny policy engine (ADR-01 / Track S1 + Phase 1A + 4-role RBAC v2).
 
 Security invariants:
 - Exact 3-endpoint public whitelist:
     1. GET  /api/v1/health
     2. POST /api/v1/auth/login
     3. POST /api/v1/sessions
-- All other 98/101 API v1 endpoints default-deny anonymous access (HTTP 401).
+- All other API v1 endpoints default-deny anonymous access (HTTP 401).
 - Four human roles: viewer, reviewer, auditor (orthogonal read-only audit), admin (new users default to viewer).
 - Independent Service Account (`svc:<name>`) authenticated via `Authorization: Bearer`
   with strict minimal Scope whitelist (never admin:* by default; CSRF-exempt).
@@ -118,7 +118,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", "/api/v1/records/{record_id}/restore", roles=ADMIN_ONLY),
     # 2.2b Selective Comparison Report Push (3)
     _p("GET", "/api/v1/report-pushes/recipients", roles=REVIEWER_PLUS, scopes=frozenset({"report:read"})),
-    _p("GET", "/api/v1/report-pushes", roles=ALL_ROLES, scopes=frozenset({"report:read", "audit:read"})),
+    _p("GET", "/api/v1/report-pushes", roles=REVIEWER_OR_AUDITOR_PLUS, scopes=frozenset({"report:read", "audit:read"})),
     _p("POST", "/api/v1/report-pushes", roles=REVIEWER_PLUS, scopes=frozenset({"batch:notify"})),
     # 2.3 Governance, Audit, Ignore Rules, Evidence & Roadmap (15)
     _p("GET", "/api/v1/audit-logs", roles=AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
@@ -267,7 +267,7 @@ def validate_production_security_config(settings: Any, *, strict: bool | None = 
     if pwd in _WEAK_DEFAULT_PASSWORDS:
         issues.append("BOOTSTRAP_ADMIN_PASSWORD uses weak default password")
 
-    for field_name in ("database_url", "oracle_dsn", "pub_email_db_host", "s3_endpoint_url"):
+    for field_name in ("database_url", "oracle_dsn", "pub_email_mysql_host", "s3_endpoint_url"):
         val = str(getattr(settings, field_name, "") or "")
         for ip in _HARDCODED_TEST_IPS:
             if ip in val:

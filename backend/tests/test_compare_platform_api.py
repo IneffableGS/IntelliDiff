@@ -33,7 +33,8 @@ def _make_pdf_bytes(text: str) -> bytes:
 
 
 @pytest.fixture()
-def client(tmp_path):
+def client(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AUTH_ENFORCE_RBAC", "1")
     settings = Settings(
         database_url=f"sqlite+pysqlite:///{tmp_path / 'compare_platform_test.db'}",
         pdf_compare_dir=str(tmp_path / "pdf-compare"),
@@ -48,7 +49,7 @@ def client(tmp_path):
 
 def _login_admin(tc: TestClient) -> dict[str, str]:
     resp = tc.post("/api/v1/sessions", json={"username": "admin", "password": "TestPassword!2026"})
-    assert resp.status_code == 200
+    assert resp.status_code == 201
     csrf = tc.cookies.get("civs_csrf") or ""
     return {"X-CSRF-Token": csrf}
 
@@ -67,8 +68,15 @@ def test_capabilities_and_detect_endpoints(client):
     assert cap_resp.status_code == 200
     data = cap_resp.json()["data"]
     assert data["protocolVersion"] == UNIFIED_PROTOCOL_VERSION
-    assert [f["formatFamily"] for f in data["activeFormats"]] == ["pdf"]
-    assert [e["engineId"] for e in data["engines"]] == ["pdf_v31"]
+    assert set(f["formatFamily"] for f in data["activeFormats"]) == {
+        "pdf",
+        "image",
+        "text",
+        "structured_data",
+        "markdown",
+        "code",
+    }
+    assert "pdf_v31" in [e["engineId"] for e in data["engines"]]
 
     pdf_a = _make_pdf_bytes("Policy Amount 100000")
     detect_ok = tc.post(

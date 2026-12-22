@@ -63,12 +63,25 @@ def _discover_api_v1_routes(app) -> list[tuple[str, str]]:
 
 
 def test_every_registered_api_v1_route_is_covered_by_rbac_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """All registered FastAPI /api/v1/* endpoints (79 baseline + E0 + S1 admin endpoints) must match an explicit policy."""
+    """Dynamic route discovery: every live /api/v1/* endpoint must match an explicit RBAC policy and OpenAPI snapshot."""
+    import json
+
     app = _build_s1_app(tmp_path, monkeypatch)
     discovered = _discover_api_v1_routes(app)
+    assert len(discovered) > 0
 
-    # Exact deduplicated route count: 79 baseline + 2 E0 + 5 S1 + 8 L1 governance + 8 P1A compare + 2 batch ledger report = 104
-    assert len(discovered) == 104
+    snap_path = Path(__file__).resolve().parent / "snapshots" / "openapi_v1_contract.json"
+    snapshot = json.loads(snap_path.read_text(encoding="utf-8"))
+    snapshot_pairs = sorted(
+        (m.upper(), p)
+        for p, methods in (snapshot.get("paths") or {}).items()
+        for m in methods
+    )
+    assert sorted(discovered) == sorted(snapshot_pairs), (
+        f"Live routes drifted from openapi_v1_contract.json: "
+        f"added={sorted(set(discovered) - set(snapshot_pairs))}, "
+        f"removed={sorted(set(snapshot_pairs) - set(discovered))}"
+    )
 
     unmatched: list[tuple[str, str]] = []
     public_routes: list[tuple[str, str]] = []
@@ -89,17 +102,24 @@ def test_every_registered_api_v1_route_is_covered_by_rbac_policy(tmp_path: Path,
 
 
 def test_rbac_matrix_all_endpoints_x_five_principals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Exhaustive policy + live HTTP enforcement matrix across all routes and 5 principals."""
+    """Exhaustive policy + live HTTP enforcement matrix across all discovered routes, 4 human roles, and scoped Service Accounts."""
     app = _build_s1_app(tmp_path, monkeypatch)
     with TestClient(app) as client:
-        # Provision viewer, reviewer, admin, and a scoped Service Account
+        # Provision viewer, reviewer, auditor, and scoped Service Accounts
         with app.state.session_factory() as sess:
-            create_user(sess, username="viewer_u", password="ViewerPass!2026", role="viewer")
-            create_user(sess, username="reviewer_u", password="ReviewerPass!2026", role="reviewer")
+            create_user(sess, username="viewer_u", email="viewer_u@ruiinsurance.com", password="ViewerPass!2026", role="viewer")
+            create_user(sess, username="reviewer_u", email="reviewer_u@ruiinsurance.com", password="ReviewerPass!2026", role="reviewer")
+            create_user(sess, username="auditor_u", email="auditor_u@ruiinsurance.com", password="AuditorPass!2026", role="auditor", org_name="审计部")
             sa = create_service_account(
                 sess,
                 name="ci-monitor",
                 scopes=["health:read", "report:read"],
+                created_by="admin_s1",
+            )
+            sa_audit = create_service_account(
+                sess,
+                name="audit-bot",
+                scopes=["audit:read"],
                 created_by="admin_s1",
             )
             sess.commit()
@@ -113,12 +133,14 @@ def test_rbac_matrix_all_endpoints_x_five_principals(tmp_path: Path, monkeypatch
 
         viewer_client = _login_client("viewer_u", "ViewerPass!2026")
         reviewer_client = _login_client("reviewer_u", "ReviewerPass!2026")
+        auditor_client = _login_client("auditor_u", "AuditorPass!2026")
         admin_client = _login_client("admin_s1", "StrongPassword!2026")
         sa_headers = {"Authorization": f"Bearer {sa['token']}"}
+        sa_audit_headers = {"Authorization": f"Bearer {sa_audit['token']}"}
 
-        # 1. Verify anonymous principal gets 401 on EVERY non-public endpoint (all 79+ routes)
+        # 1. Verify anonymous principal gets 401 on EVERY non-public endpoint (dynamic discovery)
         discovered = _discover_api_v1_routes(app)
-        assert len(discovered) >= 79
+        assert len(discovered) > 0
 
         for method, template in discovered:
             concrete = _sample_path(template)
@@ -129,12 +151,14 @@ def test_rbac_matrix_all_endpoints_x_five_principals(tmp_path: Path, monkeypatch
             resp = client.request(method, concrete)
             assert resp.status_code == 401, f"Anonymous {method} {concrete} expected 401, got {resp.status_code}"
 
-        # 2. Verify policy decision table across all 5 principals for every registered route
+        # 2. Verify policy decision table across all 4 human roles + scoped service accounts
         principals = {
             "viewer": {"actorType": "user", "role": "viewer"},
             "reviewer": {"actorType": "user", "role": "reviewer"},
+            "auditor": {"actorType": "user", "role": "auditor"},
             "admin": {"actorType": "user", "role": "admin"},
             "service_read": {"actorType": "service", "scopes": ["health:read", "report:read"]},
+            "service_audit": {"actorType": "service", "scopes": ["audit:read"]},
         }
         for method, template in discovered:
             concrete = _sample_path(template)
@@ -144,24 +168,53 @@ def test_rbac_matrix_all_endpoints_x_five_principals(tmp_path: Path, monkeypatch
                 continue
             # Admin is always allowed on every non-public route
             assert authorize_principal(policy, principals["admin"]) is True
-            # Viewer must never be allowed to perform mutating calls except logout
+            # Viewer and Auditor must never be allowed mutating calls except logout
             if method in {"POST", "PUT", "PATCH", "DELETE"} and concrete != "/api/v1/sessions/current":
                 assert authorize_principal(policy, principals["viewer"]) is False, (
                     f"Viewer should not be allowed {method} {template}"
                 )
-            # Read-only service account must never be allowed admin-only write routes
-            if policy.roles == frozenset({"admin"}) and not policy.scopes:
+                assert authorize_principal(policy, principals["auditor"]) is False, (
+                    f"Auditor should not be allowed {method} {template}"
+                )
+            # Read-only service account must never be allowed admin-only routes with no matching scope
+            if policy.roles == frozenset({"admin"}) and not (policy.scopes & {"health:read", "report:read"}):
                 assert authorize_principal(policy, principals["service_read"]) is False
+            # Audit-only service account must never mutate
+            if method in {"POST", "PUT", "PATCH", "DELETE"}:
+                assert authorize_principal(policy, principals["service_audit"]) is False
 
-        # 3. Live HTTP spot-checks across all 5 principals on representative endpoints
-        # Admin-only endpoints
+        # 3. Live HTTP checks across all 4 human roles & service accounts
+        # Audit logs: orthogonal auditor + admin + audit:read SA allowed; viewer/reviewer denied
         for client_obj, expected in [
             (viewer_client, 403),
             (reviewer_client, 403),
+            (auditor_client, 200),
             (admin_client, 200),
         ]:
-            r = client_obj.get("/api/v1/audit-logs")
-            assert r.status_code == expected
+            assert client_obj.get("/api/v1/audit-logs").status_code == expected
+        assert client.get("/api/v1/audit-logs", headers=sa_audit_headers).status_code == 200
+
+        # Report push history & recipients (least privilege: viewer cannot read pushed email lists)
+        assert viewer_client.get("/api/v1/report-pushes").status_code == 403
+        assert viewer_client.get("/api/v1/report-pushes/recipients").status_code == 403
+        assert auditor_client.get("/api/v1/report-pushes").status_code == 200
+        assert auditor_client.get("/api/v1/report-pushes/recipients").status_code == 403
+        assert reviewer_client.get("/api/v1/report-pushes").status_code == 200
+        assert reviewer_client.get("/api/v1/report-pushes/recipients").status_code == 200
+        assert admin_client.get("/api/v1/report-pushes/recipients").status_code == 200
+
+        # Auditor has orthogonal read-only access to system status, AI logs, outbox & legal holds, denied write ops
+        assert auditor_client.get("/api/v1/system/status").status_code == 200
+        assert auditor_client.get("/api/v1/governance/ai-logs").status_code == 200
+        assert auditor_client.get("/api/v1/governance/outbox").status_code == 200
+        assert auditor_client.get("/api/v1/governance/legal-holds").status_code == 200
+        a_csrf = auditor_client.cookies.get(CSRF_COOKIE_NAME)
+        assert auditor_client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: a_csrf},
+            json={"reportType": "batch_job", "reportIds": ["BJ-1"], "targetRoles": ["admin"]},
+        ).status_code == 403
+        assert auditor_client.get("/api/v1/auth/users").status_code == 403
 
         # Viewer cannot trigger batch or create ignore rule (with valid CSRF)
         v_csrf = viewer_client.cookies.get(CSRF_COOKIE_NAME)
@@ -176,14 +229,26 @@ def test_rbac_matrix_all_endpoints_x_five_principals(tmp_path: Path, monkeypatch
             json={},
         ).status_code == 403
 
-        # Reviewer cannot write workbench settings or manage service accounts
+        # Reviewer cannot write workbench settings or manage users / service accounts
         r_csrf = reviewer_client.cookies.get(CSRF_COOKIE_NAME)
         assert reviewer_client.put(
             "/api/v1/workbench-settings",
             headers={CSRF_HEADER_NAME: r_csrf},
             json={"scheduleEnabled": False},
         ).status_code == 403
+        assert reviewer_client.get("/api/v1/auth/users").status_code == 403
         assert reviewer_client.get("/api/v1/auth/service-accounts").status_code == 403
+        # Reviewer CAN create verification records (route-level dep must match rbac_policy.REVIEWER_PLUS)
+        assert reviewer_client.post(
+            "/api/v1/verification-records",
+            headers={CSRF_HEADER_NAME: r_csrf},
+            json={
+                "policyNo": "POL-REV-RBAC-1",
+                "mode": "THREE_WAY_REAL",
+                "verdict": "PASS",
+                "reviewer": "reviewer_u",
+            },
+        ).status_code == 201
 
         # Service Account with health:read can access system status, but NOT cleanup or admin users
         assert client.get("/api/v1/system/status", headers=sa_headers).status_code == 200
@@ -233,13 +298,72 @@ def test_cookie_httponly_samesite_csrf_and_session_revocation(tmp_path: Path, mo
         assert r_cross.status_code == 403
         assert r_cross.json()["error"]["code"] == "csrf_origin_mismatch"
 
-        # Valid CSRF + same-origin -> 201
+        # Valid CSRF + same-origin + mandatory email -> 201
         r_ok = client.post(
             "/api/v1/auth/users",
             headers={CSRF_HEADER_NAME: csrf_token},
-            json={"username": "u_new", "password": "NewUserPass!2026", "role": "viewer"},
+            json={
+                "username": "u_new",
+                "email": "u_new@ruiinsurance.com",
+                "password": "NewUserPass!2026",
+                "role": "viewer",
+                "orgName": "北京分公司",
+            },
         )
         assert r_ok.status_code == 201
+        assert r_ok.json()["data"]["email"] == "u_new@ruiinsurance.com"
+        assert r_ok.json()["data"]["orgName"] == "北京分公司"
+
+        # Missing email rejected (400); duplicate email rejected (409); null email on PATCH rejected (400)
+        assert client.post(
+            "/api/v1/auth/users",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={"username": "u_no_email", "password": "NewUserPass!2026", "role": "viewer"},
+        ).status_code == 400
+        assert client.post(
+            "/api/v1/auth/users",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={
+                "username": "u_dup_email",
+                "email": "U_NEW@ruiinsurance.com",
+                "password": "NewUserPass!2026",
+                "role": "viewer",
+            },
+        ).status_code == 409
+        assert client.patch(
+            "/api/v1/auth/users/u_new",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={"email": None},
+        ).status_code == 400
+
+        # Cannot demote or disable the last active admin
+        assert client.patch(
+            "/api/v1/auth/users/admin_s1",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={"role": "reviewer"},
+        ).status_code == 400
+        assert client.patch(
+            "/api/v1/auth/users/admin_s1",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={"isActive": False},
+        ).status_code == 400
+
+        # Login via bound email (case-insensitive) succeeds
+        user_client = TestClient(app)
+        r_email_login = user_client.post(
+            "/api/v1/auth/login",
+            json={"username": "U_NEW@RUIINSURANCE.COM", "password": "NewUserPass!2026"},
+        )
+        assert r_email_login.status_code == 200
+        assert r_email_login.json()["data"]["username"] == "u_new"
+
+        # Disabling user revokes existing sessions immediately
+        assert client.patch(
+            "/api/v1/auth/users/u_new",
+            headers={CSRF_HEADER_NAME: csrf_token},
+            json={"isActive": False},
+        ).status_code == 200
+        assert user_client.get("/api/v1/auth/me").status_code == 401
 
         # Logout revokes session -> subsequent /auth/me returns 401
         r_logout = client.delete("/api/v1/sessions/current", headers={CSRF_HEADER_NAME: csrf_token})
@@ -277,7 +401,7 @@ def test_audit_operator_cannot_be_forged_and_non_admin_settings_redacted(
     app = _build_s1_app(tmp_path, monkeypatch)
     with TestClient(app) as client:
         with app.state.session_factory() as sess:
-            create_user(sess, username="viewer_s1", password="ViewerPass!2026", role="viewer")
+            create_user(sess, username="viewer_s1", email="viewer_s1@ruiinsurance.com", password="ViewerPass!2026", role="viewer")
             sess.commit()
 
         # Login as admin and attempt to forge X-Operator-Name
@@ -424,12 +548,152 @@ def test_legacy_bootstrap_admin_promoted_from_reviewer_to_admin_and_can_trigger_
         row = sess.scalar(select(UserRow).where(UserRow.username == "linbowen"))
         assert row is not None and row.role == "admin"
 
-        # If another admin exists and bootstrap password is empty, intentional demotion is respected
-        ensure_user(sess, "other_admin", "OtherAdmin!2026", role="admin")
+        # If another active admin exists and bootstrap password is empty, intentional demotion/deactivation is respected
+        # (even for historical default username 'linbowen' — zero hardcoded privilege overrides).
+        ensure_user(sess, "other_admin", "OtherAdmin!2026", email="other_admin@ruiinsurance.com", role="admin")
         row.role = "reviewer"
+        row.is_active = False
         sess.commit()
 
-        ensure_bootstrap_admin(sess, username="linbowen", password="")
+        boot_noop = ensure_bootstrap_admin(sess, username="linbowen", password="")
         sess.commit()
         row = sess.scalar(select(UserRow).where(UserRow.username == "linbowen"))
-        assert row is not None and row.role == "reviewer"
+        assert boot_noop is None
+        assert row is not None and row.role == "reviewer" and row.is_active is False
+
+        # If the other admin is disabled (zero active admins remain), recovery activates and returns audit metadata
+        other = sess.scalar(select(UserRow).where(UserRow.username == "other_admin"))
+        assert other is not None
+        other.is_active = False
+        sess.commit()
+
+        boot_rec = ensure_bootstrap_admin(sess, username="linbowen", password="")
+        sess.commit()
+        row = sess.scalar(select(UserRow).where(UserRow.username == "linbowen"))
+        assert boot_rec is not None and boot_rec["action"] == "BOOTSTRAP_ADMIN_RECOVERED"
+        assert row is not None and row.role == "admin" and row.is_active is True
+
+
+def test_selective_report_push_dedup_validation_and_audit_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify selective report push resolves role+user union with email dedup, enforces validation, and audits SENT/FAILED."""
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from app.models.audit import AuditLogRow
+    from app.models.records import VerificationRecordRow
+    from app.models.reliability import ReportPushLogRow
+    from app.services import report_push as rp_svc
+
+    app = _build_s1_app(tmp_path, monkeypatch)
+    sent_mails: list[dict] = []
+    monkeypatch.setattr(rp_svc, "send_smtp_mail", lambda **kw: sent_mails.append(kw))
+
+    with TestClient(app) as client:
+        with app.state.session_factory() as sess:
+            create_user(sess, username="rev_push", email="rev_push@ruiinsurance.com", password="ReviewerPass!2026", role="reviewer")
+            create_user(sess, username="aud_push", email="aud_push@ruiinsurance.com", password="AuditorPass!2026", role="auditor")
+            create_user(sess, username="dis_push", email="dis_push@ruiinsurance.com", password="DisabledPass!2026", role="auditor")
+            from app.services.auth import update_user
+            update_user(sess, username="dis_push", is_active=False)
+            now = datetime.now(timezone.utc)
+            sess.add(
+                VerificationRecordRow(
+                    id="VR-20261222-ABCDEF",
+                    created_at=now,
+                    updated_at=now,
+                    policy_no="POL-PUSH-001",
+                    mode="THREE_WAY_REAL",
+                    verdict="PASS",
+                    reviewer="rev_push",
+                    notes="",
+                    stats={"diffCount": 0, "blockerCount": 0},
+                    vision_models_used=[],
+                    checks_snapshot=[],
+                    top_diffs_summary=[],
+                )
+            )
+            sess.commit()
+
+        assert client.post("/api/v1/auth/login", json={"username": "admin_s1", "password": "StrongPassword!2026"}).status_code == 200
+        csrf = client.cookies.get(CSRF_COOKIE_NAME)
+
+        # Validation: empty recipients -> 400; invalid format -> 400
+        assert client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={"reportType": "verification_record", "reportIds": ["VR-20261222-ABCDEF"], "targetRoles": [], "targetUsernames": []},
+        ).status_code == 400
+        assert client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={"reportType": "verification_record", "reportIds": ["VR-20261222-ABCDEF"], "targetRoles": ["auditor"], "reportFormat": "xlsx"},
+        ).status_code == 400
+
+        # Seed synthetic SMTP settings (send_smtp_mail is monkeypatched)
+        with app.state.session_factory() as sess:
+            from app.services.workbench_settings import ensure_settings
+            ws = ensure_settings(sess, app.state.settings)
+            ws.alerts_json = {
+                **(ws.alerts_json or {}),
+                "smtpHost": "smtp.test.local",
+                "smtpPort": 587,
+                "smtpUseTls": True,
+                "smtpUsername": "noreply@ruiinsurance.com",
+                "smtpPassword": "test-password",
+            }
+            sess.commit()
+
+        # Recipients endpoint excludes disabled user
+        r_rec = client.get("/api/v1/report-pushes/recipients")
+        assert r_rec.status_code == 200
+        usernames = {u["username"] for u in r_rec.json()["data"]["users"]}
+        assert {"rev_push", "aud_push", "admin_s1"} <= usernames
+        assert "dis_push" not in usernames
+
+        # Push selecting role='auditor' + explicit username='aud_push' + 'rev_push' -> deduplicates aud_push
+        r_push = client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={
+                "reportType": "verification_record",
+                "reportIds": ["VR-20261222-ABCDEF"],
+                "targetRoles": ["auditor"],
+                "targetUsernames": ["aud_push", "rev_push", "dis_push"],
+                "reportFormat": "summary",
+                "note": "请核查推送结果",
+            },
+        )
+        assert r_push.status_code == 201, r_push.text
+        data = r_push.json()["data"]
+        assert data["ok"] is True
+        assert data["recipientCount"] == 2
+        assert len(sent_mails) == 1
+        assert set(sent_mails[0]["recipients"]) == {"aud_push@ruiinsurance.com", "rev_push@ruiinsurance.com"}
+
+        # Audit log & push log persisted
+        with app.state.session_factory() as sess:
+            push_rows = list(sess.scalars(select(ReportPushLogRow)).all())
+            audit_rows = list(sess.scalars(select(AuditLogRow).where(AuditLogRow.action == "REPORT_PUSH")).all())
+        assert len(push_rows) == 1 and push_rows[0].status == "SENT"
+        assert len(audit_rows) == 1
+
+        # SMTP failure recorded as FAILED with HTTP 502
+        def _boom(**_kw):
+            raise RuntimeError("smtp down")
+
+        monkeypatch.setattr(rp_svc, "send_smtp_mail", _boom)
+        r_fail = client.post(
+            "/api/v1/report-pushes",
+            headers={CSRF_HEADER_NAME: csrf},
+            json={
+                "reportType": "verification_record",
+                "reportIds": ["VR-20261222-ABCDEF"],
+                "targetUsernames": ["rev_push"],
+                "reportFormat": "summary",
+            },
+        )
+        assert r_fail.status_code == 502
+        with app.state.session_factory() as sess:
+            statuses = [r.status for r in sess.scalars(select(ReportPushLogRow).order_by(ReportPushLogRow.created_at.asc())).all()]
+        assert statuses == ["SENT", "FAILED"]

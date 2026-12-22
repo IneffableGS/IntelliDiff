@@ -15,11 +15,7 @@ SET @sql_add_email := IF(
 );
 PREPARE stmt FROM @sql_add_email; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 2) 回填管理员 linbowen 绑定邮箱及存量空邮箱账号
-UPDATE users
-SET email = 'linbowen@ruiinsurance.com', role = 'admin', org_name = '总公司', is_active = 1
-WHERE username = 'linbowen';
-
+-- 2) 仅回填存量空邮箱账号（不覆盖既有邮箱、角色、所属单位或启停状态）
 UPDATE users
 SET email = CONCAT(LOWER(username), '@ruiinsurance.com')
 WHERE email IS NULL OR email = '';
@@ -64,3 +60,15 @@ CREATE TABLE IF NOT EXISTS report_push_logs (
   KEY ix_report_push_logs_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='对比报告推送记录（支持按人员/角色选择推送）';
+
+-- 6) 同步 alembic_version（仅在表存在且处于 20261217_0009 / 20261222_0010 时更新为 20261222_0011）
+SET @has_alembic := (
+  SELECT COUNT(*) FROM information_schema.TABLES
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'alembic_version'
+);
+SET @sql_alembic := IF(
+  @has_alembic > 0,
+  "UPDATE alembic_version SET version_num = '20261222_0011' WHERE version_num IN ('20261217_0009', '20261222_0010')",
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql_alembic; EXECUTE stmt; DEALLOCATE PREPARE stmt;

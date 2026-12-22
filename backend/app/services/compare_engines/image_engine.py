@@ -405,8 +405,62 @@ def _encode_png_rgba(w: int, h: int, rgba: bytes | bytearray) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
 
 
+def _guard_png_idat_stream(data: bytes) -> None:
+    """Validate PNG IDAT decompressed byte length against declared IHDR geometry before any decoder runs.
+
+    Pillow silently truncates oversized PNG IDAT streams instead of failing closed; running this
+    bounded zlib probe prevents IDAT zip-bombs from bypassing image security checks.
+    """
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return
+    pos = 8
+    w = h = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+    n = len(data)
+    while pos + 8 <= n:
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        if pos + 12 + length > n:
+            raise _ImageSecurityError("PNG 数据块长度异常或文件截断，无法安全解码")
+        ctype = data[pos + 4 : pos + 8]
+        chunk_data = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR" and len(chunk_data) >= 13:
+            w, h, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk_data[:13])
+            if w <= 0 or h <= 0 or w * h > MAX_IMAGE_PIXELS:
+                raise _ImageSecurityError(f"PNG 图像尺寸（{w}×{h}）非法或超过安全上限（{MAX_IMAGE_PIXELS:,}）")
+        elif ctype == b"IDAT":
+            idat.extend(chunk_data)
+        elif ctype == b"IEND":
+            break
+    if w <= 0 or h <= 0 or not idat:
+        return
+    channels_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    channels = channels_map.get(color_type)
+    if channels is None or bit_depth not in {1, 2, 4, 8, 16}:
+        return
+    stride = (w * channels * bit_depth + 7) // 8
+    if interlace == 0:
+        expected = h * (stride + 1)
+    else:
+        # Adam7 interlace upper bound
+        expected = h * (stride + 1) + 7 * h
+    try:
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(bytes(idat), expected + 1)
+    except zlib.error as exc:
+        raise _ImageSecurityError(f"PNG IDAT 压缩流损坏或非法：{exc}") from exc
+    if len(raw) > expected or decomp.unconsumed_tail:
+        raise _ImageSecurityError(
+            f"PNG IDAT 解压流超过图像声明像素大小上限（expected={expected} bytes），已拦截解压炸弹风险"
+        )
+    if interlace == 0 and (len(raw) < expected or not decomp.eof):
+        raise _ImageSecurityError("PNG IDAT 压缩流截断或不完整，无法安全解码")
+
+
 def _try_decode_rgba(data: bytes, info: ImageHeaderInfo) -> tuple[int, int, bytearray, str] | None:
     """Try Pillow first (if installed in .venv), otherwise pure-Python PNG/BMP decoder."""
+    if info.formatName == "PNG":
+        _guard_png_idat_stream(data)
     try:
         import io
         from PIL import Image, ImageOps  # type: ignore

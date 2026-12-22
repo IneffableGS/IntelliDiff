@@ -4,7 +4,12 @@ from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_operator, get_session, require_admin_access
+from app.api.deps import (
+    get_operator,
+    get_session,
+    require_admin_access,
+    require_reviewer_or_admin_access,
+)
 from app.core.config import Settings
 from app.models.pdf_compare import PdfCompareTaskRow
 from app.services.audit_logs import record_audit_log
@@ -100,7 +105,7 @@ def read_record_round_diff(
     return {"data": {"comparison": comparison}}
 
 
-@router.post("", status_code=201, dependencies=[Depends(require_admin_access)])
+@router.post("", status_code=201, dependencies=[Depends(require_reviewer_or_admin_access)])
 def post_verification_record(
     request: Request,
     request_body: dict = Body(...),
@@ -238,7 +243,7 @@ def post_verification_record(
     return JSONResponse(status_code=201, content={"data": {"record": record}})
 
 
-@router.patch("/{record_id}", dependencies=[Depends(require_admin_access)])
+@router.patch("/{record_id}", dependencies=[Depends(require_reviewer_or_admin_access)])
 def patch_verification_record(
     record_id: str,
     request: Request,
@@ -353,7 +358,7 @@ def restore_verification_record(
     return _handle_restore(record_id, request, session)
 
 
-@router.post("/exports", dependencies=[Depends(require_admin_access)])
+@router.post("/exports", dependencies=[Depends(require_reviewer_or_admin_access)])
 @restore_alias_router.post("/export", dependencies=[Depends(require_admin_access)])
 def export_records_bundle(
     request: Request,
@@ -420,8 +425,8 @@ def export_records_bundle(
     )
 
 
-@router.post("/{record_id}/evidence", dependencies=[Depends(require_admin_access)])
-@restore_alias_router.post("/{record_id}/evidence", dependencies=[Depends(require_admin_access)])
+@router.post("/{record_id}/evidence", dependencies=[Depends(require_reviewer_or_admin_access)])
+@restore_alias_router.post("/{record_id}/evidence", dependencies=[Depends(require_reviewer_or_admin_access)])
 def upload_record_evidence(
     record_id: str,
     request: Request,

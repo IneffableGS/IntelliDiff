@@ -262,12 +262,6 @@ def _backfill_user_emails(conn, dialect: str) -> None:  # noqa: ANN001
     cols = {c["name"] for c in insp.get_columns("users")}
     if "email" not in cols:
         return
-    conn.execute(
-        text(
-            "UPDATE users SET email = 'linbowen@ruiinsurance.com' "
-            "WHERE username = 'linbowen' AND (email IS NULL OR email = '')"
-        )
-    )
     if dialect == "sqlite":
         conn.execute(
             text(

@@ -35,7 +35,11 @@ def _make_live_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_t1_openapi_93_routes_and_live_r1_l1_e2e_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json
+
     app = _make_live_app(tmp_path, monkeypatch)
+    snap_path = Path(__file__).resolve().parent / "snapshots" / "openapi_v1_contract.json"
+    expected = json.loads(snap_path.read_text(encoding="utf-8"))
     schema = app.openapi()
     routes = sorted(
         (m.upper(), p)
@@ -44,7 +48,7 @@ def test_t1_openapi_93_routes_and_live_r1_l1_e2e_wiring(tmp_path: Path, monkeypa
         for m in (ops or {})
         if m.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
     )
-    assert len(routes) == 93
+    assert len(routes) == expected["routeCount"]
 
     with TestClient(app) as client:
         # 1. Login + X-Request-ID propagation
@@ -266,4 +270,4 @@ def test_t1_openapi_v1_contract_snapshot_matches_exactly(tmp_path: Path, monkeyp
         if p.startswith("/api/v1/")
     }
     assert actual_paths == expected["paths"]
-    assert sum(len(v) for v in actual_paths.values()) == expected["routeCount"] == 93
+    assert sum(len(v) for v in actual_paths.values()) == expected["routeCount"]

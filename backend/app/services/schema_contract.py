@@ -77,6 +77,7 @@ def register_all_models(base: type[DeclarativeBase]) -> None:
         FileCleanupAuditRow,
         LegalHoldRow,
         NotificationOutboxRow,
+        ReportPushLogRow,
     )
     from app.models.roadmap import RoadmapEntryRow  # noqa: F401
     from app.models.workbench_settings import WorkbenchSettingsRow  # noqa: F401

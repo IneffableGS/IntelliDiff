@@ -3,10 +3,12 @@ import { RoadmapCategory, RoadmapEntry } from '../types/roadmap';
 import { ROADMAP_SEED_ENTRIES } from '../data/roadmapSeed';
 import { ROADMAP_SEED_20261219 } from '../data/roadmapSeed20261219';
 import { ROADMAP_SEED_20261220 } from '../data/roadmapSeed20261220';
+import { ROADMAP_SEED_20261221 } from '../data/roadmapSeed20261221';
 import { ROADMAP_SEED_20261222 } from '../data/roadmapSeed20261222';
 
 const ALL_ROADMAP_SEED_ENTRIES: RoadmapEntry[] = [
   ...ROADMAP_SEED_20261222,
+  ...ROADMAP_SEED_20261221,
   ...ROADMAP_SEED_20261220,
   ...ROADMAP_SEED_20261219,
   ...ROADMAP_SEED_ENTRIES,

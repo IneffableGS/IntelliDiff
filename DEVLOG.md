@@ -2,9 +2,68 @@
 
 瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
 
-> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 21 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
-> **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md 与 docs/development-log.md 无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 22 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md、docs/development-log.md 及 `docs/devlog/2026-12-19.md` ~ `2026-12-22.md` 全部无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
 > **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
+
+---
+
+## 2026-12-22（周二）
+
+### 4K 登录页画质升级、导航精简、4 角色 RBAC、账号与邮箱体系、对比报告推送、离线包全面复核及全系统测试契约收敛（`已完成` · `main` `f6c94f7`..`1d56531` + 本地收敛修复）
+
+> 关联 PR：PR `#4`（`9262cc5`）、PR `#5`（`8726a2b`）、PR `#6`（`1d56531`）。
+> 前端「更新日志」页（`src/data/roadmapSeed20261221.ts`、`src/data/roadmapSeed20261222.ts`）与后端种子数据（`backend/app/services/roadmap_seed_20261221.py`、`backend/app/services/roadmap_seed_20261222.py`）同步补齐 `RM-20261221-01` ~ `RM-20261221-03` 及 `RM-20261222-01` ~ `RM-20261222-07`。
+
+#### 1. 登录页 4K WebGL2 渲染管线与画质升级（PR `#4` · `f6c94f7` / `9262cc5`）
+- `src/components/login/sceneMath.ts`：原生画布坐标基准由 `1024×576` 升级为 `3840×2160`（4K UHD）。
+- `src/components/login/craneSprites.ts`：飞鹤/远鸟精灵图集由 `96×84` 单元升级至 `256×224`（总图集 `4096×448`）。
+- `src/components/login/LandscapeLiquidGlassRenderer.ts`：优先 WebGL2，启用 NPOT 三线性 Mipmap 与最高 8x 各向异性过滤；DPR 上限 `2.0`；5 层 FBM、羽化遮罩、5 分量 4K 水纹与 IGN 抖动消除 8-bit 色带；60fps ↔ 30fps 整数步进；支持 4K 素材多候选渐进回退（缺失时自动回落至 `RUI_wallpaper_clean.jpg` 等）；Canvas 2D 回退提升至 `1920×1080`。
+- `src/components/login/LoginSceneCanvas.tsx`：新增 `opacity` 平滑淡入过渡。
+
+#### 2. 导航精简与侧边栏交互清理（PR `#5` · `8726a2b`）
+- 删除已退役「实施指南」（`/guides`、`MethodologyGuide.tsx`）与「关于系统」（`/help/about`），精简 `HelpCenterPanel.tsx` 为纯「使用指南」，同步清理 `workbenchRoutes.ts`、`navigationRegistry.ts`、`DirectoryPrimitives.tsx`、`App.tsx` 及治理单测。
+- 移除 `SidebarNav.tsx` 展开/收起按钮的原生 `title` 及悬停快捷键气泡（`打开边栏 (快捷键 [)` / `收起边栏 (快捷键 [)`）。
+
+#### 3. 4 角色 RBAC 权限体系、所属单位与「用户与权限」控制台（PR `#5` · `8726a2b`）
+- 权限模型升级为 **4 角色 RBAC（`admin` / `reviewer` / `auditor` / `viewer`）+ 最小权限 Service Account**，新增独立正交只读角色 `auditor`。
+- `users` 表新增 `org_name`（默认 `总公司`，附索引 `ix_users_org_name`）与 `is_active`；新增 Alembic 迁移 `20261222_0010_users_org_and_rbac_v2.py` 与幂等 SQL `docs/mysql-migration-v2.1-users-org-rbac.sql`。
+- 后端 `auth.py`、`api/v1/auth.py`、`rbac_policy.py` 新增 `GET /api/v1/auth/users`、`PATCH /api/v1/auth/users/{username}`，内置「至少保留一名启用管理员」保护，停用或重置密码自动吊销会话。
+- 前端上线 `src/components/UsersManagementPanel.tsx`（`/settings/users`），`navPolicy.ts` 与 `navigationRegistry.ts` 支持 `allowedRoles` 正交鉴权，`OperatorIdentityBar.tsx` 展示所属单位与角色。
+
+#### 4. 全系统「工号」统一改为「账号」（PR `#5` · `8726a2b`）
+- 登录页、右上角账号栏、用户管理、验收台账、后端认证报错文案、数据库表列注释及术语文档（`NAMING_AND_TERMINOLOGY.md`、`PRODUCT.md`、`DESIGN.md`）统一改为「账号」，严格保留电子保单业务字段（如 `网点销售人员工号`）。
+
+#### 5. 用户强制绑定唯一邮箱与对比报告可选择推送（PR `#6` · `1d56531`）
+- `users` 表新增必填唯一列 `email` 及唯一索引 `ux_users_email`；登录支持账号或绑定邮箱；创建/编辑强制校验格式与唯一性并写入审计日志。新增迁移 `20261222_0011_users_email_and_report_push.py` 与幂等 SQL `docs/mysql-migration-v2.2-users-email-report-push.sql`。
+- 新增 `report_push_logs` 表（`ReportPushLogRow`）、推送服务 `backend/app/services/report_push.py` 及接口 `backend/app/api/v1/report_push.py`（`GET /recipients`、`GET/POST /report-pushes`），支持单份核验报告（HTML/Markdown/摘要）与批量报告（JSON/摘要）按角色或指定人员叠加推送、邮箱去重并复用 SMTP + `notification_outbox` 与 `REPORT_PUSH` 审计。
+- 前端新建 `src/components/ReportPushModal.tsx` 并接入 `VerificationRecordsPanel.tsx` 与 `BatchLedgerReportsSection.tsx`。
+
+#### 6. 离线部署包全面复核与加固（全量 + 增量升级 + 回滚）
+- `scripts/build_civs_offline_packages.py`：`DEPLOY_DOCS` 补齐 `v2.1`/`v2.2` SQL 并改为缺失即中止；`UPGRADE_MANIFEST.json` 补齐 `20261222_0010`/`20261222_0011`、`additionalSqls`、`RELEASE.json`、`DEPLOY_OFFLINE_LINUX.md`、`ARCHITECTURE.md` 及新配置项。
+- `docs/mysql-schema.sql` 补齐 `pp_schema_meta`（`2026.12.09.h1`）与 `alembic_version=20261222_0011` 初始化；`v2.1`/`v2.2` 新增条件式 `alembic_version` 同步；`v3` 防止重跑回退高版本；`schema_contract.py` 显式导入 `ReportPushLogRow`。
+- `deploy/offline-install.sh` 补齐新 SQL 与运维脚本校验；`deploy/offline-upgrade.sh` 新增同目录自升级防误删守卫并同步更新 `RELEASE.json` 与根目录手册/架构文档（不覆盖目标机 `SHA256SUMS`）；`deploy/offline-rollback.sh` 同步恢复并清理新增清单，完善破坏性 DB 回滚告警。
+- 对齐 `.env.example`、`deploy/env.example`（`BATCH_CRON="30 11,16 * * *"`、`1440`、`BOOTSTRAP_ADMIN_EMAIL`/`ORG_NAME`）与 `docs/DEPLOY_OFFLINE_LINUX.md`（修正场景 A 首装指引，新增 2026-12-22 离线升级说明）。
+- 完成 Git Bash 沙箱实测：自升级拦截、保留 `.env`/`.data`/`vendor`/`SHA256SUMS`、升级文件更新及 `STAMP` 一键回滚全部通过。
+
+#### 7. 全系统测试契约一致性审计、缺陷收敛与发布门禁
+- **启动阻断与安全/逻辑修复**：
+  - 补齐 `backend/app/api/deps.py` 缺失的 `get_settings`，解决 `report_push.py` 引起的 `ImportError` 启动阻断。
+  - 移除 `auth.py` 与 `schema_migrate.py` 中所有 `username == "linbowen"` 硬编码提权/覆盖分支及 `DEFAULT_ADMIN_EMAIL` 默认绑定；`ensure_bootstrap_admin` 改为基于配置与「零启用管理员（`is_active=True`）」判定恢复并返回审计元数据（`main.py` 记录 `BOOTSTRAP_ADMIN_CREATED` / `BOOTSTRAP_ADMIN_RECOVERED`）。同步收紧 `0010`/`0011` 与 `v2.1`/`v2.2` 为非重升权/不覆盖既有邮箱的幂等迁移。
+  - 修复 `governance.py`（`GET outbox/ai-logs/legal-holds`、`POST audit-logs*`）与 `records.py`（`POST/PATCH/exports/evidence`）硬编码 `require_admin_access` 导致 `auditor`/`reviewer` 误拦 `403` 的真实权限缺陷，抽离 `require_auditor_or_admin_access` / `require_reviewer_or_admin_access`；收紧 `GET /api/v1/report-pushes` 为 `REVIEWER_OR_AUDITOR_PLUS`。
+  - `api/v1/auth.py` 拦截 `PATCH` `{"email": null}`（`400`）；`rbac_policy.py` 修正 `pub_email_db_host` → `pub_email_mysql_host`。
+  - `yaml_engine.py` 在构造前通过 `yaml.compose_all` 无缓存递归遍历 AST 拦截 YAML 别名炸弹（`YAML-05`）；`image_engine.py` 在调用 Pillow 前前置有界 `zlib` PNG IDAT 流校验拦截解压炸弹（`IMG-05`）。
+  - 恢复 `pdf_compare/engine.py` `_substantive()` 中 `risk="low" and informational=True` 优先返回 `False`，修复 `ProductManualPolicy` 降级演示人物姓名误判 `存在异常` 的回归。
+- **契约对齐、动态测试与质量门禁**：
+  - 同步 `backend/tests/snapshots/openapi_v1_contract.json` 至实测 **109** 条 `/api/v1/*` 路由（补齐漏记的 11 条 Phase 1A / 台账报表 / AI 探针路由）。
+  - 重构 `test_track_s1_rbac_and_sessions.py`、`test_track_t1_openapi_and_e2e_contract.py`、`test_track_c1_migration_chain_and_doctor.py`、`test_schema_migrate.py`，移除硬编码路由数量断言，覆盖 4 角色 + 多 Service Account 动态矩阵、邮箱约束/登录、末位管理员保护、无硬编码提权、旧用户邮箱回填迁移及报告推送去重/审计/失败处理。
+  - 对齐 2026-12-21 已批准策略下的既有测试断言（`test_pdf_compare.py`、`test_pdf_compare_metrics.py`、`test_phase3_and_phase4_v3_mutations.py`、`test_batch_pipeline.py`、`test_qingcloud_mysql_interval_pipeline.py`、`test_track_b1_policy_layer.py`、`test_phase2_features.py`、`test_compare_platform_api.py`、`test_ai_matrix_boundary.py`）。
+  - `scripts/build_civs_offline_packages.py` 接入强制发布前质量门禁（默认前端 `check`/`typecheck+test` 与后端契约门禁，支持 `--full-tests` 全量回归；紧急 `--skip-tests` 标记 `testsVerified=false`）。
+- **验证与产物**：
+  - 前端 `npm run check`：`tsc --noEmit` 0 错误、`113/113` 单测通过、`vite build` 成功。
+  - 后端全量 `pytest`：**`564 passed, 0 failed, 4 skipped`**（1 本地真实合同未在盘 + 3 Linux `/proc`）。
+  - Alembic 实库迁移演练（`20261217_0009 → 20261222_0010 → 20261222_0011`）：通过，无重提权且 `ux_users_email` / `report_push_logs` 就绪。
+  - 离线包通过 `--full-tests` 门禁签发（`testsVerified: true, testGateScope: "full"`）：全量包 `1.0.0+fad8544f8ccd`（533,471,520 B）、增量包 `1.0.0+9c1d26b0c346`（65,879,276 B）。
 
 ---
 

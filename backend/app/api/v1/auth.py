@@ -158,6 +158,8 @@ def admin_update_user(
     body: dict = Body(...),
     session: Session = Depends(get_session),
 ) -> dict:
+    if "email" in body and (not isinstance(body.get("email"), str) or not str(body.get("email")).strip()):
+        raise ApiError(400, "validation_error", "绑定邮箱不能为空")
     updated = update_user(
         session,
         username=username,

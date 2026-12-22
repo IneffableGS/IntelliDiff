@@ -64,10 +64,18 @@ def upgrade() -> None:
                     "COMMENT = '系统账号（含所属单位与 4 角色 RBAC）'"
                 )
             )
+        # Idempotent backfill only: never re-escalate an intentionally demoted/disabled account on rerun
         op.execute(
             text(
-                "UPDATE users SET role = 'admin', org_name = '总公司', is_active = 1 "
-                "WHERE username = 'linbowen'"
+                "UPDATE users SET org_name = '总公司' "
+                "WHERE org_name IS NULL OR org_name = ''"
+            )
+        )
+        op.execute(
+            text(
+                "UPDATE users SET role = 'admin', is_active = 1 "
+                "WHERE username = 'linbowen' "
+                "AND NOT EXISTS (SELECT 1 FROM (SELECT id FROM users WHERE role = 'admin' AND is_active = 1) AS active_admins)"
             )
         )
 

@@ -4,7 +4,13 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_operator, get_session, require_admin_access
+from app.api.deps import (
+    get_operator,
+    get_session,
+    require_admin_access,
+    require_auditor_or_admin_access,
+    require_reviewer_or_admin_access,
+)
 from app.core.config import Settings
 from app.services.audit_logs import list_audit_logs, record_audit_log
 from app.services.evidence_crop import resolve_evidence_file
@@ -45,8 +51,8 @@ def read_audit_logs(
     return {"data": {"logs": logs, "total": total, "limit": limit, "offset": offset}}
 
 
-@router.post("/audit-logs", dependencies=[Depends(require_admin_access)])
-@router.post("/audit-logs/export-event", dependencies=[Depends(require_admin_access)])
+@router.post("/audit-logs", dependencies=[Depends(require_reviewer_or_admin_access)])
+@router.post("/audit-logs/export-event", dependencies=[Depends(require_reviewer_or_admin_access)])
 def write_export_audit_event(
     request: Request,
     body: dict = Body(...),
@@ -258,7 +264,7 @@ def read_record_evidence_image(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/governance/outbox", dependencies=[Depends(require_admin_access)])
+@router.get("/governance/outbox", dependencies=[Depends(require_auditor_or_admin_access)])
 def read_notification_outbox(
     status: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
@@ -317,7 +323,7 @@ def recover_outbox_leases_route(session: Session = Depends(get_session)) -> dict
     return {"data": {"recoveredCount": recovered}}
 
 
-@router.get("/governance/ai-logs", dependencies=[Depends(require_admin_access)])
+@router.get("/governance/ai-logs", dependencies=[Depends(require_auditor_or_admin_access)])
 def read_persistent_ai_logs(
     task_id: str | None = Query(default=None, alias="taskId"),
     stage: str | None = Query(default=None),
@@ -362,7 +368,7 @@ def probe_ai_base_route(
     return {"data": {**report, "persistedTraces": persisted}}
 
 
-@router.get("/governance/legal-holds", dependencies=[Depends(require_admin_access)])
+@router.get("/governance/legal-holds", dependencies=[Depends(require_auditor_or_admin_access)])
 def read_legal_holds(
     active_only: bool = Query(default=True, alias="activeOnly"),
     session: Session = Depends(get_session),

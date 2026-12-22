@@ -31,21 +31,24 @@ for item in \
   "docs" \
   "start.sh" \
   ".env.example" \
+  "DEPLOY_OFFLINE_LINUX.md" \
+  "ARCHITECTURE.md" \
   "BUILD_MANIFEST.json" \
-  "UPGRADE_MANIFEST.json"
+  "UPGRADE_MANIFEST.json" \
+  "RELEASE.json"
 do
   if [ -e "$BACKUP_DIR/$item" ]; then
     rm -rf "$TARGET_DIR/$item"
     mkdir -p "$TARGET_DIR/$(dirname "$item")"
     cp -a "$BACKUP_DIR/$item" "$TARGET_DIR/$item"
-  elif [ "$item" = "UPGRADE_MANIFEST.json" ]; then
+  elif [ "$item" = "UPGRADE_MANIFEST.json" ] || [ "$item" = "BUILD_MANIFEST.json" ] || [ "$item" = "RELEASE.json" ]; then
     rm -f "$TARGET_DIR/$item"
   fi
 done
 chmod +x "$TARGET_DIR/start.sh" "$TARGET_DIR"/deploy/*.sh 2>/dev/null || true
 
 echo "==> 文件回滚完成！"
-echo "重要提醒：若升级期间已执行过 MySQL 数据库迁移，请先联系 DBA 核对向后兼容性或使用升级前 mysqldump 备份恢复。"
+echo "重要提醒：若升级期间已执行过 MySQL 数据库迁移（v3 / v2.1 / v2.2，对应 Alembic 20261217_0009 / 20261222_0010 / 20261222_0011），请先联系 DBA 核对向后兼容性或使用升级前 mysqldump 备份恢复；切勿直接执行破坏性 downgrade（可能删除 report_push_logs、compare_tasks 或 users.email/org_name 列数据）。"
 echo "请重启服务并复验："
 echo "  - systemd: cd $TARGET_DIR && bash deploy/offline-service.sh restart"
 echo "  - nohup  : cd $TARGET_DIR && bash deploy/offline-nohup.sh restart"

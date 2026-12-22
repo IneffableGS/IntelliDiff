@@ -86,6 +86,8 @@ DEPLOY_DOCS = (
     "mysql-schema.sql",
     "mysql-migration-v2.sql",
     "mysql-migration-v2-rollback.sql",
+    "mysql-migration-v2.1-users-org-rbac.sql",
+    "mysql-migration-v2.2-users-email-report-push.sql",
     "mysql-migration-v3.sql",
     "mysql-migration-v3-rollback.sql",
     "batch-s3-layout.md",
@@ -226,8 +228,9 @@ def _stage_common_runtime(src_root: pathlib.Path, dist_src: pathlib.Path, stage_
     (stage_dir / "docs" / "audit").mkdir(parents=True, exist_ok=True)
     for doc_name in DEPLOY_DOCS:
         p = src_root / "docs" / doc_name
-        if p.is_file():
-            shutil.copy2(p, stage_dir / "docs" / doc_name)
+        if not p.is_file():
+            raise RuntimeError(f"Missing required deploy doc: {p}")
+        shutil.copy2(p, stage_dir / "docs" / doc_name)
     for doc_name in AUDIT_DOCS:
         p = src_root / "docs" / "audit" / doc_name
         if p.is_file():
@@ -300,6 +303,51 @@ def _write_checksums_and_tar(stage_dir: pathlib.Path, stage_name: str, archive_p
     }
 
 
+def _run_release_quality_gate(src_root: pathlib.Path, *, skip_build: bool, full_tests: bool) -> dict:
+    """Run mandatory frontend & backend automated test gates before formal offline packaging."""
+    npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
+    if skip_build:
+        print("[gate] Running frontend typecheck + unit tests ...", flush=True)
+        subprocess.run([npm_cmd, "run", "typecheck"], cwd=str(src_root), check=True)
+        subprocess.run([npm_cmd, "test"], cwd=str(src_root), check=True)
+    else:
+        print("[gate] Running npm run check (typecheck + test + build) ...", flush=True)
+        subprocess.run([npm_cmd, "run", "check"], cwd=str(src_root), check=True)
+
+    backend_dir = src_root / "backend"
+    venv_py = backend_dir / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    py_exe = str(venv_py) if venv_py.is_file() else sys.executable
+    if full_tests:
+        pytest_args = [py_exe, "-m", "pytest", "-q", "--tb=short"]
+        scope = "full"
+    else:
+        # Fast mandatory release contract & security gate (RBAC, OpenAPI snapshot, schema/Alembic, AI boundary,
+        # security bombs, offline doctor, and deploy alignment).
+        pytest_args = [
+            py_exe,
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "tests/test_ai_matrix_boundary.py",
+            "tests/test_offline_doctor.py",
+            "tests/test_schema_migrate.py",
+            "tests/test_schema_migrate_critical.py",
+            "tests/test_schema_migrate_safety.py",
+            "tests/test_track_c1_migration_chain_and_doctor.py",
+            "tests/test_track_o1_deploy_and_s3.py",
+            "tests/test_track_s1_rbac_and_sessions.py",
+            "tests/test_track_t1_openapi_and_e2e_contract.py",
+            "tests/test_compare_platform_api.py",
+            "tests/test_compare_engines_phase2_3.py",
+            "tests/test_multi_format_accuracy_and_security.py",
+        ]
+        scope = "release_contract_gate"
+    print(f"[gate] Running backend pytest ({scope}) ...", flush=True)
+    subprocess.run(pytest_args, cwd=str(backend_dir), check=True)
+    return {"testsVerified": True, "testGateScope": scope}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-dir", default=str(DEFAULT_ROOT), help="Clean git checkout directory for source code")
@@ -308,6 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", default=str(DEFAULT_ROOT / "dist-offline"), help="Output directory for tarballs")
     parser.add_argument("--engine-version", default="engine-v3.1-recovery-rc1")
     parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument("--full-tests", action="store_true", help="Run full backend pytest suite instead of fast release contract gate")
+    parser.add_argument("--skip-tests", action="store_true", help="EMERGENCY ONLY: bypass test gate and record testsVerified=false in manifests")
     args = parser.parse_args(argv)
 
     src_root = pathlib.Path(args.source_dir).resolve()
@@ -316,13 +366,21 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = pathlib.Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    if not args.skip_build:
-        npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
-        subprocess.run([npm_cmd, "run", "build"], cwd=str(src_root), check=True)
-        dist_src = src_root / "dist"
+    if args.skip_tests:
+        print("[gate] WARNING: --skip-tests specified; BUILD_MANIFEST.json/RELEASE.json will record testsVerified=false", file=sys.stderr, flush=True)
+        gate_meta = {"testsVerified": False, "testGateScope": "skipped"}
+        if not args.skip_build:
+            npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
+            subprocess.run([npm_cmd, "run", "build"], cwd=str(src_root), check=True)
+            dist_src = src_root / "dist"
+    else:
+        gate_meta = _run_release_quality_gate(src_root, skip_build=args.skip_build, full_tests=args.full_tests)
+        if not args.skip_build:
+            dist_src = src_root / "dist"
 
     _verify_dist(dist_src)
     build_manifest = _git_build_identity(src_root, args.engine_version)
+    build_manifest.update(gate_meta)
 
     # 1. Full Offline Deployment Tarball
     full_stage_name = "idiff-linux-x86_64-offline-full"
@@ -366,6 +424,8 @@ def main(argv: list[str] | None = None) -> int:
             "engineVersion": build_manifest["engineVersion"],
             "gitCommitSha": build_manifest["gitCommitSha"],
             "dirty": build_manifest["dirty"],
+            "testsVerified": gate_meta["testsVerified"],
+            "testGateScope": gate_meta["testGateScope"],
             "platform": "linux-x86_64",
             "minGlibc": "2.27",
             "pythonVersion": "3.11.18",
@@ -404,8 +464,11 @@ def main(argv: list[str] | None = None) -> int:
             "docs",
             "start.sh",
             ".env.example",
+            "DEPLOY_OFFLINE_LINUX.md",
+            "ARCHITECTURE.md",
             "BUILD_MANIFEST.json",
             "UPGRADE_MANIFEST.json",
+            "RELEASE.json",
         ],
         "preservedPaths": [
             ".env",
@@ -418,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "dependencyDelta": {
             "newPackagesRequired": [],
-            "notes": "Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
+            "notes": "No new Python wheels or npm packages required for 2026-12-22 release; Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
             "alembicRevisions": [
@@ -429,14 +492,24 @@ def main(argv: list[str] | None = None) -> int:
                 "20261213_0007",
                 "20261214_0008",
                 "20261217_0009",
+                "20261222_0010",
+                "20261222_0011",
             ],
             "recommendedSql": "docs/mysql-migration-v3.sql",
+            "additionalSqls": [
+                "docs/mysql-migration-v2.1-users-org-rbac.sql",
+                "docs/mysql-migration-v2.2-users-email-report-push.sql",
+            ],
             "rollbackSql": "docs/mysql-migration-v3-rollback.sql",
-            "gateRequired": "Gate B DBA readonly SQL + approval required before executing alembic upgrade on production MySQL.",
+            "gateRequired": "Gate B DBA readonly SQL + approval required before executing alembic upgrade on production MySQL. For v2.1 (20261222_0010) and v2.2 (20261222_0011), prefer pre-upgrade mysqldump restore for rollback.",
             "externalDatabases": "NEVER run IntelliDiff Alembic migrations against external Oracle or external MySQL business databases.",
         },
         "newEnvVarsToReview": [
             "BATCH_PIPELINE_MODE=qingcloud_local",
+            "BATCH_CRON=30 11,16 * * *",
+            "BATCH_SCHEDULE_INTERVAL_MINUTES=1440",
+            "BOOTSTRAP_ADMIN_EMAIL=linbowen@ruiinsurance.com",
+            "BOOTSTRAP_ADMIN_ORG_NAME=总公司",
             "S3_QINGCLOUD_SCAN_ROOT=print-verify/inbound/new-pdf/",
             "VENDOR_PDF_DIR=/home/ruiapp/rzpdf",
             "MODEL_APP_ID=rizecore-aip",
@@ -477,6 +550,8 @@ def main(argv: list[str] | None = None) -> int:
             "engineVersion": build_manifest["engineVersion"],
             "gitCommitSha": build_manifest["gitCommitSha"],
             "dirty": build_manifest["dirty"],
+            "testsVerified": gate_meta["testsVerified"],
+            "testGateScope": gate_meta["testGateScope"],
             "platform": "linux-x86_64",
             "minGlibc": "2.27",
             "pythonVersion": "3.11.18",

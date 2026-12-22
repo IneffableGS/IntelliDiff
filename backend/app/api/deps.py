@@ -5,7 +5,12 @@ from collections.abc import Iterator
 from fastapi import Request
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import Settings
 from app.services.records import ApiError
+
+
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -44,16 +49,16 @@ def get_operator(request: Request, fallback: str = "") -> str:
     return cleaned[:200] if cleaned else "未署名复核人"
 
 
-def require_admin_access(request: Request) -> None:
-    """Enforce admin RBAC; static ADMIN_ACCESS_TOKEN universal bypass is abolished (ADR-01 / Track S1)."""
+def _require_role_access(request: Request, allowed_roles: frozenset[str], message: str) -> None:
+    """Enforce role RBAC aligned with rbac_policy.py; static ADMIN_ACCESS_TOKEN bypass is abolished."""
     principal = getattr(request.state, "principal", None)
     if isinstance(principal, dict):
-        if principal.get("actorType") == "user" and principal.get("role") == "admin":
+        if principal.get("actorType") == "user" and str(principal.get("role") or "").strip().lower() in allowed_roles:
             return
         if principal.get("actorType") == "service":
             # Service Account scope authorization is already enforced by RbacCsrfMiddleware.
             return
-        raise ApiError(403, "forbidden", "该操作仅限管理员执行")
+        raise ApiError(403, "forbidden", message)
 
     if getattr(request.state, "rbac_enforced", False):
         raise ApiError(401, "unauthenticated", "未登录或会话已失效，请先登录")
@@ -68,3 +73,18 @@ def require_admin_access(request: Request) -> None:
         "unauthenticated",
         "静态 ADMIN_ACCESS_TOKEN 通用绕过已废除，请使用管理员账号登录后操作",
     )
+
+
+def require_admin_access(request: Request) -> None:
+    """Enforce admin RBAC; static ADMIN_ACCESS_TOKEN universal bypass is abolished (ADR-01 / Track S1)."""
+    _require_role_access(request, frozenset({"admin"}), "该操作仅限管理员执行")
+
+
+def require_auditor_or_admin_access(request: Request) -> None:
+    """Enforce orthogonal read-only audit access (auditor / admin), aligned with rbac_policy.AUDITOR_PLUS."""
+    _require_role_access(request, frozenset({"auditor", "admin"}), "该操作仅限审计员或管理员执行")
+
+
+def require_reviewer_or_admin_access(request: Request) -> None:
+    """Enforce reviewer/admin access, aligned with rbac_policy.REVIEWER_PLUS."""
+    _require_role_access(request, frozenset({"reviewer", "admin"}), "该操作仅限复核员或管理员执行")

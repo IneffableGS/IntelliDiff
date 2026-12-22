@@ -15,6 +15,10 @@ if [ ! -d "$TARGET_DIR" ]; then
   exit 1
 fi
 TARGET_DIR="$(cd "$TARGET_DIR" && pwd -P)"
+if [ "$PKG_ROOT" = "$TARGET_DIR" ]; then
+  echo "错误：增量升级包解压目录不能与目标部署目录相同（$TARGET_DIR）！请将升级包解压至独立临时目录（如 /tmp/idiff-upgrade）。" >&2
+  exit 2
+fi
 
 echo "==> [1/6] 校验增量升级包完整性（SHA256SUMS）"
 cd "$PKG_ROOT"
@@ -41,8 +45,11 @@ for item in \
   "docs" \
   "start.sh" \
   ".env.example" \
+  "DEPLOY_OFFLINE_LINUX.md" \
+  "ARCHITECTURE.md" \
   "BUILD_MANIFEST.json" \
-  "UPGRADE_MANIFEST.json"
+  "UPGRADE_MANIFEST.json" \
+  "RELEASE.json"
 do
   if [ -e "$TARGET_DIR/$item" ]; then
     mkdir -p "$BACKUP_DIR/$(dirname "$item")"
@@ -64,8 +71,11 @@ cp -a "$PKG_ROOT/scripts/." "$TARGET_DIR/scripts/"
 cp -a "$PKG_ROOT/docs/." "$TARGET_DIR/docs/"
 cp -a "$PKG_ROOT/start.sh" "$TARGET_DIR/start.sh"
 cp -a "$PKG_ROOT/.env.example" "$TARGET_DIR/.env.example"
+[ -f "$PKG_ROOT/DEPLOY_OFFLINE_LINUX.md" ] && cp -a "$PKG_ROOT/DEPLOY_OFFLINE_LINUX.md" "$TARGET_DIR/DEPLOY_OFFLINE_LINUX.md"
+[ -f "$PKG_ROOT/ARCHITECTURE.md" ] && cp -a "$PKG_ROOT/ARCHITECTURE.md" "$TARGET_DIR/ARCHITECTURE.md"
 [ -f "$PKG_ROOT/BUILD_MANIFEST.json" ] && cp -a "$PKG_ROOT/BUILD_MANIFEST.json" "$TARGET_DIR/BUILD_MANIFEST.json"
 [ -f "$PKG_ROOT/UPGRADE_MANIFEST.json" ] && cp -a "$PKG_ROOT/UPGRADE_MANIFEST.json" "$TARGET_DIR/UPGRADE_MANIFEST.json"
+[ -f "$PKG_ROOT/RELEASE.json" ] && cp -a "$PKG_ROOT/RELEASE.json" "$TARGET_DIR/RELEASE.json"
 chmod +x "$TARGET_DIR/start.sh" "$TARGET_DIR"/deploy/*.sh 2>/dev/null || true
 
 echo "==> [4/6] 检查增量 Python 依赖（如有新增 wheel）"
@@ -91,7 +101,11 @@ echo "  备份目录：$BACKUP_DIR"
 echo ""
 echo "重要提醒："
 echo "  1. 本脚本不会修改现有 .env、.data/、日志、OCR 模型或执行任何数据库 DDL。"
-echo "  2. 如目标环境使用 MySQL 主库，请先由 DBA 执行增量脚本 docs/mysql-migration-v3.sql（或核对 Alembic 迁移 20261213_0003 → 20261217_0009，含 v31_contract_json、ai_invocation_logs、compare_tasks 及验收台账排序索引）并执行 doctor.py diagnose --check mysql。"
+echo "  2. 如目标环境使用 MySQL 主库，请先由 DBA 备份并按序执行增量脚本："
+echo "     - docs/mysql-migration-v3.sql（20261213_0004 → 20261217_0009：v31_contract_json、ai_invocation_logs、compare_tasks、台账排序索引）"
+echo "     - docs/mysql-migration-v2.1-users-org-rbac.sql（20261222_0010：users.org_name、users.is_active 与 4 角色 RBAC）"
+echo "     - docs/mysql-migration-v2.2-users-email-report-push.sql（20261222_0011：users.email 必填唯一绑定与 report_push_logs 表）"
+echo "     （或由 DBA 审批执行 alembic upgrade head，目标版本 20261222_0011），完成后执行 doctor.py diagnose --check mysql。"
 echo "  3. 请按现场方式重启服务："
 echo "     - systemd: cd $TARGET_DIR && bash deploy/offline-service.sh restart"
 echo "     - nohup  : cd $TARGET_DIR && bash deploy/offline-nohup.sh restart"

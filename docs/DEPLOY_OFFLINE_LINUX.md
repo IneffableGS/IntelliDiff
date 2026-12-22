@@ -79,10 +79,12 @@ idiff-linux-x86_64-offline-full/
 ├── vendor/
 │   └── python-3.11.18-linux-x86_64.tar.gz  # 内置独立 Python 3.11.18 运行时（含 pip/setuptools）
 ├── docs/
-│   ├── mysql-schema.sql           # 全新部署完整 MySQL 8.0+ 建表脚本
+│   ├── mysql-schema.sql           # 全新部署完整 MySQL 8.0+ 建表脚本（含 4 角色 RBAC、users.email、report_push_logs）
 │   ├── mysql-migration-v2.sql     # 存量库幂等增量升级脚本（基线 v2）
 │   ├── mysql-migration-v2-rollback.sql  # v2 增量回滚脚本
-│   ├── mysql-migration-v3.sql     # 存量库幂等增量升级脚本（v3 / Alembic 0004→0009，含台账排序索引）
+│   ├── mysql-migration-v2.1-users-org-rbac.sql       # 存量库幂等增量升级脚本（v2.1 / Alembic 20261222_0010：org_name/is_active/4 角色 RBAC）
+│   ├── mysql-migration-v2.2-users-email-report-push.sql  # 存量库幂等增量升级脚本（v2.2 / Alembic 20261222_0011：users.email/report_push_logs）
+│   ├── mysql-migration-v3.sql     # 存量库幂等增量升级脚本（v3 / Alembic 0004→0009，含台账排序索引与 schedule_time 扩容）
 │   ├── mysql-migration-v3-rollback.sql  # v3 安全回滚脚本
 │   ├── core-fields-reference.md   # 电子保单（16 项）与产品说明书（10 项）核心字段对照矩阵规范
 │   ├── OFFLINE_VERIFICATION_REPORT.md  # 离线验证记录
@@ -100,6 +102,7 @@ idiff-linux-x86_64-offline-full/
 │   ├── offline-nohup.sh           # 非 root / 无 systemd 环境后台运维脚本（start/stop/restart/status/logs）
 │   ├── install-ocr-offline.sh     # PaddleOCR 离线栈安装 + 冒烟测试（--no-index --no-deps，固定版本）
 │   ├── ocr-requirements-linux.txt # PaddleOCR 离线栈 29 个固定版本清单
+│   ├── rapidocr-requirements-linux.txt  # RapidOCR (ONNXRuntime) 兜底引擎 7 个固定版本清单
 │   ├── offline-verify.sh          # 一键接口、零外链、7 套字体与离线资源自检脚本
 │   ├── nginx.conf                 # Docker 用 Nginx 参考配置（宿主机部署请使用本文第七节配置）
 │   ├── offline-service.sh         # 注册、启动、重启及带健康检查的离线安装
@@ -222,6 +225,8 @@ DATABASE_URL="mysql+pymysql://verify:CHANGE_ME@10.0.141.83:3306/ppf?charset=utf8
 # === 3. 初始管理员账号（首次启动自动创建，请按需修改） ===
 BOOTSTRAP_ADMIN_USERNAME="linbowen"
 BOOTSTRAP_ADMIN_PASSWORD=""
+BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"
+BOOTSTRAP_ADMIN_ORG_NAME="总公司"
 
 # === 4. 本地文件存储与性能参数（均按需自动建目录） ===
 STATIC_DIR="/idiff/dist"
@@ -247,7 +252,7 @@ S3_ENDPOINT_URL="https://s3zjqstest.ruiinsurance.com"
 S3_REGION="bjt"
 S3_ACCESS_KEY_ID=""
 S3_SECRET_ACCESS_KEY=""
-S3_BUCKET="ppfverify"
+S3_BUCKET="dispatchdiffservice"
 S3_PREFIX="pdf-verify/"
 S3_QINGCLOUD_SCAN_ROOT="print-verify/inbound/new-pdf/"
 S3_NEW_PDF_ROOT="pdf/"
@@ -258,6 +263,9 @@ S3_UPLOAD_RESULT_JSON="true"
 # === 6. 打印商电子保单来源（本地只读目录；原 Oracle 查询已注释停用） ===
 # 打印平台 PDF 保持青云对象存储获取不变；打印商 PDF 直接从部署服务器本地目录读取 {保单号}.pdf
 BATCH_PIPELINE_MODE="qingcloud_local"
+BATCH_CRON="30 11,16 * * *"
+BATCH_SCHEDULE_INTERVAL_MINUTES="1440"
+BATCH_TIMEZONE="Asia/Shanghai"
 # 部署服务器 10.154.0.73 默认目录 /home/ruiapp/rzpdf（支持根目录平铺及任意日期/业务子目录递归检索、.pdf/.PDF 与标准化保单号精确配对），请确保服务运行用户对该目录及全部子目录具有读权限；如实际落地目录不同（如 /home/ruiapp/rzapp），请以实际目录为准修改此处
 VENDOR_PDF_DIR="/home/ruiapp/rzpdf"
 # [已注释停用 - 2026-12-16] 原 Oracle 查询配置保留以便后续恢复：
@@ -382,12 +390,15 @@ compose_thick exec -T api python /app/doctor.py diagnose --root /app --check ora
 
 ### 场景 A：全新空 MySQL 8.0+ 数据库（生产首装）
 
+> **注意**：`docs/mysql-schema.sql` 默认创建并使用库名 `print_platform`，同时已包含全部 22 张业务/治理表、`pp_schema_meta`（`schema_release=2026.12.09.h1`）以及 `alembic_version=20261222_0011`。若生产库名使用 `ppf` 等自定义名称，请在导入前先替换脚本顶部的 `CREATE DATABASE` / `USE` 语句，并确保 `.env` 中 `DATABASE_URL` 库名一致。**不要**在导入 `mysql-schema.sql` 后重复执行 `alembic upgrade head`（`20261116_0001` 初始迁移无 `IF NOT EXISTS`），改用 `doctor.py diagnose --check mysql` 只读验证即可。
+
 ```bash
 cd /idiff
 mysql -h 127.0.0.1 -P 3306 -u root -p < docs/mysql-schema.sql
-# 随后补齐 Alembic 治理与多格式迁移链（20261116_0001 → 20261217_0009，含 ai_invocation_logs、service_accounts、compare_tasks 及验收台账排序索引）
+# 仅只读验证架构兼容性与当前 Alembic 版本（应返回 20261222_0011）
+backend/.venv/bin/python scripts/doctor.py diagnose --check mysql --env-file .env
 cd /idiff/backend
-.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m alembic current
 ```
 
 建议为应用创建最小权限业务账号（示例）：
@@ -420,11 +431,16 @@ mysql -h 127.0.0.1 -P 3306 -u root -p ppf < docs/mysql-migration-v2.sql
 3. **启动前复核架构**。使用发布包的 `doctor.py diagnose --check mysql` 检查登录和架构版本。默认 `DATABASE_AUTO_MIGRATE=false` 时启动会校验已部署的 MySQL 架构，迁移由 DBA 按该版本的 SQL 完成。
 
 4. **如需回滚**：仅支持用升级前 `mysqldump` 全量恢复。`docs/mysql-migration-v2-rollback.sql` **故意不执行 DROP COLUMN**；执行该文件只会输出备份恢复指引。
-### 场景 B-2：Alembic 统一迁移链（`20261116_0001` → `20261217_0009`，或等效执行 `docs/mysql-migration-v3.sql`）
+### 场景 B-2：Alembic 统一迁移链（`20261116_0001` → `20261222_0011`，或等效按序执行 `v3` → `v2.1` → `v2.2`）
 
 > **DBA 升级指引**：
-> - 若内网存量 MySQL `ppf` 库此前仅执行过 `mysql-schema.sql` 或 `mysql-migration-v2.sql`，强烈推荐备份后直接执行幂等增量脚本 `docs/mysql-migration-v3.sql`（一次性补齐 `0004`–`0009` 全部列、表、索引及 `alembic_version=20261217_0009`，零 DROP / 零数据丢失），或通过 `alembic upgrade head` 执行（`0004`–`0009` 均已全幂等）。
+> - 若内网存量 MySQL `ppf` 库此前仅执行过 `mysql-schema.sql` 或 `mysql-migration-v2.sql`，强烈推荐备份后**按序执行**幂等增量脚本（零 DROP / 零数据丢失，均自动同步 `alembic_version`）：
+>   1. `docs/mysql-migration-v3.sql`（`20261213_0004` → `20261217_0009`：补齐 `v31_contract_json`、`service_accounts`、`distributed_locks`、`notification_outbox`、`ai_invocation_logs`、`legal_holds`、`file_cleanup_audits`、`compare_tasks`、台账排序索引及 `schedule_time VARCHAR(64)` 默认 `11:30,16:30` / `1440`）
+>   2. `docs/mysql-migration-v2.1-users-org-rbac.sql`（`20261222_0010`：新增 `users.org_name`、`users.is_active`、`ix_users_org_name`，统一 4 角色 RBAC 注释并将 `linbowen` 置为 `总公司` 管理员）
+>   3. `docs/mysql-migration-v2.2-users-email-report-push.sql`（`20261222_0011`：新增必填唯一列 `users.email` 与 `ux_users_email`、绑定 `linbowen@ruiinsurance.com` 并回填存量空邮箱，新增 `report_push_logs` 表）
+> - 也可经 DBA 审批直接执行 `alembic upgrade head`（`0004`–`0011` 均已全幂等）。
 > - `20261217_0009` 为 `verification_records` 新增 `ix_verification_records_created_at` 与 `ix_verification_records_deleted_created` 复合索引，配合应用层两阶段 ID-first 分页彻底根治 MySQL 8.0 验收台账 `errno 1038 (Out of sort memory)`。
+> - **回滚提示**：`docs/mysql-migration-v3-rollback.sql` 仅安全移除 `20261217_0009` 新增索引；对于 `v2.1`/`v2.2`（`20261222_0010`/`20261222_0011`），如已写入生产数据，优先使用升级前 `mysqldump` 全量备份恢复，切勿直接执行破坏性 `alembic downgrade`（会删除 `report_push_logs` 表及 `users.email`/`org_name`/`is_active` 列）。
 
 > **强制红线**：
 > - IntelliDiff Alembic 迁移**仅作用于应用自身主库（MySQL）**，**严禁**对外部 Oracle 或外部 MySQL 业务数据源执行任何 DDL/DML 或 Alembic 命令。
@@ -729,7 +745,7 @@ tar -xzf idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz -C /tmp/idiff-upgrade -
 cd /tmp/idiff-upgrade
 bash deploy/offline-upgrade.sh /idiff
 
-# 3) 如需 MySQL 迁移（含 20261214_0008 新增 compare_tasks 表及 20261217_0009 台账排序索引），先由 DBA 按第六节 B-2 备份并执行 docs/mysql-migration-v3.sql（或 alembic upgrade head）
+# 3) 如需 MySQL 迁移（v3 → v2.1 → v2.2，对应 Alembic 20261213_0004 → 20261222_0011，含 compare_tasks、台账排序索引、4 角色 RBAC/org_name、users.email 及 report_push_logs），先由 DBA 按第六节 B-2 备份并执行对应 SQL（或 alembic upgrade head）
 #    注意：Oracle 业务源严格只读，绝不在 Oracle 上执行 IntelliDiff Alembic 迁移
 # 4) 重启服务并验收
 cd /idiff
@@ -739,7 +755,7 @@ bash deploy/offline-service.sh start    # 或非 root: bash deploy/offline-nohup
 # python3 scripts/verify_manual_batch_rerun.py --base-url http://127.0.0.1:8011 --username admin --password '<ADMIN_PASSWORD>' --business-date 2026-12-17 --start-time 00:00 --end-time 20:00 --runs 3
 
 # 5) 若验收失败，一键回滚运行文件（保留 .env 与 .data；注意：运行文件回滚不会自动回退 DB 迁移，
-#    且 alembic downgrade 20261213_0007 会 DROP TABLE compare_tasks 属于破坏性操作，如需回退须 DBA 先保全数据并审批）
+#    且 alembic downgrade 会 DROP TABLE compare_tasks / report_push_logs 或删除 users.email/org_name 属于破坏性操作，如需回退须 DBA 先保全数据并优先使用升级前 mysqldump 备份恢复）
 # cd /idiff && bash deploy/offline-rollback.sh <STAMP>
 ```
 
@@ -915,7 +931,7 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 | 大体积 PDF 上传报 `413` 或长合同比对报 `504 Gateway Time-out` | Nginx 上传上限或代理超时小于后端设置 | 确认 Nginx 中 `client_max_body_size 100m;`、`proxy_read_timeout 540s;`、`proxy_send_timeout 540s;` 与后端 `COMPARE_TASK_TIMEOUT_SECONDS=480` 对齐 |
 | 打开 `/docs`（Swagger UI）白屏 | FastAPI 默认 Swagger UI 引用公网 CDN（`cdn.jsdelivr.net`） | 属于开发接口文档页，**完全不影响**业务前端与 `/api/v1/*` 接口离线运行；离线环境无需访问 `/docs` |
 | 离线环境执行 `./start.sh` 时仍试图运行 `npm ci` | `.env` 未设置 `OFFLINE_MODE=1` 且机器恰巧装了 Node 22 | 在 `/idiff/.env` 显式写入 `OFFLINE_MODE=1` 和 `SKIP_BUILD=1` 后重启 |
-| AI 基座调用报 `HTTP 401` / 超时，或「AI 调用情况」无历史记录 | 常见原因：`MODEL_APP_ID` 与 `MODEL_USER_INFO.appId` 不匹配、网关对 `appId` 请求头敏感、默认超时过短，或 MySQL 尚未执行 `20261213_0007` 迁移（缺 `ai_invocation_logs` 表） | 执行 `backend/.venv/bin/python scripts/doctor.py diagnose --check ai --env-file .env` 或在 Web「系统设置 → 系统诊断」点击「实测 AI 基座连通性」查看 `ai.token` / 401 请求头 A/B 诊断建议；按需调整 `MODEL_SEND_APP_ID_HEADER`、`MODEL_TIMEOUT_SECONDS` 并确认 Alembic 已升级至 `20261214_0008` |
+| AI 基座调用报 `HTTP 401` / 超时，或「AI 调用情况」无历史记录 | 常见原因：`MODEL_APP_ID` 与 `MODEL_USER_INFO.appId` 不匹配、网关对 `appId` 请求头敏感、默认超时过短，或 MySQL 尚未执行 `20261213_0007` 迁移（缺 `ai_invocation_logs` 表） | 执行 `backend/.venv/bin/python scripts/doctor.py diagnose --check ai --env-file .env` 或在 Web「系统设置 → 系统诊断」点击「实测 AI 基座连通性」查看 `ai.token` / 401 请求头 A/B 诊断建议；按需调整 `MODEL_SEND_APP_ID_HEADER`、`MODEL_TIMEOUT_SECONDS` 并确认 Alembic 已升级至 `20261222_0011` |
 | 需要把故障现场带回定位 | — | 导出 `/idiff/.data/diagnostics/latest.txt` 与 `/idiff/.data/diagnostics/server.log`（密钥已自动脱敏） |
 
 ---
@@ -925,6 +941,13 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 1. **零新增外部依赖**：Phase 1A（后端统一对比平台底座）与 Phase 1B（左侧可折叠导航与五区前端壳层）均**不新增任何 Python wheel、不新增任何 npm 包、不新增系统共享库或离线模型**，现有 `backend/vendor/wheels/`、`backend/vendor/paddleocr/` 与 `dist/fonts/` 离线清单无需扩增。
 2. **数据库增量迁移（`20261214_0008_p1a_unified_compare_tasks`）**：新增轻量表 `compare_tasks`（`down_revision = 20261213_0007`），纯增量建表、不修改或删除任何既有 `pdf_compare_tasks` / `verification_records` / `batch_*` 表结构与历史数据。使用 MySQL 生产库（`DATABASE_AUTO_MIGRATE=false`）升级时，请由 DBA 审批执行 `alembic upgrade 20261214_0008` 或等价 DDL 建表；SQLite 调试环境由应用启动幂等自动创建。
 3. **历史 M0 DBA 预检脚本缺失说明**：历史审计文档中曾引用 `docs/pilot/m0_intranet_readonly_checks.sql` 与 `docs/pilot/M0_DBA_EXECUTION_GUIDE.md`，但该两份文件当前不在仓库磁盘中，构建脚本 `AUDIT_DOCS` 已移除这两项失效引用。存量库升级前请改用本手册第六/九节标准只读检查与 `backend/.venv/bin/python scripts/doctor.py diagnose --env-file .env --check mysql`，并与现场 DBA 确认 `alembic_version` 后再执行迁移。
+
+### 2026-12-22 离线升级影响说明（4 角色 RBAC、邮箱绑定、对比报告推送与 4K 登录页）
+
+1. **零新增离线依赖**：4 角色 RBAC（`admin` / `reviewer` / `auditor` / `viewer`）、用户所属单位（`org_name`）、强制唯一邮箱绑定（`email`）、对比报告可选择推送（复用既有 SMTP 与 `notification_outbox`）、导航精简及登录页 4K WebGL2 升级均**不新增任何 Python wheel 或 npm 包**。
+2. **数据库增量迁移（`20261222_0010`、`20261222_0011`）**：生产 MySQL（`DATABASE_AUTO_MIGRATE=false`）须在升级后重启前，由 DBA 备份并按序执行 `docs/mysql-migration-v2.1-users-org-rbac.sql` 与 `docs/mysql-migration-v2.2-users-email-report-push.sql`（若此前未执行 v3，请先执行 `docs/mysql-migration-v3.sql`），或审批执行 `alembic upgrade head` 至 `20261222_0011`。
+3. **4K 登录页资源回退说明**：`LandscapeLiquidGlassRenderer.ts` 支持按优先级渐进加载 `RUI_wallpaper_4k.webp`、`RUI_wallpaper_masks_4k.webp`、`RUI_wallpaper_brand_mask_4k.webp`；若离线包或目标机未附带 4K 素材，会自动无缝回退至仓库自带的 `RUI_wallpaper_clean.jpg`、`RUI_wallpaper_masks.png`、`RUI_wallpaper_brand_mask.png`，不影响登录与渲染。
+4. **默认配置对齐**：默认批处理调度为每日两次 `11:30` / `16:30`（`BATCH_CRON="30 11,16 * * *"`、`BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`）；默认管理员邮箱 `BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"`、单位 `BOOTSTRAP_ADMIN_ORG_NAME="总公司"`。
 
 ---
 

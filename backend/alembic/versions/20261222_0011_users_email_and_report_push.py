@@ -45,12 +45,7 @@ def upgrade() -> None:
                 ),
             )
         if not context.is_offline_mode():
-            op.execute(
-                text(
-                    "UPDATE users SET email = 'linbowen@ruiinsurance.com', role = 'admin', org_name = '总公司', is_active = 1 "
-                    "WHERE username = 'linbowen'"
-                )
-            )
+            # Idempotent backfill for blank emails only (never overwrite existing bound email, role, org_name, or is_active)
             if dialect_name == "sqlite":
                 op.execute(
                     text(

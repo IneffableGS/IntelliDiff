@@ -311,6 +311,7 @@ def test_b1_schema_migration_backfill_and_generic_document_archiving(tmp_path: P
         assert zip_resp.status_code == 200
         with zipfile.ZipFile(io.BytesIO(zip_resp.content), "r") as zf:
             csv_txt = zf.read("verification_records.csv").decode("utf-8")
-            assert "product_manual" in csv_txt
+            assert "产品说明书" in csv_txt
+            assert "电子保单" in csv_txt
             assert "RZ:111107:V2" in csv_txt
             assert "POL-COMPAT-999" in csv_txt

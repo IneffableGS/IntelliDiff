@@ -450,6 +450,26 @@ def _safe_load_yaml_docs(text: str, side_label: str) -> tuple[list[Any], list[di
             if node_counter[0] > MAX_YAML_NODES:
                 raise _YamlSecurityError(f"YAML 展开后节点总数超过安全上限（{MAX_YAML_NODES}），疑似别名炸弹")
 
+        # Inspect composed AST WITHOUT memoizing alias targets so billion-laughs DAG bombs
+        # cannot bypass node-count limits via PyYAML's SafeConstructor object cache.
+        def _guard_composed_tree(node: Any, depth: int = 0) -> None:
+            if depth > MAX_YAML_DEPTH:
+                raise _YamlSecurityError(f"YAML 嵌套深度超过安全上限（{MAX_YAML_DEPTH}）")
+            _bump_nodes(1)
+            if isinstance(node, yaml.SequenceNode):
+                for item in node.value:
+                    _guard_composed_tree(item, depth + 1)
+            elif isinstance(node, yaml.MappingNode):
+                for k_node, v_node in node.value:
+                    _guard_composed_tree(k_node, depth + 1)
+                    _guard_composed_tree(v_node, depth + 1)
+
+        for ast_doc in yaml.compose_all(text, Loader=yaml.SafeLoader):
+            if ast_doc is not None:
+                _guard_composed_tree(ast_doc, 0)
+
+        node_counter[0] = 0
+
         def _construct_mapping(loader: Any, node: Any, deep: bool = False) -> dict[str, Any]:
             _bump_nodes(1)
             mapping: dict[str, Any] = {}

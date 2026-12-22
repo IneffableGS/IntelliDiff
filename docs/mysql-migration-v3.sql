@@ -334,14 +334,19 @@ PREPARE stmt_ws_si FROM @ws_si_sql;
 EXECUTE stmt_ws_si;
 DEALLOCATE PREPARE stmt_ws_si;
 
--- 7. 同步 alembic_version（仅在已启用 Alembic 的库上更新；无表则创建并标记为 20261217_0009）
+-- 7. 同步 alembic_version（仅在表为空或处于 20261217_0009 之前时更新，避免覆盖 20261222_0010 / 20261222_0011）
 CREATE TABLE IF NOT EXISTS alembic_version (
   version_num VARCHAR(32) NOT NULL,
   PRIMARY KEY (version_num)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DELETE FROM alembic_version;
-INSERT INTO alembic_version (version_num) VALUES ('20261217_0009');
+INSERT INTO alembic_version (version_num)
+SELECT '20261217_0009'
+WHERE NOT EXISTS (SELECT 1 FROM alembic_version);
+
+UPDATE alembic_version
+SET version_num = '20261217_0009'
+WHERE version_num NOT IN ('20261217_0009', '20261222_0010', '20261222_0011');
 
 -- 8. 清理辅助存储过程并恢复 SQL_SAFE_UPDATES
 DROP PROCEDURE IF EXISTS pp_v3_add_column_if_missing;

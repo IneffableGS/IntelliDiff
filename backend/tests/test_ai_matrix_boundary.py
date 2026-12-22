@@ -59,6 +59,7 @@ def test_repository_has_only_the_audited_ai_transport():
         "backend/app/services/pdf_downloader.py",
         "backend/scripts/perf_e2e.py",
         "scripts/target_v3_perf_acceptance.py",
+        "scripts/verify_manual_batch_rerun.py",  # Local API batch rerun verification CLI (no AI gateway calls).
         "deploy/service-port.py",  # Deployment health endpoint probe.
         "scripts/doctor_diagnose.py",
     }

@@ -53,7 +53,26 @@ ALTER TABLE users
   MODIFY COLUMN role VARCHAR(32) NOT NULL DEFAULT 'viewer' COMMENT '角色（admin/reviewer/auditor/viewer）',
   COMMENT = '系统账号（含所属单位与 4 角色 RBAC）';
 
--- 5. Update linbowen to Admin + 总公司
+-- 5. Safe idempotent backfill: never re-escalate an intentionally demoted/disabled account on rerun
 UPDATE users
-SET role = 'admin', org_name = '总公司', is_active = 1
-WHERE username = 'linbowen';
+SET org_name = '总公司'
+WHERE org_name IS NULL OR org_name = '';
+
+UPDATE users
+SET role = 'admin', is_active = 1
+WHERE username = 'linbowen'
+  AND NOT EXISTS (
+    SELECT 1 FROM (SELECT id FROM users WHERE role = 'admin' AND is_active = 1) AS active_admins
+  );
+
+-- 6. Sync alembic_version if present (20261217_0009 -> 20261222_0010)
+SET @has_alembic := (
+  SELECT COUNT(*) FROM information_schema.TABLES
+  WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'alembic_version'
+);
+SET @sql := IF(
+  @has_alembic > 0,
+  "UPDATE alembic_version SET version_num = '20261222_0010' WHERE version_num = '20261217_0009'",
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;

@@ -499,10 +499,10 @@ def _substantive(diff: dict[str, Any]) -> bool:
     kind = ev.get("kind")
     if kind == "undecodable_image_pair":
         return False
-    if diff["diffType"] in _CONTENT_TYPES:
-        return True
     if diff.get("risk") == "low" and bool(ev.get("informational")):
         return False
+    if diff["diffType"] in _CONTENT_TYPES:
+        return True
     if diff["diffType"] == "pdf_object":
         return kind in {
             "acroform_field",

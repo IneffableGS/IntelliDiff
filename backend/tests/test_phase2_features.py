@@ -386,14 +386,20 @@ def test_batch_dual_s3_and_cross_run_repair_and_resume(tmp_path):
         fake.put("ppf/new/2026/11/24/09/20261124001.pdf", pdf_a)
         fake.put("ppf/new/2026/11/18/10/20261124002.pdf", pdf_b)  # wait: only new exists on 11/18
 
-        # Run batch on 11/18 -> 20261124002 skipped WAITING_PAIR
-        job_wait = client.post("/api/v1/batch/run", json={"prefix": "ppf/new/2026/11/18/"}).json()["data"]["job"]
+        # Run batch on 11/18 (incremental mode force=False) -> 20261124002 skipped WAITING_PAIR
+        job_wait = client.post(
+            "/api/v1/batch/run",
+            json={"prefix": "ppf/new/2026/11/18/", "force": False},
+        ).json()["data"]["job"]
         assert job_wait["skippedItems"] == 1
         assert job_wait["items"][0]["pairingState"] == "WAITING_PAIR"
 
-        # Now upload old contract for 20261124002 on 11/24 & run batch on 11/24
+        # Now upload old contract for 20261124002 on 11/24 & run batch incrementally (cross-run repair)
         fake.put("ppf/old/2026/11/24/09/20261124002.pdf", pdf_b)
-        job_dual = client.post("/api/v1/batch/run", json={"prefix": "ppf/new/2026/11/24/"}).json()["data"]["job"]
+        job_dual = client.post(
+            "/api/v1/batch/run",
+            json={"prefix": "ppf/new/2026/11/24/", "force": False},
+        ).json()["data"]["job"]
         assert job_dual["status"] == "COMPLETED"
         assert job_dual["successItems"] == 2
         by_pol = {i["policyNo"]: i for i in job_dual["items"]}

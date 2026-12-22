@@ -90,8 +90,12 @@ def test_mysql_schema_and_migration_cover_all_orm_columns():
     root = Path(__file__).resolve().parents[2]
     schema_sql = (root / "docs" / "mysql-schema.sql").read_text(encoding="utf-8")
     migration_sql = (root / "docs" / "mysql-migration-v2.sql").read_text(encoding="utf-8")
+    migration_v21_sql = (root / "docs" / "mysql-migration-v2.1-users-org-rbac.sql").read_text(encoding="utf-8")
+    migration_v22_sql = (root / "docs" / "mysql-migration-v2.2-users-email-report-push.sql").read_text(encoding="utf-8")
     migration_v3_sql = (root / "docs" / "mysql-migration-v3.sql").read_text(encoding="utf-8")
-    combined_migration_sql = migration_sql + "\n" + migration_v3_sql
+    combined_migration_sql = "\n".join(
+        (migration_sql, migration_v3_sql, migration_v21_sql, migration_v22_sql)
+    )
     alembic_expand_sql = "\n".join(
         p.read_text(encoding="utf-8")
         for p in sorted((root / "backend" / "alembic" / "versions").glob("202612*.py"))
@@ -132,10 +136,51 @@ def test_baseline_13_tables_preflight_blocks_empty_db_and_flags_legacy_roles():
     ensure_schema(engine)
     with engine.begin() as conn:
         conn.execute(
-            text("INSERT INTO users (username, password_hash, role) VALUES ('legacy_u', 'h', 'operator')")
+            text(
+                "INSERT INTO users (username, email, password_hash, role) "
+                "VALUES ('legacy_u', 'legacy_u@ruiinsurance.com', 'h', 'operator')"
+            )
         )
     res_role = validate_baseline_13_tables_and_role_mapping(engine)
     assert res_role["missingTables"] == []
     assert res_role["ok"] is False
     assert res_role["unmappedRoles"][0]["username"] == "legacy_u"
     assert res_role["unmappedRoles"][0]["recommendedRole"] == "viewer"
+
+
+def test_legacy_users_email_backfill_and_unique_index_migration(tmp_path):
+    """Verify ensure_schema safely adds email/org_name/is_active, backfills blank emails, and enforces unique email index."""
+    from sqlalchemy import inspect
+
+    db = tmp_path / "legacy_users.db"
+    engine = create_engine(f"sqlite+pysqlite:///{db.as_posix()}")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE users ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "username VARCHAR(80) NOT NULL UNIQUE, "
+                "password_hash VARCHAR(200) NOT NULL, "
+                "role VARCHAR(32) NOT NULL DEFAULT 'viewer')"
+            )
+        )
+        conn.execute(
+            text("INSERT INTO users (username, password_hash, role) VALUES ('alice', 'h1', 'reviewer')")
+        )
+        conn.execute(
+            text("INSERT INTO users (username, password_hash, role) VALUES ('bob', 'h2', 'admin')")
+        )
+
+    ensure_schema(engine)
+    cols = {c["name"] for c in inspect(engine).get_columns("users")}
+    assert {"email", "org_name", "is_active"} <= cols
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT username, email, role, org_name, is_active FROM users ORDER BY id")).fetchall()
+    assert rows == [
+        ("alice", "alice@ruiinsurance.com", "reviewer", "总公司", 1),
+        ("bob", "bob@ruiinsurance.com", "admin", "总公司", 1),
+    ]
+    idx_names = {idx["name"]: idx for idx in inspect(engine).get_indexes("users")}
+    assert "ux_users_email" in idx_names and idx_names["ux_users_email"]["unique"]
+    assert "ix_users_org_name" in idx_names
+    engine.dispose()

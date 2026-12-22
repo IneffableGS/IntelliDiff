@@ -195,17 +195,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 logger.warning("batch recovery skipped", exc_info=True)
         with OrmSession(engine) as session:
             try:
-                ensure_bootstrap_admin(
+                boot_event = ensure_bootstrap_admin(
                     session,
                     username=resolved.bootstrap_admin_username,
                     password=resolved.bootstrap_admin_password,
                     email=resolved.bootstrap_admin_email,
                     org_name=resolved.bootstrap_admin_org_name,
                 )
+                if boot_event is not None:
+                    from app.services.audit_logs import record_audit_log
+
+                    record_audit_log(
+                        session,
+                        operator="system:bootstrap",
+                        action=boot_event["action"],
+                        target_type="user",
+                        target_id=boot_event["username"],
+                        detail={"changes": boot_event["changes"]},
+                    )
                 session.commit()
             except Exception:
                 session.rollback()
-                logger.warning("bootstrap admin skipped")
+                logger.warning("bootstrap admin skipped", exc_info=True)
         with OrmSession(engine) as session:
             try:
                 from app.services.roadmap import ensure_seed_roadmap_entries
