@@ -14,6 +14,7 @@ interface OperatorIdentityBarProps {
   onOpenLogin?: () => void;
   authUsername?: string | null;
   authRole?: string | null;
+  authOrgName?: string | null;
   /** When embedded inside the unified fixed topbar, stays docked without scroll-away hiding */
   embedded?: boolean;
 }
@@ -25,6 +26,8 @@ const EMPLOYEE_DISPLAY_NAMES: Record<string, string> = {
 function roleLabel(role?: string | null): string {
   if (role === 'admin') return '管理员';
   if (role === 'reviewer') return '复核员';
+  if (role === 'auditor') return '审计员';
+  if (role === 'viewer') return '只读用户';
   return role?.trim() || '已登录';
 }
 
@@ -35,6 +38,7 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
   onOpenLogin,
   authUsername,
   authRole,
+  authOrgName,
   embedded = false,
 }) => {
   const [open, setOpen] = useState(false);
@@ -120,7 +124,7 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
               {accountLabel}
             </div>
             <p className="wb-meta truncate text-[13px]">
-              {accountDisplayName || `当前工号 · ${roleLabel(authRole)}`}
+              {`${authOrgName || '总公司'} · ${accountDisplayName ? `${accountDisplayName} · ` : ''}${roleLabel(authRole)}`}
             </p>
           </div>
         </div>

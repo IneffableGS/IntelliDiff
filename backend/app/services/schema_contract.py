@@ -226,7 +226,7 @@ BASELINE_13_TABLES: tuple[str, ...] = (
     "batch_job_events",
     "qingcloud_pdf_downloads",
 )
-VALID_S1_ROLES = frozenset({"viewer", "reviewer", "admin"})
+VALID_S1_ROLES = frozenset({"viewer", "reviewer", "auditor", "admin"})
 
 
 def validate_baseline_13_tables_and_role_mapping(engine: Engine) -> dict[str, Any]:

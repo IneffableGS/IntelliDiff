@@ -1,4 +1,4 @@
-export type NavRole = 'viewer' | 'reviewer' | 'admin';
+export type NavRole = 'viewer' | 'reviewer' | 'auditor' | 'admin';
 
 /** Active sidebar navigation groups currently backed by real implemented capabilities. */
 export type SidebarNavGroupId = 'compare' | 'verify' | 'tasks' | 'quality' | 'system' | 'help';
@@ -18,24 +18,37 @@ export interface RoleGatedNavItem {
   id: string;
   group: SidebarNavGroupId;
   minRole?: NavRole;
+  /** Optional explicit role whitelist for orthogonal roles (e.g. auditor + admin). */
+  allowedRoles?: readonly NavRole[];
 }
-
-const ROLE_RANK: Record<NavRole, number> = {
-  viewer: 1,
-  reviewer: 2,
-  admin: 3,
-};
 
 export function normalizeNavRole(role?: string | null): NavRole {
   const r = (role || '').trim().toLowerCase();
   if (r === 'admin') return 'admin';
-  if (r === 'viewer') return 'viewer';
-  return 'reviewer';
+  if (r === 'reviewer') return 'reviewer';
+  if (r === 'auditor') return 'auditor';
+  return 'viewer';
 }
 
 export function hasMinRole(userRole: string | null | undefined, minRole: NavRole = 'viewer'): boolean {
   const current = normalizeNavRole(userRole);
-  return ROLE_RANK[current] >= ROLE_RANK[minRole];
+  if (current === 'admin') return true;
+  if (minRole === 'viewer') return true;
+  if (minRole === 'reviewer') return current === 'reviewer';
+  if (minRole === 'auditor') return current === 'auditor';
+  return false;
+}
+
+export function hasRoleAccess(
+  userRole: string | null | undefined,
+  minRole: NavRole = 'viewer',
+  allowedRoles?: readonly NavRole[]
+): boolean {
+  const current = normalizeNavRole(userRole);
+  if (allowedRoles && allowedRoles.length > 0) {
+    return allowedRoles.includes(current);
+  }
+  return hasMinRole(current, minRole);
 }
 
 export function canRoleCreateCompare(userRole?: string | null): boolean {
@@ -46,5 +59,5 @@ export function filterNavItemsByRole<T extends RoleGatedNavItem>(
   items: readonly T[],
   userRole?: string | null
 ): T[] {
-  return items.filter((item) => hasMinRole(userRole, item.minRole ?? 'viewer'));
+  return items.filter((item) => hasRoleAccess(userRole, item.minRole ?? 'viewer', item.allowedRoles));
 }
