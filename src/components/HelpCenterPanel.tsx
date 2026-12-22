@@ -1,11 +1,6 @@
 import React from 'react';
-import { ArrowRight } from 'lucide-react';
-import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
 
 export interface HelpCenterPanelProps {
-  view: 'guide' | 'about';
-  capabilities: PlatformCapabilitiesResponse;
-  capabilitiesStatus: 'loading' | 'live' | 'fallback_offline' | 'denied';
   onNavigatePath: (path: string) => void;
 }
 
@@ -49,86 +44,8 @@ const FORMAT_GUIDE_ROWS = [
 ];
 
 export const HelpCenterPanel: React.FC<HelpCenterPanelProps> = ({
-  view,
-  capabilities,
-  capabilitiesStatus,
   onNavigatePath,
 }) => {
-  if (view === 'about') {
-    return (
-      <div className="space-y-6">
-        <section className="space-y-1">
-          <h2 className="wb-title">关于系统</h2>
-          <p className="text-[13px] text-ink-600">
-            瑞智核芯 • 智核比对（RZCore · IntelliDiff）多格式内容对比与差异验证平台
-          </p>
-        </section>
-
-        <section className="glass-panel rounded-none p-5 sm:p-6 space-y-5">
-          <div className="wb-hairline-grid grid grid-cols-1 md:grid-cols-3">
-            <div className="wb-hairline-cell space-y-1">
-              <div className="wb-meta">平台标识</div>
-              <div className="wb-card-title text-ink-900">瑞智核芯 • 智核比对</div>
-              <div className="wb-meta wb-mono text-[12px]">RZCore · IntelliDiff</div>
-            </div>
-            <div className="wb-hairline-cell space-y-1">
-              <div className="wb-meta">统一差异协议</div>
-              <div className="wb-card-title wb-mono text-ink-900">
-                {capabilities.protocolVersion || 'unified-diff-protocol-v1.0'}
-              </div>
-              <div className="wb-meta text-[12px]">Fail-Closed 裁定与完整覆盖账本</div>
-            </div>
-            <div className="wb-hairline-cell space-y-1">
-              <div className="wb-meta">后端引擎状态</div>
-              <div className="wb-card-title text-ink-900">
-                {capabilitiesStatus === 'live'
-                  ? `${capabilities.engines.length} 大格式引擎在线`
-                  : capabilitiesStatus === 'loading'
-                    ? '探测中…'
-                    : '离线默认配置'}
-              </div>
-              <div className="wb-meta text-[12px]">支持 Linux 内网全离线部署</div>
-            </div>
-          </div>
-
-          <div className="space-y-2 text-[13.5px] text-ink-700 leading-relaxed">
-            <h3 className="wb-subtitle">核心工程原则</h3>
-            <ul className="list-disc pl-5 space-y-1.5">
-              <li>
-                <strong>Fail-Closed 裁定底线</strong>：遇到解析异常、乱码、OCR/二维码失败或覆盖不完整时，严禁输出「一致」，显式保留未检区域与人工复核提示。
-              </li>
-              <li>
-                <strong>单一事实来源</strong>：统一多格式任务与 PDF 核验任务共用同一套底层引擎、任务表与操作审计链路，无重复计算与静默吞没差异。
-              </li>
-              <li>
-                <strong>只读安全与内网离线</strong>：对源文档严格只读，纯静态代码分析不执行上传代码，内置安全解析防 XXE、YAML 炸弹、图像解压炸弹及 Markdown XSS。
-              </li>
-            </ul>
-          </div>
-
-          <div className="pt-2 flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => onNavigatePath('/guides')}
-              className="wb-btn-secondary text-[13px] inline-flex items-center gap-1.5"
-            >
-              <span>查看实施指南</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigatePath('/roadmap')}
-              className="wb-btn-secondary text-[13px] inline-flex items-center gap-1.5"
-            >
-              <span>查看更新日志</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </section>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6">
       <section className="space-y-1">

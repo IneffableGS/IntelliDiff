@@ -19,9 +19,7 @@ import {
   COMPARE_TEXT_PATH,
   CONTRACTS_ALIAS_PATH,
   EVIDENCE_PATH,
-  HELP_ABOUT_PATH,
   HELP_GUIDE_PATH,
-  HELP_GUIDES_PATH,
   QUALITY_ANALYTICS_PATH,
   REPORT_PREVIEW_PATH,
   REPORTS_PATH,
@@ -30,6 +28,7 @@ import {
   SETTINGS_AUDIT_PATH,
   SETTINGS_DATASOURCES_PATH,
   SETTINGS_DIAGNOSTICS_PATH,
+  SETTINGS_USERS_PATH,
   SETTINGS_PATH,
   SETTINGS_RULES_PATH,
   TASKS_BATCH_PATH,
@@ -43,7 +42,7 @@ import {
   type WorkbenchTab,
 } from '../workbenchRoutes';
 import {
-  hasMinRole,
+  hasRoleAccess,
   type NavRole,
   type SidebarNavGroupId,
   type TargetCapabilityDomainId,
@@ -113,6 +112,7 @@ export interface NavigationRegistryEntry {
   shortHint: string;
   iconKey: NavIconKey;
   minRole: NavRole;
+  allowedRoles?: readonly NavRole[];
   status: CapabilityStatus;
   phase: DeliveryPhase;
   /** Feature flag key for planned capabilities (all default to false). */
@@ -194,7 +194,7 @@ export const TARGET_CAPABILITY_DOMAINS: readonly CapabilityDomainDescriptor[] = 
     id: 'help',
     code: '99',
     label: '帮助与文档',
-    description: '使用指南、实施指南、更新日志与系统能力契约说明',
+    description: '使用指南与更新日志',
     status: 'active',
     phase: 'implemented',
     defaultCollapsed: true,
@@ -601,22 +601,24 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     label: '操作审计',
     shortHint: '全量归档、跑批、规则与配置变更不可篡改审计轨迹',
     iconKey: 'scroll-text',
-    minRole: 'admin',
+    minRole: 'auditor',
+    allowedRoles: ['auditor', 'admin'],
     status: 'active',
     phase: 'implemented',
   },
   {
     id: 'settings-users',
     domain: 'system',
-    path: '/settings/users',
+    group: 'system',
+    tab: 'users',
+    path: SETTINGS_USERS_PATH,
     aliases: [],
     label: '用户与权限',
-    shortHint: '用户账号、RBAC 角色与服务账号凭证生命周期管理',
+    shortHint: '用户账号、所属单位、4 角色 RBAC 与服务账号凭证管理',
     iconKey: 'users',
     minRole: 'admin',
-    status: 'planned',
-    phase: 'P1',
-    featureFlag: 'FEATURE_USER_ADMIN_CONSOLE',
+    status: 'active',
+    phase: 'implemented',
   },
   {
     id: 'settings-diagnostics',
@@ -663,20 +665,6 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     phase: 'implemented',
   },
   {
-    id: 'help-guides',
-    domain: 'help',
-    group: 'help',
-    tab: 'methodology',
-    path: HELP_GUIDES_PATH,
-    aliases: [],
-    label: '实施指南',
-    shortHint: '电子保单与文档比对验收方法论及标准操作规程',
-    iconKey: 'book-marked',
-    minRole: 'viewer',
-    status: 'active',
-    phase: 'implemented',
-  },
-  {
     id: 'help-roadmap',
     domain: 'help',
     group: 'help',
@@ -686,20 +674,6 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     label: '更新日志',
     shortHint: '系统版本演进记录与阶段交付清单',
     iconKey: 'history',
-    minRole: 'viewer',
-    status: 'active',
-    phase: 'implemented',
-  },
-  {
-    id: 'help-about',
-    domain: 'help',
-    group: 'help',
-    tab: 'help_about',
-    path: HELP_ABOUT_PATH,
-    aliases: [],
-    label: '关于系统',
-    shortHint: '平台版本、协议契约与活跃引擎能力清单',
-    iconKey: 'info',
     minRole: 'viewer',
     status: 'active',
     phase: 'implemented',
@@ -783,7 +757,7 @@ export function checkRouteAccess(
       requiredRole: entry.minRole,
     };
   }
-  if (!hasMinRole(userRole, entry.minRole)) {
+  if (!hasRoleAccess(userRole, entry.minRole, entry.allowedRoles)) {
     return {
       allowed: false,
       reason: 'forbidden_role',

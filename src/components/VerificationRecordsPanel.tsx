@@ -895,7 +895,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
                 type="text"
                 value={newReviewer}
                 onChange={(e) => setNewReviewer(e.target.value)}
-                placeholder="输入姓名或工号"
+                placeholder="输入姓名或账号"
                 className="wb-input w-full"
               />
             </div>

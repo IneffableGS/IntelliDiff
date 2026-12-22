@@ -66,7 +66,6 @@ test('Phase 2-3 governance: AppShell + SidebarNav expose all 6 active format rou
     'src/components/EngineV31AuditPanel.tsx',
     'src/components/AuditLogsModal.tsx',
     'src/components/AuditLogsView.tsx',
-    'src/components/MethodologyGuide.tsx',
     'src/components/TaskCenterPanel.tsx',
     'src/components/HelpCenterPanel.tsx',
     'src/components/SystemDiagnosticsSection.tsx',
@@ -106,4 +105,3 @@ test('Brand governance: IntelliDiff / 瑞智核芯 • 智核比对 naming is co
     }
   }
 });
-

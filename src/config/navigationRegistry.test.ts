@@ -17,7 +17,7 @@ import {
   COMPARE_NEW_PATH,
   CONTRACTS_ALIAS_PATH,
   EVIDENCE_PATH,
-  HELP_GUIDES_PATH,
+  HELP_GUIDE_PATH,
   QUALITY_ANALYTICS_PATH,
   REPORT_PREVIEW_PATH,
   REPORTS_PATH,
@@ -27,6 +27,7 @@ import {
   SETTINGS_DIAGNOSTICS_PATH,
   SETTINGS_PATH,
   SETTINGS_RULES_PATH,
+  SETTINGS_USERS_PATH,
   TASKS_BATCH_PATH,
   TASKS_HISTORY_PATH,
   TASKS_PATH,
@@ -66,7 +67,7 @@ test('Active navigation entries have unique IDs & paths and never leak planned P
     ids.add(entry.id);
     paths.add(entry.path);
   }
-  assert.ok(PLANNED_NAVIGATION_ENTRIES.length >= 9, 'Planned P0-P3 capabilities must remain registered');
+  assert.ok(PLANNED_NAVIGATION_ENTRIES.length >= 8, 'Planned P0-P3 capabilities must remain registered');
   for (const planned of PLANNED_NAVIGATION_ENTRIES) {
     assert.ok(planned.featureFlag, `Planned entry ${planned.id} must declare a featureFlag`);
     assert.equal(checkRouteAccess(planned.path, 'admin').allowed, false);
@@ -105,8 +106,8 @@ test('Legacy route aliases resolve losslessly to canonical reorganized domains',
     SETTINGS_DATASOURCES_PATH,
     SETTINGS_ALERTS_PATH,
     SETTINGS_AUDIT_PATH,
+    SETTINGS_USERS_PATH,
     SETTINGS_DIAGNOSTICS_PATH,
-    HELP_GUIDES_PATH,
   ]) {
     assert.ok(tabFromPath(p) !== null, `Route ${p} must map to a valid WorkbenchTab`);
   }
@@ -127,7 +128,7 @@ test('Direct-URL RBAC route guard blocks unauthorized roles across viewer / revi
   assert.equal(checkRouteAccess(QUALITY_ANALYTICS_PATH, 'viewer').allowed, true);
   assert.equal(checkRouteAccess(VERIFICATION_RECORDS_PATH, 'viewer').allowed, true);
   assert.equal(checkRouteAccess(EVIDENCE_PATH, 'viewer').allowed, true);
-  assert.equal(checkRouteAccess(HELP_GUIDES_PATH, 'viewer').allowed, true);
+  assert.equal(checkRouteAccess(HELP_GUIDE_PATH, 'viewer').allowed, true);
 
   assert.equal(checkRouteAccess(COMPARE_NEW_PATH, 'viewer').allowed, false);
   assert.equal(checkRouteAccess(COMPARE_NEW_PATH, 'viewer').reason, 'forbidden_role');
@@ -144,6 +145,14 @@ test('Direct-URL RBAC route guard blocks unauthorized roles across viewer / revi
   assert.equal(checkRouteAccess(SETTINGS_RULES_PATH, 'reviewer').allowed, false);
   assert.equal(checkRouteAccess(SETTINGS_AUDIT_PATH, 'reviewer').allowed, false);
   assert.equal(checkRouteAccess(TASKS_SCHEDULES_PATH, 'reviewer').allowed, false);
+
+  // Auditor: read-only access to audit logs & quality/records, blocked from compare/verify & admin config
+  assert.equal(checkRouteAccess(SETTINGS_AUDIT_PATH, 'auditor').allowed, true);
+  assert.equal(checkRouteAccess(VERIFICATION_RECORDS_PATH, 'auditor').allowed, true);
+  assert.equal(checkRouteAccess(COMPARE_NEW_PATH, 'auditor').allowed, false);
+  assert.equal(checkRouteAccess(VERIFY_POLICY_PATH, 'auditor').allowed, false);
+  assert.equal(checkRouteAccess(SETTINGS_RULES_PATH, 'auditor').allowed, false);
+  assert.equal(checkRouteAccess(SETTINGS_USERS_PATH, 'auditor').allowed, false);
 
   // Admin: can access all active routes
   for (const entry of NAVIGATION_REGISTRY.filter((e) => e.status === 'active')) {
@@ -164,5 +173,5 @@ test('Breadcrumbs reflect reorganized domain ownership accurately', () => {
   assert.equal(getRouteBreadcrumb(REPORTS_PATH).domainLabel, '质量与证据');
   assert.equal(getRouteBreadcrumb(SETTINGS_AUDIT_PATH).domainLabel, '系统管理');
   assert.equal(getRouteBreadcrumb(VERIFY_MANUAL_PATH).domainLabel, '业务核验');
-  assert.equal(getRouteBreadcrumb(HELP_GUIDES_PATH).domainLabel, '帮助与文档');
+  assert.equal(getRouteBreadcrumb(HELP_GUIDE_PATH).domainLabel, '帮助与文档');
 });

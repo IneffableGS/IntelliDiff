@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.records import Base
@@ -8,11 +8,33 @@ from app.models.records import Base
 
 class UserRow(Base):
     __tablename__ = "users"
+    __table_args__ = {"comment": "系统账号（含所属单位与 4 角色 RBAC）"}
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    username: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
-    password_hash: Mapped[str] = mapped_column(String(200), nullable=False)
-    role: Mapped[str] = mapped_column(String(32), nullable=False, default="viewer")
+    username: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, comment="登录账号")
+    password_hash: Mapped[str] = mapped_column(String(200), nullable=False, comment="密码哈希")
+    role: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="viewer",
+        server_default="viewer",
+        comment="角色（admin/reviewer/auditor/viewer）",
+    )
+    org_name: Mapped[str] = mapped_column(
+        String(120),
+        nullable=False,
+        default="总公司",
+        server_default="总公司",
+        index=True,
+        comment="所属单位（总公司/分公司）",
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("1"),
+        comment="账号启用状态",
+    )
 
 
 class SessionRow(Base):

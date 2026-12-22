@@ -13,16 +13,19 @@ export interface AuthSession {
   token: string;
   username: string;
   role: string;
+  orgName?: string;
 }
 
 export interface OperatorIdentity {
   name: string;
-  employeeId: string;
+  account: string;
+  /** @deprecated 兼容历史本地缓存字段，新代码请使用 account */
+  employeeId?: string;
 }
 
 const DEFAULT_OPERATOR: OperatorIdentity = {
   name: '',
-  employeeId: '',
+  account: '',
 };
 
 export function getStoredOperatorIdentity(): OperatorIdentity {
@@ -30,18 +33,18 @@ export function getStoredOperatorIdentity(): OperatorIdentity {
     const auth = getStoredAuthSession();
     const raw = localStorage.getItem(OPERATOR_IDENTITY_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<OperatorIdentity>;
-      const employeeId = (parsed.employeeId || auth?.username || '').trim();
+      const parsed = JSON.parse(raw) as Partial<OperatorIdentity> & { employeeId?: string };
+      const account = (parsed.account || parsed.employeeId || auth?.username || '').trim();
       const name = (parsed.name || '').trim();
-      if (employeeId || (name && name !== '质检复核员')) {
+      if (account || (name && name !== '质检复核员')) {
         return {
           name: name && name !== '质检复核员' ? name : '',
-          employeeId,
+          account,
         };
       }
     }
     if (auth?.username) {
-      return { name: '', employeeId: auth.username };
+      return { name: '', account: auth.username };
     }
   } catch {
     // ignore storage errors
@@ -49,11 +52,13 @@ export function getStoredOperatorIdentity(): OperatorIdentity {
   return { ...DEFAULT_OPERATOR };
 }
 
-export function saveOperatorIdentity(identity: OperatorIdentity): OperatorIdentity {
+export function saveOperatorIdentity(
+  identity: Partial<OperatorIdentity> & { name: string }
+): OperatorIdentity {
   const cleanName = identity.name.trim();
   const clean: OperatorIdentity = {
     name: cleanName && cleanName !== '质检复核员' ? cleanName : '',
-    employeeId: identity.employeeId.trim(),
+    account: (identity.account || identity.employeeId || '').trim(),
   };
   try {
     localStorage.setItem(OPERATOR_IDENTITY_KEY, JSON.stringify(clean));
@@ -66,9 +71,9 @@ export function saveOperatorIdentity(identity: OperatorIdentity): OperatorIdenti
 export function formatOperatorDisplay(identity?: OperatorIdentity): string {
   const resolved = identity || getStoredOperatorIdentity();
   const name = resolved.name.trim();
-  const employeeId = resolved.employeeId.trim();
-  if (name && employeeId && name !== employeeId) return `${name} (${employeeId})`;
-  return employeeId || getStoredAuthSession()?.username || name || '质检复核员';
+  const account = resolved.account.trim();
+  if (name && account && name !== account) return `${name} (${account})`;
+  return account || getStoredAuthSession()?.username || name || '质检复核员';
 }
 
 export function getStoredAdminToken(): string {
@@ -124,6 +129,7 @@ export function getStoredAuthSession(): AuthSession | null {
       token: '',
       username: parsed.username,
       role: parsed.role || 'viewer',
+      orgName: parsed.orgName || '总公司',
     };
   } catch {
     return null;
@@ -139,7 +145,7 @@ export function saveAuthSession(session: AuthSession): void {
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.setItem(
       AUTH_USER_KEY,
-      JSON.stringify({ username: session.username, role: session.role })
+      JSON.stringify({ username: session.username, role: session.role, orgName: session.orgName || '总公司' })
     );
   } catch {
     // ignore storage errors

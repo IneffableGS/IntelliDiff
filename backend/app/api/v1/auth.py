@@ -6,14 +6,18 @@ from app.api.deps import get_operator, get_session, require_admin_access
 from app.models.identity import SessionRow, UserRow
 from app.services.audit_logs import record_audit_log
 from app.services.auth import (
+    DEFAULT_ORG_NAME,
     authenticate_request,
     create_service_account,
     create_user,
     list_service_accounts,
+    list_users,
     login,
     require_user,
     revoke_service_account,
     revoke_user_sessions,
+    serialize_user,
+    update_user,
 )
 from app.services.rbac_policy import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from app.services.records import ApiError
@@ -65,7 +69,7 @@ def _perform_login(request: Request, response: Response, body: dict, session: Se
     username = body.get("username")
     password = body.get("password")
     if not isinstance(username, str) or not isinstance(password, str) or not username.strip() or not password:
-        raise ApiError(400, "validation_error", "请填写用户名和密码")
+        raise ApiError(400, "validation_error", "请填写账号和密码")
     cleaned_user = username.strip()
     ip = _client_ip(request)
     try:
@@ -105,7 +109,12 @@ def post_login(
 
 @router.get("/me")
 def read_me(user: UserRow = Depends(require_user)) -> dict:
-    return {"data": {"username": user.username, "role": user.role}}
+    return {"data": serialize_user(user)}
+
+
+@router.get("/users", dependencies=[Depends(require_admin_access)])
+def admin_list_users(session: Session = Depends(get_session)) -> dict:
+    return {"data": {"items": list_users(session)}}
 
 
 @router.post("/users", status_code=201, dependencies=[Depends(require_admin_access)])
@@ -117,18 +126,56 @@ def admin_create_user(
     username = body.get("username")
     password = body.get("password")
     role = body.get("role", "viewer")
+    org_name = body.get("orgName", DEFAULT_ORG_NAME)
     if not isinstance(username, str) or not isinstance(password, str):
-        raise ApiError(400, "validation_error", "请提供用户名和密码")
-    created = create_user(session, username=username, password=password, role=str(role or "viewer"))
+        raise ApiError(400, "validation_error", "请提供账号和密码")
+    created = create_user(
+        session,
+        username=username,
+        password=password,
+        role=str(role or "viewer"),
+        org_name=str(org_name) if org_name is not None else DEFAULT_ORG_NAME,
+    )
     record_audit_log(
         session,
         operator=get_operator(request),
         action="USER_CREATED",
         target_type="user",
         target_id=created["username"],
-        detail={"role": created["role"]},
+        detail={"role": created["role"], "orgName": created["orgName"]},
     )
     return {"data": created}
+
+
+@router.patch("/users/{username}", dependencies=[Depends(require_admin_access)])
+def admin_update_user(
+    username: str,
+    request: Request,
+    body: dict = Body(...),
+    session: Session = Depends(get_session),
+) -> dict:
+    updated = update_user(
+        session,
+        username=username,
+        role=body.get("role") if "role" in body else None,
+        org_name=body.get("orgName") if "orgName" in body else None,
+        is_active=body.get("isActive") if "isActive" in body else None,
+        password=body.get("password") if "password" in body else None,
+    )
+    record_audit_log(
+        session,
+        operator=get_operator(request),
+        action="USER_UPDATED",
+        target_type="user",
+        target_id=updated["username"],
+        detail={
+            "role": updated["role"],
+            "orgName": updated["orgName"],
+            "isActive": updated["isActive"],
+            "passwordReset": bool(body.get("password")),
+        },
+    )
+    return {"data": updated}
 
 
 @router.post("/users/{username}/revoke-sessions", dependencies=[Depends(require_admin_access)])

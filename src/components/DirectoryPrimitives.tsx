@@ -516,9 +516,6 @@ export const DirectoryFooter: React.FC<{
           <p className="wb-meta text-ink-600 max-w-[320px] leading-[1.72]">
             RZCore · IntelliDiff 多格式文档与内容双版本差异比对、精准坐标溯源与批量自动化回归工作台。
           </p>
-          <div className="pt-1">
-            <CtaArrowButton label="查阅实施指南" onClick={onOpenMethodology} />
-          </div>
         </div>
 
         <div className="space-y-3">
@@ -564,15 +561,6 @@ export const DirectoryFooter: React.FC<{
                 className="text-ink-600 hover:text-brand-600 transition-colors"
               >
                 系统设置
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                onClick={onOpenMethodology}
-                className="text-ink-600 hover:text-brand-600 transition-colors"
-              >
-                实施指南
               </button>
             </li>
             <li>

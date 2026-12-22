@@ -195,8 +195,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with OrmSession(engine) as session:
             try:
                 ensure_bootstrap_admin(
-                    session, username=resolved.bootstrap_admin_username,
+                    session,
+                    username=resolved.bootstrap_admin_username,
                     password=resolved.bootstrap_admin_password,
+                    org_name=resolved.bootstrap_admin_org_name,
                 )
                 session.commit()
             except Exception:

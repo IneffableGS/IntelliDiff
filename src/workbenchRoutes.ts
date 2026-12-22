@@ -39,13 +39,12 @@ export const SETTINGS_RULES_PATH = '/settings/rules';
 export const SETTINGS_DATASOURCES_PATH = '/settings/datasources';
 export const SETTINGS_ALERTS_PATH = '/settings/alerts';
 export const SETTINGS_AUDIT_PATH = '/settings/audit';
+export const SETTINGS_USERS_PATH = '/settings/users';
 export const SETTINGS_DIAGNOSTICS_PATH = '/settings/diagnostics';
 
 // 底部辅助：帮助与文档
 export const HELP_GUIDE_PATH = '/help/guide';
-export const HELP_GUIDES_PATH = '/guides';
 export const ROADMAP_PATH = '/roadmap';
-export const HELP_ABOUT_PATH = '/help/about';
 
 export type WorkbenchTab =
   | 'visual'
@@ -55,10 +54,9 @@ export type WorkbenchTab =
   | 'batch'
   | 'settings'
   | 'audit'
-  | 'methodology'
+  | 'users'
   | 'roadmap'
-  | 'help_guide'
-  | 'help_about';
+  | 'help_guide';
 
 export type SettingsRouteSection =
   | 'all'
@@ -77,10 +75,9 @@ export const TAB_PATH: Record<WorkbenchTab, string> = {
   batch: TASKS_BATCH_PATH,
   settings: SETTINGS_PATH,
   audit: SETTINGS_AUDIT_PATH,
-  methodology: HELP_GUIDES_PATH,
+  users: SETTINGS_USERS_PATH,
   roadmap: ROADMAP_PATH,
   help_guide: HELP_GUIDE_PATH,
-  help_about: HELP_ABOUT_PATH,
 };
 
 const PATH_TAB = new Map<string, WorkbenchTab>([
@@ -118,12 +115,11 @@ const PATH_TAB = new Map<string, WorkbenchTab>([
   [SETTINGS_DATASOURCES_PATH, 'settings'],
   [SETTINGS_ALERTS_PATH, 'settings'],
   [SETTINGS_AUDIT_PATH, 'audit'],
+  [SETTINGS_USERS_PATH, 'users'],
   [SETTINGS_DIAGNOSTICS_PATH, 'settings'],
   // 帮助与文档
   [HELP_GUIDE_PATH, 'help_guide'],
-  [HELP_GUIDES_PATH, 'methodology'],
   [ROADMAP_PATH, 'roadmap'],
-  [HELP_ABOUT_PATH, 'help_about'],
 ]);
 
 const MULTI_FORMAT_ROUTE_MAP = new Map<string, FormatFamily | 'auto'>([

@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     evidence_dir: str = str(_REPO_ROOT / ".data" / "evidence")
     bootstrap_admin_username: str = "linbowen"
     bootstrap_admin_password: str = ""
+    bootstrap_admin_org_name: str = "总公司"
     host: str = "127.0.0.1"
     port: int = 8011
 

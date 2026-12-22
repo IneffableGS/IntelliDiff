@@ -103,7 +103,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
   /**
    * 第三方 / 企业快捷认证入口
-   * 与工号密码表单解耦，未配置 VITE_SSO_AUTH_URL 时给出清晰内网认证提示。
+   * 与账号密码表单解耦，未配置 VITE_SSO_AUTH_URL 时给出清晰内网认证提示。
    */
   const handleThirdPartyAuthClick = (providerLabel: string) => {
     if (isBusy) return;
@@ -119,12 +119,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     }
 
     setSsoNotice(
-      `${providerLabel} 尚未绑定企业统一认证网关（待配置 VITE_SSO_AUTH_URL 与单点登录回调），请使用下方工号与密码登录。`
+      `${providerLabel} 尚未绑定企业统一认证网关（待配置 VITE_SSO_AUTH_URL 与单点登录回调），请使用下方账号与密码登录。`
     );
   };
 
   /**
-   * 工号与密码登录
+   * 账号与密码登录
    * 对接后端 POST /api/v1/sessions，与数据库 users 及 sessions 表保持一致。
    */
   const handleFormSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -138,7 +138,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     let hasValidationError = false;
 
     if (!trimmedUsername) {
-      setUsernameError('请输入工号');
+      setUsernameError('请输入账号');
       hasValidationError = true;
     } else {
       setUsernameError(null);
@@ -175,6 +175,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           token?: string;
           username?: string;
           role?: string;
+          orgName?: string;
         };
         error?: {
           code?: string;
@@ -197,8 +198,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           return;
         }
         const friendlyMsg =
-          response.status === 401 || rawMsg.includes('用户名或密码不正确')
-            ? '工号或密码不正确，请核对后重试'
+          response.status === 401 ||
+          rawMsg.includes('账号或密码不正确') ||
+          rawMsg.includes('用户名或密码不正确')
+            ? '账号或密码不正确，请核对后重试'
             : rawMsg || (needsBootstrap ? '初始化失败，请稍后重试' : '登录失败，请稍后重试');
         setSubmitError(friendlyMsg);
         return;
@@ -207,7 +210,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       const session: AuthSession = {
         token: data.data.token,
         username: data.data.username || trimmedUsername,
-        role: data.data.role || (needsBootstrap ? 'admin' : 'reviewer'),
+        role: data.data.role || (needsBootstrap ? 'admin' : 'viewer'),
+        orgName: data.data.orgName || '总公司',
       };
       setNeedsBootstrap(false);
       saveAuthSession(session);
@@ -350,13 +354,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
             <div className="space-y-2">
               <label
-                htmlFor="login-employee-id"
+                htmlFor="login-account"
                 className="wb-login-optical-text block text-[14.5px] font-medium text-ink-900"
               >
-                工号
+                账号
               </label>
               <input
-                id="login-employee-id"
+                id="login-account"
                 name="username"
                 type="text"
                 autoComplete="username"
@@ -366,11 +370,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   if (usernameError) setUsernameError(null);
                   if (submitError) setSubmitError(null);
                 }}
-                placeholder="请输入工号"
+                placeholder="请输入账号"
                 disabled={isBusy}
                 aria-invalid={Boolean(usernameError)}
                 aria-describedby={
-                  usernameError ? 'login-employee-id-error' : undefined
+                  usernameError ? 'login-account-error' : undefined
                 }
                 className={`wb-login-input wb-num h-12 w-full text-[15px] ${
                   usernameError ? 'wb-login-input-error' : ''
@@ -378,7 +382,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               />
               {usernameError && (
                 <p
-                  id="login-employee-id-error"
+                  id="login-account-error"
                   role="alert"
                   className="wb-login-field-error wb-meta text-[13.5px] text-danger"
                 >

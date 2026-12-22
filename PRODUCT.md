@@ -8,7 +8,7 @@ web
 
 ## Users
 
-文档核验与质检复核人。工作发生在桌面浏览器里：上传基准文档与目标文档，核查两份内容是否一致并定位差异（`[Phase 1–4 已落地]` 统一多格式平台底座、全部 6 大激活对比引擎——PDF、图片、纯文本 TXT、Markdown、结构化数据 JSON/XML/YAML/CSV、多语言代码——以及 Phase 4 48 用例多格式 Ground Truth 准确性评估、安全加固、性能优化与前端 UI/UX 收敛；`[已知局限与阻塞]` 真实 Git 仓库血缘、宿主机 `.venv` 全量 `pytest`、Linux 离线整包组装与 4C/8G/30s 真实内网生产发布门禁留待 Phase 5 验收）。系统默认入口是登录页 `/login`。未登录访问 `/` 或任一业务路由都会回到 `/login`；登录成功后进入「瑞智核芯 • 智核比对（IntelliDiff）」工作台。顶部上下文栏在登录后提供复核人姓名/工号与角色标识；会话认证与鉴权全面采用 `HttpOnly Cookie + CSRF + 默认拒绝型 RbacCsrfMiddleware + ServiceAccount`（历史 `X-Operator-Name` 与 `ADMIN_ACCESS_TOKEN` 机制已废止）。接口返回 `401` 时，前端清除本地会话并回到 `/login`。
+文档核验与质检复核人。工作发生在桌面浏览器里：上传基准文档与目标文档，核查两份内容是否一致并定位差异（`[Phase 1–4 已落地]` 统一多格式平台底座、全部 6 大激活对比引擎——PDF、图片、纯文本 TXT、Markdown、结构化数据 JSON/XML/YAML/CSV、多语言代码——以及 Phase 4 48 用例多格式 Ground Truth 准确性评估、安全加固、性能优化与前端 UI/UX 收敛；`[已知局限与阻塞]` 真实 Git 仓库血缘、宿主机 `.venv` 全量 `pytest`、Linux 离线整包组装与 4C/8G/30s 真实内网生产发布门禁留待 Phase 5 验收）。系统默认入口是登录页 `/login`。未登录访问 `/` 或任一业务路由都会回到 `/login`；登录成功后进入「瑞智核芯 • 智核比对（IntelliDiff）」工作台。顶部上下文栏在登录后提供复核人姓名/账号与角色标识；会话认证与鉴权全面采用 `HttpOnly Cookie + CSRF + 默认拒绝型 RbacCsrfMiddleware + ServiceAccount`（历史 `X-Operator-Name` 与 `ADMIN_ACCESS_TOKEN` 机制已废止）。接口返回 `401` 时，前端清除本地会话并回到 `/login`。
 
 ## Product Purpose
 

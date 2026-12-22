@@ -68,16 +68,19 @@ CREATE TABLE IF NOT EXISTS verification_records (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='验证台账';
 
--- 登录账号。工作台默认要求登录；会话落在 sessions。
+-- 系统登录账号。工作台默认要求登录；会话落在 sessions。
 CREATE TABLE IF NOT EXISTS users (
   id             INT           NOT NULL AUTO_INCREMENT,
-  username       VARCHAR(80)   NOT NULL,
-  password_hash  VARCHAR(200)  NOT NULL,
-  role           VARCHAR(32)   NOT NULL DEFAULT 'reviewer',
+  username       VARCHAR(80)   NOT NULL COMMENT '登录账号',
+  password_hash  VARCHAR(200)  NOT NULL COMMENT '密码哈希',
+  role           VARCHAR(32)   NOT NULL DEFAULT 'viewer' COMMENT '角色（admin/reviewer/auditor/viewer）',
+  org_name       VARCHAR(120)  NOT NULL DEFAULT '总公司' COMMENT '所属单位（总公司/分公司）',
+  is_active      TINYINT(1)    NOT NULL DEFAULT 1 COMMENT '账号启用状态',
   PRIMARY KEY (id),
-  UNIQUE KEY ix_users_username (username)
+  UNIQUE KEY ix_users_username (username),
+  KEY ix_users_org_name (org_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  COMMENT='用户';
+  COMMENT='系统账号（含所属单位与 4 角色 RBAC）';
 
 CREATE TABLE IF NOT EXISTS sessions (
   token       VARCHAR(80)  NOT NULL,
