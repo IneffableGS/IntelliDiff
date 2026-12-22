@@ -19,10 +19,6 @@ interface OperatorIdentityBarProps {
   embedded?: boolean;
 }
 
-const EMPLOYEE_DISPLAY_NAMES: Record<string, string> = {
-  '17018690': 'Lyn',
-};
-
 function roleLabel(role?: string | null): string {
   if (role === 'admin') return '管理员';
   if (role === 'reviewer') return '复核员';
@@ -105,8 +101,7 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
   };
 
   const hasAdminToken = Boolean(getStoredAdminToken());
-  const accountLabel = authUsername || identity.employeeId || '已登录';
-  const accountDisplayName = EMPLOYEE_DISPLAY_NAMES[accountLabel] || '';
+  const accountLabel = authUsername || identity.account || '已登录';
 
   const menu = open ? (
     <div
@@ -124,7 +119,7 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
               {accountLabel}
             </div>
             <p className="wb-meta truncate text-[13px]">
-              {`${authOrgName || '总公司'} · ${accountDisplayName ? `${accountDisplayName} · ` : ''}${roleLabel(authRole)}`}
+              {`${authOrgName || '总公司'} · ${roleLabel(authRole)}`}
             </p>
           </div>
         </div>
