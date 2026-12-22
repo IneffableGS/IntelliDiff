@@ -35,6 +35,7 @@ from app.models.reliability import (  # noqa: F401 - register tables
     FileCleanupAuditRow,
     LegalHoldRow,
     NotificationOutboxRow,
+    ReportPushLogRow,
 )
 from app.models.roadmap import RoadmapEntryRow  # noqa: F401 - register tables
 from app.services.auth import ensure_bootstrap_admin
@@ -198,6 +199,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     session,
                     username=resolved.bootstrap_admin_username,
                     password=resolved.bootstrap_admin_password,
+                    email=resolved.bootstrap_admin_email,
                     org_name=resolved.bootstrap_admin_org_name,
                 )
                 session.commit()
