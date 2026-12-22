@@ -48,6 +48,7 @@ _SQLITE_COLUMNS: list[tuple[str, str, str]] = [
     ("workbench_settings", "old_source_mode", "VARCHAR(32) NOT NULL DEFAULT 'LOCAL_DIR'"),
     ("workbench_settings", "old_scan_prefix", "VARCHAR(300) NOT NULL DEFAULT ''"),
     ("workbench_settings", "file_retention_days", "INTEGER NOT NULL DEFAULT 7"),
+    ("users", "email", "VARCHAR(200) NOT NULL DEFAULT ''"),
     ("users", "org_name", "VARCHAR(120) NOT NULL DEFAULT '总公司'"),
     ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
 ]
@@ -95,6 +96,7 @@ _MYSQL_COLUMNS: list[tuple[str, str, str]] = [
     ("workbench_settings", "old_source_mode", "VARCHAR(32) NOT NULL DEFAULT 'LOCAL_DIR'"),
     ("workbench_settings", "old_scan_prefix", "VARCHAR(300) NOT NULL DEFAULT ''"),
     ("workbench_settings", "file_retention_days", "INT NOT NULL DEFAULT 7"),
+    ("users", "email", "VARCHAR(200) NOT NULL DEFAULT ''"),
     ("users", "org_name", "VARCHAR(120) NOT NULL DEFAULT '总公司'"),
     ("users", "is_active", "TINYINT(1) NOT NULL DEFAULT 1"),
 ]
@@ -119,6 +121,10 @@ REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("audit_logs", "ix_audit_logs_action", "action"),
     ("roadmap_entries", "ix_roadmap_entries_entry_date", "entry_date"),
     ("users", "ix_users_org_name", "org_name"),
+    ("report_push_logs", "ix_report_push_logs_report_type", "report_type"),
+    ("report_push_logs", "ix_report_push_logs_status", "status"),
+    ("report_push_logs", "ix_report_push_logs_operator", "operator"),
+    ("report_push_logs", "ix_report_push_logs_created_at", "created_at"),
 )
 
 _JSON_BACKFILL_DEFAULTS: tuple[tuple[str, str, str], ...] = (
@@ -247,6 +253,43 @@ def _ensure_unique_indexes(conn, dialect: str) -> None:  # noqa: ANN001
             column=column,
             unique=True,
         )
+
+
+def _backfill_user_emails(conn, dialect: str) -> None:  # noqa: ANN001
+    insp = inspect(conn)
+    if "users" not in set(insp.get_table_names()):
+        return
+    cols = {c["name"] for c in insp.get_columns("users")}
+    if "email" not in cols:
+        return
+    conn.execute(
+        text(
+            "UPDATE users SET email = 'linbowen@ruiinsurance.com' "
+            "WHERE username = 'linbowen' AND (email IS NULL OR email = '')"
+        )
+    )
+    if dialect == "sqlite":
+        conn.execute(
+            text(
+                "UPDATE users SET email = lower(username) || '@ruiinsurance.com' "
+                "WHERE email IS NULL OR email = ''"
+            )
+        )
+    else:
+        conn.execute(
+            text(
+                "UPDATE users SET email = CONCAT(LOWER(username), '@ruiinsurance.com') "
+                "WHERE email IS NULL OR email = ''"
+            )
+        )
+    _create_index_if_missing(
+        conn,
+        dialect=dialect,
+        table="users",
+        index_name="ux_users_email",
+        column="email",
+        unique=True,
+    )
 
 
 def _backfill_json_defaults(conn) -> None:  # noqa: ANN001
@@ -447,6 +490,7 @@ def ensure_schema(engine: Engine) -> None:
             )
         _ensure_unique_indexes(conn, dialect)
         _backfill_json_defaults(conn)
+        _backfill_user_emails(conn, dialect)
         if dialect == "mysql":
             _enforce_mysql_json_not_null(conn)
             if "workbench_settings" in set(inspect(conn).get_table_names()):

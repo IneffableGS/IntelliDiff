@@ -72,15 +72,17 @@ CREATE TABLE IF NOT EXISTS verification_records (
 CREATE TABLE IF NOT EXISTS users (
   id             INT           NOT NULL AUTO_INCREMENT,
   username       VARCHAR(80)   NOT NULL COMMENT '登录账号',
+  email          VARCHAR(200)  NOT NULL COMMENT '绑定邮箱',
   password_hash  VARCHAR(200)  NOT NULL COMMENT '密码哈希',
   role           VARCHAR(32)   NOT NULL DEFAULT 'viewer' COMMENT '角色（admin/reviewer/auditor/viewer）',
   org_name       VARCHAR(120)  NOT NULL DEFAULT '总公司' COMMENT '所属单位（总公司/分公司）',
   is_active      TINYINT(1)    NOT NULL DEFAULT 1 COMMENT '账号启用状态',
   PRIMARY KEY (id),
   UNIQUE KEY ix_users_username (username),
+  UNIQUE KEY ux_users_email (email),
   KEY ix_users_org_name (org_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  COMMENT='系统账号（含所属单位与 4 角色 RBAC）';
+  COMMENT='系统账号（含绑定邮箱、所属单位与 4 角色 RBAC）';
 
 CREATE TABLE IF NOT EXISTS sessions (
   token       VARCHAR(80)  NOT NULL,
@@ -545,3 +547,27 @@ CREATE TABLE IF NOT EXISTS pp_schema_meta (
   PRIMARY KEY (meta_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='Schema 升级状态与版本标记';
+
+-- 对比报告可选择推送记录（支持按人员/角色选择推送）
+CREATE TABLE IF NOT EXISTS report_push_logs (
+  id                        VARCHAR(40)   NOT NULL COMMENT '推送记录 ID',
+  report_type               VARCHAR(32)   NOT NULL COMMENT '报告类型（verification_record/batch_job）',
+  report_ids_json           JSON          NOT NULL COMMENT '推送的报告 ID 列表',
+  report_titles_json        JSON          NOT NULL COMMENT '推送的报告标题/保单号快照',
+  target_roles_json         JSON          NOT NULL COMMENT '选择推送的目标角色列表',
+  target_usernames_json     JSON          NOT NULL COMMENT '选择推送的目标账号列表',
+  resolved_recipients_json  JSON          NOT NULL COMMENT '解析去重后的实际收件人明细',
+  report_format             VARCHAR(24)   NOT NULL DEFAULT 'html' COMMENT '附件格式（html/markdown/json/summary）',
+  subject                   VARCHAR(300)  NOT NULL DEFAULT '' COMMENT '推送邮件主题',
+  note                      TEXT          NOT NULL COMMENT '推送附言',
+  status                    VARCHAR(24)   NOT NULL DEFAULT 'SENT' COMMENT '推送状态（SENT/FAILED）',
+  error_message             TEXT          NOT NULL COMMENT '失败原因',
+  operator                  VARCHAR(120)  NOT NULL COMMENT '推送操作人账号',
+  created_at                DATETIME      NOT NULL COMMENT '推送时间',
+  PRIMARY KEY (id),
+  KEY ix_report_push_logs_report_type (report_type),
+  KEY ix_report_push_logs_status (status),
+  KEY ix_report_push_logs_operator (operator),
+  KEY ix_report_push_logs_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='对比报告推送记录（支持按人员/角色选择推送）';

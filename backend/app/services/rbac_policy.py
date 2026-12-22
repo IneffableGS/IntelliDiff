@@ -116,6 +116,10 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", "/api/v1/records/export", roles=REVIEWER_PLUS, scopes=frozenset({"report:read"})),
     _p("POST", "/api/v1/records/{record_id}/evidence", roles=REVIEWER_PLUS),
     _p("POST", "/api/v1/records/{record_id}/restore", roles=ADMIN_ONLY),
+    # 2.2b Selective Comparison Report Push (3)
+    _p("GET", "/api/v1/report-pushes/recipients", roles=REVIEWER_PLUS, scopes=frozenset({"report:read"})),
+    _p("GET", "/api/v1/report-pushes", roles=ALL_ROLES, scopes=frozenset({"report:read", "audit:read"})),
+    _p("POST", "/api/v1/report-pushes", roles=REVIEWER_PLUS, scopes=frozenset({"batch:notify"})),
     # 2.3 Governance, Audit, Ignore Rules, Evidence & Roadmap (15)
     _p("GET", "/api/v1/audit-logs", roles=AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("POST", "/api/v1/audit-logs/export-event", roles=REVIEWER_PLUS),
