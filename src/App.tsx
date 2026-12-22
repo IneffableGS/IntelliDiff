@@ -105,7 +105,7 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ComparisonJsonPanel } from './components/ComparisonJsonPanel';
 import { AiObservabilityPanel } from './components/AiObservabilityPanel';
 import { AiPageAuditState } from './components/PageElementsInspector';
-import { MethodologyGuide } from './components/MethodologyGuide';
+import { UsersManagementPanel } from './components/UsersManagementPanel';
 import { RoadmapPanel } from './components/RoadmapPanel';
 import { VerificationRecordsPanel } from './components/VerificationRecordsPanel';
 import { ArchivedEvidenceReportPreview } from './components/ArchivedEvidenceReportPreview';
@@ -495,7 +495,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authSession) return;
-    apiJson<{ data?: { username?: string; role?: string } }>('/api/v1/sessions/current')
+    apiJson<{ data?: { username?: string; role?: string; orgName?: string } }>('/api/v1/sessions/current')
       .then(({ response, data }) => {
         if (response.status === 401) {
           clearAuthSession();
@@ -507,11 +507,13 @@ export default function App() {
             token: authSession.token,
             username: data.data.username,
             role: data.data.role || authSession.role,
+            orgName: data.data.orgName || authSession.orgName || '总公司',
           };
           saveAuthSession(next);
           if (
             next.username !== authSession.username ||
-            next.role !== authSession.role
+            next.role !== authSession.role ||
+            next.orgName !== authSession.orgName
           ) {
             setAuthSession(next);
           }
@@ -1932,6 +1934,7 @@ export default function App() {
             onLogout={handleLogout}
             authUsername={authSession?.username}
             authRole={authSession?.role}
+            authOrgName={authSession?.orgName}
           />
         }
       >
@@ -2551,7 +2554,7 @@ export default function App() {
               onDeleteRecord={handleDeleteVerificationRecord}
               onRestoreRecord={handleRestoreVerificationRecord}
               onOpenAuditLogs={() =>
-                authSession?.role === 'admin' ? go(SETTINGS_AUDIT_PATH) : setAuditModalOpen(true)
+                (authSession?.role === 'admin' || authSession?.role === 'auditor') ? go(SETTINGS_AUDIT_PATH) : setAuditModalOpen(true)
               }
               onGoToBatchJobs={() => go(TASKS_BATCH_PATH)}
               onRefresh={() => void fetchVerificationRecords(recordsScope)}
@@ -2624,22 +2627,15 @@ export default function App() {
           </ScrollReveal>
         )}
 
-        {routeAccess.allowed && (activeTab === 'help_guide' || activeTab === 'help_about') && (
-          <ScrollReveal key={activeTab}>
-            <HelpCenterPanel
-              view={activeTab === 'help_about' ? 'about' : 'guide'}
-              capabilities={platformCapabilities}
-              capabilitiesStatus={capabilitiesStatus}
-              onNavigatePath={(p) => go(p)}
-            />
+        {routeAccess.allowed && activeTab === 'users' && (
+          <ScrollReveal key="users">
+            <UsersManagementPanel />
           </ScrollReveal>
         )}
 
-        {routeAccess.allowed && activeTab === 'methodology' && (
-          <ScrollReveal key="methodology">
-            <div className="dir-sheet wb-studio-frame wb-sheet-pad">
-              <MethodologyGuide />
-            </div>
+        {routeAccess.allowed && activeTab === 'help_guide' && (
+          <ScrollReveal key="help_guide">
+            <HelpCenterPanel onNavigatePath={(p) => go(p)} />
           </ScrollReveal>
         )}
 
