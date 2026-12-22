@@ -46,7 +46,14 @@ SET @sql := IF(
 );
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 4. Update linbowen to Admin + 总公司
+-- 4. Standardize users table & column comments to '账号'
+ALTER TABLE users
+  MODIFY COLUMN username VARCHAR(80) NOT NULL COMMENT '登录账号',
+  MODIFY COLUMN password_hash VARCHAR(200) NOT NULL COMMENT '密码哈希',
+  MODIFY COLUMN role VARCHAR(32) NOT NULL DEFAULT 'viewer' COMMENT '角色（admin/reviewer/auditor/viewer）',
+  COMMENT = '系统账号（含所属单位与 4 角色 RBAC）';
+
+-- 5. Update linbowen to Admin + 总公司
 UPDATE users
 SET role = 'admin', org_name = '总公司', is_active = 1
 WHERE username = 'linbowen';

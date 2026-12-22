@@ -31,17 +31,39 @@ def upgrade() -> None:
     if existing_cols is None or "org_name" not in existing_cols:
         op.add_column(
             "users",
-            sa.Column("org_name", sa.String(length=120), nullable=False, server_default="总公司"),
+            sa.Column(
+                "org_name",
+                sa.String(length=120),
+                nullable=False,
+                server_default="总公司",
+                comment="所属单位（总公司/分公司）",
+            ),
         )
     if existing_cols is None or "is_active" not in existing_cols:
         op.add_column(
             "users",
-            sa.Column("is_active", sa.Boolean(), nullable=False, server_default=text("1")),
+            sa.Column(
+                "is_active",
+                sa.Boolean(),
+                nullable=False,
+                server_default=text("1"),
+                comment="账号启用状态",
+            ),
         )
     if existing_idx is None or "ix_users_org_name" not in existing_idx:
         op.create_index("ix_users_org_name", "users", ["org_name"])
 
     if not context.is_offline_mode():
+        if op.get_bind().dialect.name == "mysql":
+            op.execute(
+                text(
+                    "ALTER TABLE users "
+                    "MODIFY COLUMN username VARCHAR(80) NOT NULL COMMENT '登录账号', "
+                    "MODIFY COLUMN password_hash VARCHAR(200) NOT NULL COMMENT '密码哈希', "
+                    "MODIFY COLUMN role VARCHAR(32) NOT NULL DEFAULT 'viewer' COMMENT '角色（admin/reviewer/auditor/viewer）', "
+                    "COMMENT = '系统账号（含所属单位与 4 角色 RBAC）'"
+                )
+            )
         op.execute(
             text(
                 "UPDATE users SET role = 'admin', org_name = '总公司', is_active = 1 "

@@ -187,7 +187,7 @@ def create_user(
 ) -> dict[str, Any]:
     cleaned = username.strip()
     if not cleaned or len(password) < 8:
-        raise ApiError(400, "validation_error", "用户名不能为空且密码长度不少于 8 位")
+        raise ApiError(400, "validation_error", "账号不能为空且密码长度不少于 8 位")
     norm_role = (role or "viewer").strip().lower()
     if norm_role not in VALID_ROLES:
         raise ApiError(400, "validation_error", "角色必须为 viewer / reviewer / auditor / admin")
@@ -357,7 +357,7 @@ def login(session: Session, username: str, password: str, *, client_ip: str = "u
     user = session.scalar(select(UserRow).where(UserRow.username == cleaned))
     if user is None or not verify_password(password, user.password_hash):
         _record_login_failure(cleaned, client_ip)
-        raise ApiError(401, "unauthenticated", "用户名或密码不正确")
+        raise ApiError(401, "unauthenticated", "账号或密码不正确")
     if not getattr(user, "is_active", True):
         raise ApiError(403, "account_disabled", "该账号已被停用，请联系管理员")
     _clear_login_failures(cleaned, client_ip)

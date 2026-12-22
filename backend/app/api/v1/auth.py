@@ -69,7 +69,7 @@ def _perform_login(request: Request, response: Response, body: dict, session: Se
     username = body.get("username")
     password = body.get("password")
     if not isinstance(username, str) or not isinstance(password, str) or not username.strip() or not password:
-        raise ApiError(400, "validation_error", "请填写用户名和密码")
+        raise ApiError(400, "validation_error", "请填写账号和密码")
     cleaned_user = username.strip()
     ip = _client_ip(request)
     try:
@@ -92,7 +92,7 @@ def _perform_login(request: Request, response: Response, body: dict, session: Se
         action="AUTH_LOGIN",
         target_type="session",
         target_id=data["username"],
-        detail={"role": data["role"], "orgName": data.get("orgName", DEFAULT_ORG_NAME), "clientIp": ip},
+        detail={"role": data["role"], "clientIp": ip},
     )
     return {"data": data}
 
@@ -128,7 +128,7 @@ def admin_create_user(
     role = body.get("role", "viewer")
     org_name = body.get("orgName", DEFAULT_ORG_NAME)
     if not isinstance(username, str) or not isinstance(password, str):
-        raise ApiError(400, "validation_error", "请提供用户名和密码")
+        raise ApiError(400, "validation_error", "请提供账号和密码")
     created = create_user(
         session,
         username=username,
