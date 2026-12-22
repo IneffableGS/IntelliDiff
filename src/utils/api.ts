@@ -12,6 +12,7 @@ let inMemoryAuthToken = '';
 export interface AuthSession {
   token: string;
   username: string;
+  email?: string;
   role: string;
   orgName?: string;
 }
@@ -128,6 +129,7 @@ export function getStoredAuthSession(): AuthSession | null {
     return {
       token: '',
       username: parsed.username,
+      email: parsed.email || '',
       role: parsed.role || 'viewer',
       orgName: parsed.orgName || '总公司',
     };
@@ -145,7 +147,7 @@ export function saveAuthSession(session: AuthSession): void {
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.setItem(
       AUTH_USER_KEY,
-      JSON.stringify({ username: session.username, role: session.role, orgName: session.orgName || '总公司' })
+      JSON.stringify({ username: session.username, email: session.email || '', role: session.role, orgName: session.orgName || '总公司' })
     );
   } catch {
     // ignore storage errors

@@ -3,6 +3,7 @@ import { Check, ChevronDown, KeyRound, LogIn, LogOut, User, X } from 'lucide-rea
 import {
   OperatorIdentity,
   getStoredAdminToken,
+  getStoredAuthSession,
   saveAdminToken,
 } from '../utils/api';
 
@@ -13,6 +14,7 @@ interface OperatorIdentityBarProps {
   onLogout?: () => void;
   onOpenLogin?: () => void;
   authUsername?: string | null;
+  authEmail?: string | null;
   authRole?: string | null;
   authOrgName?: string | null;
   /** When embedded inside the unified fixed topbar, stays docked without scroll-away hiding */
@@ -33,6 +35,7 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
   onLogout,
   onOpenLogin,
   authUsername,
+  authEmail,
   authRole,
   authOrgName,
   embedded = false,
@@ -102,6 +105,7 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
 
   const hasAdminToken = Boolean(getStoredAdminToken());
   const accountLabel = authUsername || identity.account || '已登录';
+  const resolvedEmail = authEmail || getStoredAuthSession()?.email || '';
 
   const menu = open ? (
     <div
@@ -121,6 +125,11 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
             <p className="wb-meta truncate text-[13px]">
               {`${authOrgName || '总公司'} · ${roleLabel(authRole)}`}
             </p>
+            {resolvedEmail && (
+              <p className="wb-mono truncate text-[11.5px] text-ink-500 mt-0.5" title={resolvedEmail}>
+                {resolvedEmail}
+              </p>
+            )}
           </div>
         </div>
       )}

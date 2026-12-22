@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   KeyRound,
+  Mail,
   Plus,
   RefreshCw,
   Shield,
@@ -15,6 +16,7 @@ import type { NavRole } from '../utils/navPolicy';
 interface UserAccountItem {
   id: number;
   username: string;
+  email: string;
   role: NavRole;
   orgName: string;
   isActive: boolean;
@@ -88,6 +90,7 @@ export const UsersManagementPanel: React.FC = () => {
 
   // Create user form
   const [newUsername, setNewUsername] = useState('');
+  const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<NavRole>('reviewer');
   const [newOrgName, setNewOrgName] = useState('总公司');
@@ -95,6 +98,7 @@ export const UsersManagementPanel: React.FC = () => {
 
   // Inline edit state
   const [editingUsername, setEditingUsername] = useState<string | null>(null);
+  const [editEmail, setEditEmail] = useState('');
   const [editRole, setEditRole] = useState<NavRole>('viewer');
   const [editOrgName, setEditOrgName] = useState('总公司');
   const [editPassword, setEditPassword] = useState('');
@@ -152,6 +156,7 @@ export const UsersManagementPanel: React.FC = () => {
       if (!q) return true;
       return (
         u.username.toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
         u.orgName.toLowerCase().includes(q) ||
         u.role.toLowerCase().includes(q)
       );
@@ -166,6 +171,11 @@ export const UsersManagementPanel: React.FC = () => {
       setError('请填写账号，且初始密码长度不少于 8 位');
       return;
     }
+    const cleanedEmail = newEmail.trim().toLowerCase();
+    if (!cleanedEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanedEmail)) {
+      setError('请填写有效的绑定邮箱（用于接收对比报告推送）');
+      return;
+    }
     setCreating(true);
     try {
       const { response, data } = await apiJson<{
@@ -176,17 +186,19 @@ export const UsersManagementPanel: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: newUsername.trim(),
+          email: cleanedEmail,
           password: newPassword,
           role: newRole,
           orgName: newOrgName.trim() || '总公司',
         }),
       });
       if (!response.ok) {
-        setError(data?.error?.message || '创建用户失败');
+        setError(data?.error?.message || '创建账号失败');
         return;
       }
-      setNotice(`已创建账号「${newUsername.trim()}」（${newOrgName.trim() || '总公司'} · ${roleShortLabel(newRole)}）`);
+      setNotice(`已创建账号「${newUsername.trim()}」（${cleanedEmail} · ${newOrgName.trim() || '总公司'} · ${roleShortLabel(newRole)}）`);
       setNewUsername('');
+      setNewEmail('');
       setNewPassword('');
       setNewRole('reviewer');
       setNewOrgName('总公司');
@@ -198,6 +210,7 @@ export const UsersManagementPanel: React.FC = () => {
 
   const startEdit = (u: UserAccountItem) => {
     setEditingUsername(u.username);
+    setEditEmail(u.email || '');
     setEditRole(u.role);
     setEditOrgName(u.orgName || '总公司');
     setEditPassword('');
@@ -206,11 +219,17 @@ export const UsersManagementPanel: React.FC = () => {
   };
 
   const handleSaveEdit = async (username: string) => {
+    const cleanedEmail = editEmail.trim().toLowerCase();
+    if (!cleanedEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanedEmail)) {
+      setError('请填写有效的绑定邮箱');
+      return;
+    }
     setSavingUser(true);
     setError(null);
     setNotice(null);
     try {
       const payload: Record<string, unknown> = {
+        email: cleanedEmail,
         role: editRole,
         orgName: editOrgName.trim() || '总公司',
       };
@@ -407,7 +426,7 @@ export const UsersManagementPanel: React.FC = () => {
             </h3>
             <form
               onSubmit={handleCreateUser}
-              className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+              className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
             >
               <label className="block space-y-1">
                 <span className="wb-meta text-[12px]">账号</span>
@@ -416,6 +435,17 @@ export const UsersManagementPanel: React.FC = () => {
                   value={newUsername}
                   onChange={(e) => setNewUsername(e.target.value)}
                   placeholder="例如：zhangsan"
+                  className="wb-input w-full text-[13px]"
+                  required
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="wb-meta text-[12px]">绑定邮箱（必填）</span>
+                <input
+                  type="email"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder="例如：zhangsan@ruiinsurance.com"
                   className="wb-input w-full text-[13px]"
                   required
                 />
@@ -493,7 +523,7 @@ export const UsersManagementPanel: React.FC = () => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索账号 / 单位 / 角色"
+                  placeholder="搜索账号 / 邮箱 / 单位 / 角色"
                   className="wb-input text-[12.5px] py-1.5 w-52"
                 />
               </div>
@@ -504,6 +534,7 @@ export const UsersManagementPanel: React.FC = () => {
                 <thead>
                   <tr className="border-b border-border-strong bg-surface-2/70 text-[12.5px] text-ink-600">
                     <th className="py-2.5 px-3.5 font-semibold">账号</th>
+                    <th className="py-2.5 px-3.5 font-semibold">绑定邮箱</th>
                     <th className="py-2.5 px-3.5 font-semibold">角色</th>
                     <th className="py-2.5 px-3.5 font-semibold">所属单位</th>
                     <th className="py-2.5 px-3.5 font-semibold">状态</th>
@@ -517,6 +548,23 @@ export const UsersManagementPanel: React.FC = () => {
                       <tr key={u.id} className="hover:bg-brand-50/25">
                         <td className="py-2.5 px-3.5 font-medium text-ink-900 wb-mono">
                           {u.username}
+                        </td>
+                        <td className="py-2.5 px-3.5">
+                          {isEditing ? (
+                            <input
+                              type="email"
+                              value={editEmail}
+                              onChange={(e) => setEditEmail(e.target.value)}
+                              placeholder="绑定邮箱"
+                              className="wb-input text-[12.5px] py-1 w-52"
+                              required
+                            />
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-ink-700 wb-mono text-[12.5px]">
+                              <Mail className="w-3.5 h-3.5 text-ink-400 shrink-0" />
+                              <span>{u.email || '未绑定'}</span>
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3.5">
                           {isEditing ? (
@@ -627,7 +675,7 @@ export const UsersManagementPanel: React.FC = () => {
                   })}
                   {filteredUsers.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-ink-500 text-[13px]">
+                      <td colSpan={6} className="py-8 text-center text-ink-500 text-[13px]">
                         暂无匹配的用户账号
                       </td>
                     </tr>
