@@ -175,6 +175,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           token?: string;
           username?: string;
           role?: string;
+          orgName?: string;
         };
         error?: {
           code?: string;
@@ -207,7 +208,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       const session: AuthSession = {
         token: data.data.token,
         username: data.data.username || trimmedUsername,
-        role: data.data.role || (needsBootstrap ? 'admin' : 'reviewer'),
+        role: data.data.role || (needsBootstrap ? 'admin' : 'viewer'),
+        orgName: data.data.orgName || '总公司',
       };
       setNeedsBootstrap(false);
       saveAuthSession(session);

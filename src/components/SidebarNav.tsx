@@ -80,6 +80,7 @@ export interface SidebarNavItem {
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   group: SidebarNavGroupId;
   minRole?: NavRole;
+  allowedRoles?: readonly NavRole[];
 }
 
 const ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
@@ -148,6 +149,7 @@ function toSidebarItem(entry: NavigationRegistryEntry): SidebarNavItem {
     icon: ICON_MAP[entry.iconKey] ?? FileDiff,
     group: entry.group ?? 'compare',
     minRole: entry.minRole,
+    allowedRoles: entry.allowedRoles,
   };
 }
 
@@ -617,28 +619,23 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 handleHideTooltip();
                 onToggleCollapsed();
               }}
-              onMouseEnter={(e) => {
+              onMouseEnter={() => {
                 setBrandHovered(true);
-                handleShowTooltip(e.currentTarget, '打开边栏');
               }}
               onMouseLeave={() => {
                 setBrandHovered(false);
-                handleHideTooltip();
               }}
-              onFocus={(e) => {
+              onFocus={() => {
                 setBrandHovered(true);
-                handleShowTooltip(e.currentTarget, '打开边栏');
               }}
               onBlur={() => {
                 setBrandHovered(false);
-                handleHideTooltip();
               }}
               className={`wb-sidebar-brand-btn w-10 h-10 flex items-center justify-center text-ink-700 hover:text-brand-700 hover:bg-brand-600/8 transition-colors focus-visible:outline-none ${
                 brandHovered ? 'bg-brand-600/8 text-brand-700' : ''
               }`}
               aria-label="打开边栏"
               aria-expanded={false}
-              title="打开边栏 (快捷键 [)"
             >
               {brandHovered ? (
                 <PanelLeftOpen className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
@@ -666,7 +663,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               }`}
               aria-label="收起边栏"
               aria-expanded={true}
-              title="收起边栏 (快捷键 [)"
             >
               <img
                 src="/assets/rui-insurance-logo.jpg"

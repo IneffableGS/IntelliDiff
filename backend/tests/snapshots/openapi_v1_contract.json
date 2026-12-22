@@ -1,5 +1,5 @@
 {
-  "routeCount": 93,
+  "routeCount": 95,
   "paths": {
     "/api/v1/analytics/overview": [
       "GET"
@@ -25,7 +25,11 @@
       "POST"
     ],
     "/api/v1/auth/users": [
+      "GET",
       "POST"
+    ],
+    "/api/v1/auth/users/{username}": [
+      "PATCH"
     ],
     "/api/v1/auth/users/{username}/revoke-sessions": [
       "POST"
