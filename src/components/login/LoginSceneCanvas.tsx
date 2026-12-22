@@ -131,7 +131,7 @@ export const LoginSceneCanvas: React.FC<LoginSceneCanvasProps> = ({
       data-login-scene-canvas="true"
       data-render-mode={renderMode}
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
-      className="pointer-events-none fixed inset-0 z-0 h-full w-full select-none"
+      className={`pointer-events-none fixed inset-0 z-0 h-full w-full select-none transition-opacity duration-300 ease-out ${renderMode === 'static-clear' ? 'opacity-0' : 'opacity-100'}`}
     />
   );
 };
