@@ -125,14 +125,18 @@ def admin_create_user(
 ) -> dict:
     username = body.get("username")
     password = body.get("password")
+    email = body.get("email")
     role = body.get("role", "viewer")
     org_name = body.get("orgName", DEFAULT_ORG_NAME)
     if not isinstance(username, str) or not isinstance(password, str):
         raise ApiError(400, "validation_error", "请提供账号和密码")
+    if not isinstance(email, str) or not email.strip():
+        raise ApiError(400, "validation_error", "请填写绑定邮箱")
     created = create_user(
         session,
         username=username,
         password=password,
+        email=email,
         role=str(role or "viewer"),
         org_name=str(org_name) if org_name is not None else DEFAULT_ORG_NAME,
     )
@@ -142,7 +146,7 @@ def admin_create_user(
         action="USER_CREATED",
         target_type="user",
         target_id=created["username"],
-        detail={"role": created["role"], "orgName": created["orgName"]},
+        detail={"email": created["email"], "role": created["role"], "orgName": created["orgName"]},
     )
     return {"data": created}
 
@@ -157,6 +161,7 @@ def admin_update_user(
     updated = update_user(
         session,
         username=username,
+        email=body.get("email") if "email" in body else None,
         role=body.get("role") if "role" in body else None,
         org_name=body.get("orgName") if "orgName" in body else None,
         is_active=body.get("isActive") if "isActive" in body else None,
@@ -169,6 +174,7 @@ def admin_update_user(
         target_type="user",
         target_id=updated["username"],
         detail={
+            "email": updated["email"],
             "role": updated["role"],
             "orgName": updated["orgName"],
             "isActive": updated["isActive"],

@@ -1,5 +1,5 @@
 {
-  "routeCount": 95,
+  "routeCount": 98,
   "paths": {
     "/api/v1/analytics/overview": [
       "GET"
@@ -197,6 +197,13 @@
     ],
     "/api/v1/records/{record_id}/restore": [
       "POST"
+    ],
+    "/api/v1/report-pushes": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/report-pushes/recipients": [
+      "GET"
     ],
     "/api/v1/roadmap-entries": [
       "GET",

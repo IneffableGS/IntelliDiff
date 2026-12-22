@@ -8,6 +8,7 @@ from app.services.audit_logs import record_audit_log
 from app.services.records import ApiError
 from app.services.roadmap_seed_20261219 import ensure_seed_roadmap_entries_20261219
 from app.services.roadmap_seed_20261220 import ensure_seed_roadmap_entries_20261220
+from app.services.roadmap_seed_20261222 import ensure_seed_roadmap_entries_20261222
 from app.services.roadmap import (
     create_roadmap_entry,
     delete_roadmap_entry,
@@ -28,6 +29,7 @@ def read_roadmap_entries(
 ) -> dict:
     ensure_seed_roadmap_entries_20261219(session)
     ensure_seed_roadmap_entries_20261220(session)
+    ensure_seed_roadmap_entries_20261222(session)
     items = list_roadmap_entries(
         session,
         status=status,

@@ -1,4 +1,4 @@
-"""Phase 1 (R1 + L1) ORM models: distributed locks, transactional notification outbox, AI observability logs, legal holds & cleanup audits."""
+"""Phase 1 (R1 + L1) ORM models: distributed locks, transactional notification outbox, AI observability logs, legal holds, cleanup audits & report push logs."""
 
 from __future__ import annotations
 
@@ -101,3 +101,40 @@ class FileCleanupAuditRow(Base):
     blocked_by_active_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     detail_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class ReportPushLogRow(Base):
+    """Selective comparison report push history (push chosen reports to selected users and/or roles)."""
+
+    __tablename__ = "report_push_logs"
+    __table_args__ = {"comment": "对比报告推送记录（支持按人员/角色选择推送）"}
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, comment="推送记录 ID")
+    report_type: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        index=True,
+        comment="报告类型（verification_record/batch_job）",
+    )
+    report_ids_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list, comment="推送的报告 ID 列表")
+    report_titles_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list, comment="推送的报告标题/保单号快照")
+    target_roles_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list, comment="选择推送的目标角色列表")
+    target_usernames_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list, comment="选择推送的目标账号列表")
+    resolved_recipients_json: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+        comment="解析去重后的实际收件人明细",
+    )
+    report_format: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default="html",
+        comment="附件格式（html/markdown/json/summary）",
+    )
+    subject: Mapped[str] = mapped_column(String(300), nullable=False, default="", comment="推送邮件主题")
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="推送附言")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="SENT", index=True, comment="推送状态（SENT/FAILED）")
+    error_message: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="失败原因")
+    operator: Mapped[str] = mapped_column(String(120), nullable=False, index=True, comment="推送操作人账号")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True, comment="推送时间")

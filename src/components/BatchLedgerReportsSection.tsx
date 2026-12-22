@@ -9,6 +9,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Send,
   X,
 } from 'lucide-react';
 import { apiJson, apiUrl } from '../utils/api';
@@ -18,6 +19,7 @@ import {
   formatBatchTriggerLabel,
 } from '../utils/displayNaming';
 import { GlassRadioGroup } from './GlassRadioGroup';
+import { ReportPushModal } from './ReportPushModal';
 import type { BatchReportMode } from '../types/batch';
 
 export interface BatchLedgerReportSummary {
@@ -140,6 +142,9 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [reportMode, setReportMode] = useState<BatchReportMode>('standard');
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const [pushModalOpen, setPushModalOpen] = useState(false);
+  const [pushSeedIds, setPushSeedIds] = useState<string[]>([]);
 
   const dateRangeInvalid = useMemo(() => {
     return dateMode === 'range' && Boolean(dateFrom && dateTo && dateFrom > dateTo);
@@ -605,15 +610,50 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
       ) : (
         <div className="border border-border-strong/75 overflow-hidden">
           <div className="px-4 py-3 border-b border-border-strong/75 bg-surface-0/26 flex flex-wrap items-center justify-between gap-2">
-            <span className="wb-card-title text-[14px] text-ink-900">
-              按批次归档的批量任务对比报告
-            </span>
-            <span className="wb-badge wb-num">共 {total} 个批次</span>
+            <div className="flex items-center gap-2.5">
+              <span className="wb-card-title text-[14px] text-ink-900">
+                按批次归档的批量任务对比报告
+              </span>
+              <span className="wb-badge wb-num">共 {total} 个批次</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setPushSeedIds(selectedJobIds);
+                setPushModalOpen(true);
+              }}
+              className="wb-btn-primary h-8 px-3 text-[12.5px]"
+              title="选择批次对比报告并推送给指定人员或角色"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>
+                {selectedJobIds.length > 0
+                  ? `推送所选报告 (${selectedJobIds.length})`
+                  : '推送对比报告'}
+              </span>
+            </button>
           </div>
           <div className="overflow-x-auto">
             <table className="wb-table">
               <thead>
                 <tr>
+                  <th style={{ width: '36px' }}>
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前批次报告"
+                      checked={
+                        reports.length > 0 &&
+                        reports.every((r) => selectedJobIds.includes(r.jobId))
+                      }
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedJobIds(reports.map((r) => r.jobId));
+                        } else {
+                          setSelectedJobIds([]);
+                        }
+                      }}
+                    />
+                  </th>
                   <th style={{ width: '12%' }}>批次日期</th>
                   <th style={{ width: '24%' }}>批次名称 / 编号</th>
                   <th style={{ width: '11%' }}>批次状态</th>
@@ -637,8 +677,23 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
                   });
                   const passRateText =
                     s.comparedPolicies > 0 ? `${s.passRate.toFixed(1)}%` : '—';
+                  const checked = selectedJobIds.includes(entry.jobId);
                   return (
                     <tr key={entry.jobId}>
+                      <td className="whitespace-nowrap">
+                        <input
+                          type="checkbox"
+                          aria-label={`选择批次报告 ${entry.jobId}`}
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedJobIds((prev) =>
+                              prev.includes(entry.jobId)
+                                ? prev.filter((id) => id !== entry.jobId)
+                                : [...prev, entry.jobId]
+                            )
+                          }
+                        />
+                      </td>
                       <td className="wb-data whitespace-nowrap text-ink-800">
                         <div>{entry.businessDate || '—'}</div>
                         <div className="wb-meta text-[12px]">
@@ -737,6 +792,18 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
                               <FileJson className="w-3.5 h-3.5" />
                             )}
                             <span>JSON</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPushSeedIds([entry.jobId]);
+                              setPushModalOpen(true);
+                            }}
+                            className="wb-btn-secondary h-8 px-2.5 text-[12.5px]"
+                            title="推送该批次对比报告给指定人员或角色"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>推送</span>
                           </button>
                         </div>
                       </td>
@@ -872,6 +939,21 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
           </div>,
           document.body
         )}
+      <ReportPushModal
+        open={pushModalOpen}
+        onClose={() => setPushModalOpen(false)}
+        reportType="batch_job"
+        availableReports={reports.map((entry) => ({
+          id: entry.jobId,
+          title: formatBatchJobDisplayName(entry.name, {
+            trigger: entry.trigger,
+            fallbackId: entry.jobId,
+          }),
+          subtitle: `${entry.jobId} · ${entry.businessDate || '—'} · 保单 ${entry.summary.totalPolicies} 份`,
+          badge: (BATCH_STATUS_META[entry.status]?.label || entry.status),
+        }))}
+        initialSelectedIds={pushSeedIds}
+      />
     </div>
   );
 };

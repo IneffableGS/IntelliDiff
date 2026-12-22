@@ -27,6 +27,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Send,
   Trash2,
   XCircle,
   Edit3,
@@ -49,6 +50,7 @@ import {
 } from './AcceptanceAnalyticsSection';
 
 import { VerificationRecordDetailModal } from './VerificationRecordDetailModal';
+import { ReportPushModal } from './ReportPushModal';
 import {
   briefPdfName,
   classifyRecordSeverityTier,
@@ -248,6 +250,7 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
   const [showExemptedDetail, setShowExemptedDetail] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const [pushModalOpen, setPushModalOpen] = useState(false);
 
   const showAllRounds = !dedupByContract;
 
@@ -1523,6 +1526,22 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
                       在线预览 HTML
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={filteredRecords.length === 0}
+                    onClick={() => setPushModalOpen(true)}
+                    className={`wb-btn-primary h-8 px-3 text-[13px] ${
+                      selectedExportIds.length > 0 ? '' : 'opacity-90'
+                    }`}
+                    title="选择对比报告并推送给指定人员或角色"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedExportIds.length > 0
+                        ? `推送报告 (${selectedExportIds.length})`
+                        : '推送报告'}
+                    </span>
+                  </button>
                 </div>
               )}
             </div>
@@ -1788,6 +1807,18 @@ export const VerificationRecordsPanel: React.FC<VerificationRecordsPanelProps> =
         lightboxImage={lightboxImage}
         setLightboxImage={setLightboxImage}
         setSelectedId={setSelectedId}
+      />
+      <ReportPushModal
+        open={pushModalOpen}
+        onClose={() => setPushModalOpen(false)}
+        reportType="verification_record"
+        availableReports={filteredRecords.map((rec) => ({
+          id: rec.id,
+          title: rec.policyNo || rec.documentKey || rec.id,
+          subtitle: [rec.productName, rec.oldPdfFileName].filter(Boolean).join(' · '),
+          badge: rec.verdict,
+        }))}
+        initialSelectedIds={selectedExportIds}
       />
     </div>
   );
