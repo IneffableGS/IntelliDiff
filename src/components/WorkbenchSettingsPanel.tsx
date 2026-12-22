@@ -58,6 +58,7 @@ export interface AlertSettings {
   smtpUsername: string;
   smtpPasswordSet: boolean;
   recipients: string[];
+  pushEmails: string[];
   pairingWaitingThreshold: number;
   attachSourceJson: boolean;
   events: AlertEvents;
@@ -117,6 +118,7 @@ interface SettingsSnapshot {
   smtpUseTls: boolean;
   smtpUsername: string;
   recipients: string[];
+  pushEmails: string[];
   pairingWaitingThreshold: number;
   attachSourceJson: boolean;
   fileRetentionDays: number;
@@ -148,6 +150,7 @@ const DEFAULT_ALERTS: AlertSettings = {
   smtpUsername: '',
   smtpPasswordSet: false,
   recipients: [],
+  pushEmails: [],
   pairingWaitingThreshold: 10,
   attachSourceJson: false,
   events: {
@@ -226,6 +229,7 @@ function makeDefaultSnapshot(): SettingsSnapshot {
     smtpUseTls: true,
     smtpUsername: '',
     recipients: [],
+    pushEmails: [],
     pairingWaitingThreshold: 10,
     attachSourceJson: false,
     fileRetentionDays: 7,
@@ -269,6 +273,8 @@ export function WorkbenchSettingsPanel({
   const [showSmtpPassword, setShowSmtpPassword] = useState(false);
   const [recipientDraft, setRecipientDraft] = useState('');
   const [recipientError, setRecipientError] = useState<string | null>(null);
+  const [pushEmailDraft, setPushEmailDraft] = useState('');
+  const [pushEmailError, setPushEmailError] = useState<string | null>(null);
 
   const [ignoreRules, setIgnoreRules] = useState<IgnoreRule[]>([]);
 
@@ -358,6 +364,7 @@ export function WorkbenchSettingsPanel({
           smtpUseTls: mergedAlerts.smtpUseTls,
           smtpUsername: mergedAlerts.smtpUsername,
           recipients: [...mergedAlerts.recipients],
+          pushEmails: [...(mergedAlerts.pushEmails || [])],
           pairingWaitingThreshold: mergedAlerts.pairingWaitingThreshold,
           attachSourceJson: Boolean(mergedAlerts.attachSourceJson),
           fileRetentionDays: resolvedRetention,
@@ -515,6 +522,7 @@ export function WorkbenchSettingsPanel({
     if (alerts.smtpUseTls !== savedSnapshot.smtpUseTls) n += 1;
     if (alerts.smtpUsername !== savedSnapshot.smtpUsername) n += 1;
     if (!sameSortedStrings(alerts.recipients, savedSnapshot.recipients)) n += 1;
+    if (!sameSortedStrings(alerts.pushEmails || [], savedSnapshot.pushEmails)) n += 1;
     if (alerts.pairingWaitingThreshold !== savedSnapshot.pairingWaitingThreshold) n += 1;
     if (Boolean(alerts.attachSourceJson) !== savedSnapshot.attachSourceJson) n += 1;
     if (fileRetentionDays !== savedSnapshot.fileRetentionDays) n += 1;
@@ -558,6 +566,7 @@ export function WorkbenchSettingsPanel({
       smtpUseTls: savedSnapshot.smtpUseTls,
       smtpUsername: savedSnapshot.smtpUsername,
       recipients: [...savedSnapshot.recipients],
+      pushEmails: [...savedSnapshot.pushEmails],
       pairingWaitingThreshold: savedSnapshot.pairingWaitingThreshold,
       attachSourceJson: savedSnapshot.attachSourceJson,
     }));
@@ -574,6 +583,7 @@ export function WorkbenchSettingsPanel({
     }));
     setSmtpPassword('');
     setRecipientError(null);
+    setPushEmailError(null);
     setFieldGuardNotice(null);
     setError(null);
     setSavedNote('已还原为最近一次保存的配置。');
@@ -633,6 +643,31 @@ export function WorkbenchSettingsPanel({
     }));
   };
 
+  const addPushEmail = () => {
+    const value = pushEmailDraft.trim().toLowerCase();
+    if (!value) return;
+    if (!EMAIL_RE.test(value)) {
+      setPushEmailError('请输入有效的电子邮箱地址（如 report@ruiinsurance.com）');
+      return;
+    }
+    setPushEmailError(null);
+    setAlerts((prev) => {
+      const current = prev.pushEmails || [];
+      return {
+        ...prev,
+        pushEmails: current.includes(value) ? current : [...current, value],
+      };
+    });
+    setPushEmailDraft('');
+  };
+
+  const removePushEmail = (email: string) => {
+    setAlerts((prev) => ({
+      ...prev,
+      pushEmails: (prev.pushEmails || []).filter((item) => item !== email),
+    }));
+  };
+
   const save = useCallback(async () => {
     if (saving || focusFields.length === 0) return;
     setSaving(true);
@@ -646,6 +681,7 @@ export function WorkbenchSettingsPanel({
         smtpUseTls: alerts.smtpUseTls,
         smtpUsername: alerts.smtpUsername,
         recipients: alerts.recipients,
+        pushEmails: alerts.pushEmails || [],
         pairingWaitingThreshold: alerts.pairingWaitingThreshold,
         attachSourceJson: Boolean(alerts.attachSourceJson),
       };
@@ -715,6 +751,7 @@ export function WorkbenchSettingsPanel({
         smtpUseTls: mergedAlerts.smtpUseTls,
         smtpUsername: mergedAlerts.smtpUsername,
         recipients: [...mergedAlerts.recipients],
+        pushEmails: [...(mergedAlerts.pushEmails || [])],
         pairingWaitingThreshold: mergedAlerts.pairingWaitingThreshold,
         attachSourceJson: Boolean(mergedAlerts.attachSourceJson),
         fileRetentionDays: resolvedRetention,
@@ -1225,6 +1262,9 @@ export function WorkbenchSettingsPanel({
             <span className="wb-badge wb-num">
               收件人 {alerts.recipients.length} 人
             </span>
+            <span className="wb-badge wb-num">
+              推送邮箱 {(alerts.pushEmails || []).length} 个
+            </span>
             {alerts.attachSourceJson && (
               <span className="wb-badge wb-badge-brand">附带源 JSON</span>
             )}
@@ -1446,6 +1486,66 @@ export function WorkbenchSettingsPanel({
                       ))
                     )}
                   </div>
+                </div>
+              </div>
+
+              <div className="min-w-0 space-y-2 pt-1">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="wb-meta text-ink-900 font-medium block">报告推送邮箱</span>
+                  <span className="wb-meta text-[12px]">
+                    配置后可在「推送对比报告」弹窗中直接勾选发送，无需重复输入。
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 min-w-0">
+                  <input
+                    type="email"
+                    value={pushEmailDraft}
+                    onChange={(event) => {
+                      setPushEmailDraft(event.target.value);
+                      if (pushEmailError) setPushEmailError(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        addPushEmail();
+                      }
+                    }}
+                    placeholder="输入报告推送邮箱后按回车或点击添加，如 name@ruiinsurance.com"
+                    className={`wb-input box-border min-w-0 flex-1 ${
+                      pushEmailError ? 'wb-input-error' : ''
+                    }`}
+                  />
+                  <button type="button" className="wb-btn-secondary shrink-0" onClick={addPushEmail}>
+                    添加
+                  </button>
+                </div>
+                {pushEmailError && (
+                  <p role="alert" className="text-[12.5px] font-medium text-danger">
+                    {pushEmailError}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {(alerts.pushEmails || []).length === 0 ? (
+                    <p className="wb-meta">尚未配置报告推送邮箱，添加并保存后可在报告推送时直接选用。</p>
+                  ) : (
+                    (alerts.pushEmails || []).map((email) => (
+                      <span
+                        key={email}
+                        className="wb-chip wb-chip-active wb-data pr-1.5 gap-1.5"
+                      >
+                        <span>{email}</span>
+                        <button
+                          type="button"
+                          onClick={() => removePushEmail(email)}
+                          aria-label={`移除推送邮箱 ${email}`}
+                          title="点击移除"
+                          className="grid size-5 place-items-center rounded-[2px] text-brand-700 hover:bg-brand-200/60"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))
+                  )}
                 </div>
               </div>
             </div>

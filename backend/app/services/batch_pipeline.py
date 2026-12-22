@@ -963,6 +963,10 @@ def process_policy_bundle(
                 item.error_message = "任务已取消，比对未完成"
                 item.finished_at = _now()
                 item.updated_at = item.finished_at
+                if item.started_at is not None:
+                    item.duration_ms = max(
+                        0, int((_as_utc(item.finished_at) - _as_utc(item.started_at)).total_seconds() * 1000)
+                    )
                 add_event(
                     session,
                     job_id,

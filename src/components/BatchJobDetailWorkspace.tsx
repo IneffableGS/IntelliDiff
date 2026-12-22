@@ -28,6 +28,7 @@ import {
 } from '../utils/batchReport';
 import { extractJobTimeWindowLabel } from '../utils/batchTimeRange';
 import { GlassRadioGroup } from './GlassRadioGroup';
+import { LiveTaskDuration } from './LiveTaskDuration';
 import { BatchEmailAttachmentSummaryCard } from './BatchEmailAttachmentSummaryCard';
 import {
   BATCH_STATUS_LABELS,
@@ -197,14 +198,6 @@ function outcomeBadge(outcome?: string) {
   if (outcome === 'PASS') return <span className="wb-badge wb-badge-success">{label}</span>;
   if (outcome === 'FAIL') return <span className="wb-badge wb-badge-danger">{label}</span>;
   return <span className="wb-badge wb-badge-warning">{label}</span>;
-}
-
-function formatDuration(ms?: number): string {
-  if (!ms) return '—';
-  if (ms < 1000) return `${ms} 毫秒`;
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds} 秒`;
-  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
 function formatTime(iso?: string | null): string {
@@ -472,7 +465,16 @@ export const BatchJobDetailWorkspace: React.FC<BatchJobDetailWorkspaceProps> = (
               <span>任务 ID：<span className="wb-mono text-ink-800">{detail.id}</span></span>
               <span>发起人：{formatBatchActorLabel(detail.actor)}</span>
               <span>创建时间：<span className="wb-num">{formatTime(detail.createdAt)}</span></span>
-              <span>耗时：{formatDuration(detail.durationMs)}</span>
+              <span>
+                耗时：
+                <LiveTaskDuration
+                  status={detail.status}
+                  startedAt={detail.startedAt}
+                  createdAt={detail.createdAt}
+                  finishedAt={detail.finishedAt}
+                  durationMs={detail.durationMs}
+                />
+              </span>
               <button
                 type="button"
                 onClick={() => setMetaExpanded((v) => !v)}
@@ -742,7 +744,14 @@ export const BatchJobDetailWorkspace: React.FC<BatchJobDetailWorkspaceProps> = (
                       <span className="wb-data shrink-0">
                         差异 {item.diffCount ?? 0} · 问题 {item.issueCount ?? 0}
                       </span>
-                      <span className="wb-meta shrink-0">{formatDuration(item.durationMs)}</span>
+                      <LiveTaskDuration
+                        status={item.status}
+                        startedAt={item.startedAt}
+                        createdAt={item.createdAt}
+                        finishedAt={item.finishedAt}
+                        durationMs={item.durationMs}
+                        className="wb-meta shrink-0"
+                      />
 
                       {item.verificationRecordId && onOpenRecord && (
                         <button
@@ -876,7 +885,16 @@ export const BatchJobDetailWorkspace: React.FC<BatchJobDetailWorkspaceProps> = (
                           </span>
                         )}
                         {severityBadge(itemDetail.item.severity)}
-                        <span className="wb-badge">耗时：{formatDuration(itemDetail.item.durationMs)}</span>
+                        <span className="wb-badge">
+                          耗时：
+                          <LiveTaskDuration
+                            status={itemDetail.item.status}
+                            startedAt={itemDetail.item.startedAt}
+                            createdAt={itemDetail.item.createdAt}
+                            finishedAt={itemDetail.item.finishedAt}
+                            durationMs={itemDetail.item.durationMs}
+                          />
+                        </span>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

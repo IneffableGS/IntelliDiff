@@ -59,6 +59,7 @@ DEFAULT_ALERTS: dict[str, Any] = {
     "smtpPassword": "",
     "smtpFrom": "",
     "recipients": [],
+    "pushEmails": [],
     "pairingWaitingThreshold": 10,
     "attachSourceJson": False,
     "events": {
@@ -111,6 +112,8 @@ def _alerts_raw(row: WorkbenchSettingsRow) -> dict[str, Any]:
     merged["events"] = events
     if not isinstance(merged.get("recipients"), list):
         merged["recipients"] = []
+    if not isinstance(merged.get("pushEmails"), list):
+        merged["pushEmails"] = []
     return merged
 
 
@@ -133,6 +136,7 @@ def public_alerts(row: WorkbenchSettingsRow) -> dict[str, Any]:
         "smtpPasswordConfigured": pwd_set,
         "smtpPasswordEncrypted": is_aead_envelope(raw_pwd),
         "recipients": [str(item) for item in (raw.get("recipients") or []) if str(item).strip()],
+        "pushEmails": [str(item) for item in (raw.get("pushEmails") or []) if str(item).strip()],
         "pairingWaitingThreshold": threshold,
         "attachSourceJson": bool(raw.get("attachSourceJson", False)),
         "events": {
@@ -231,6 +235,24 @@ def _normalize_alerts_update(existing: dict[str, Any], payload: dict) -> dict[st
         if len(recipients) > 30:
             raise ApiError(400, "validation_error", "收件人最多 30 个")
         next_cfg["recipients"] = recipients
+    if "pushEmails" in payload:
+        raw_push_list = payload.get("pushEmails")
+        if not isinstance(raw_push_list, list):
+            raise ApiError(400, "validation_error", "推送邮箱须为数组")
+        push_emails: list[str] = []
+        seen_push: set[str] = set()
+        for item in raw_push_list:
+            value = str(item or "").strip().lower()
+            if not value:
+                continue
+            if len(value) > 200 or not _EMAIL.match(value):
+                raise ApiError(400, "validation_error", f"推送邮箱不合法：{item}")
+            if value not in seen_push:
+                seen_push.add(value)
+                push_emails.append(value)
+        if len(push_emails) > 50:
+            raise ApiError(400, "validation_error", "推送邮箱最多 50 个")
+        next_cfg["pushEmails"] = push_emails
     if "pairingWaitingThreshold" in payload:
         try:
             threshold = int(payload.get("pairingWaitingThreshold"))
@@ -283,7 +305,7 @@ def _default_interval_minutes(settings: Settings) -> int:
 
 def _interval_minutes(row: WorkbenchSettingsRow) -> int:
     raw = getattr(row, "schedule_interval_minutes", None)
-    return normalize_interval_minutes(raw, default=60)
+    return normalize_interval_minutes(raw, default=MAX_INTERVAL_MINUTES)
 
 
 def _public(row: WorkbenchSettingsRow) -> dict:

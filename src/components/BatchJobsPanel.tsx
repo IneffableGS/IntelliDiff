@@ -25,6 +25,7 @@ import {
   validateBatchTimeRange,
 } from '../utils/batchTimeRange';
 import { LiveStatusChip } from './DirectoryPrimitives';
+import { LiveTaskDuration } from './LiveTaskDuration';
 import { BatchDetailTab, BatchJobDetailWorkspace } from './BatchJobDetailWorkspace';
 import {
   BATCH_STATUS_LABELS,
@@ -95,14 +96,6 @@ function jobStatusBadge(status: BatchJobStatus | string, job?: BatchJob) {
     }
   }
   return statusBadge(status === 'PENDING' ? 'RUNNING' : status);
-}
-
-function formatDuration(ms?: number): string {
-  if (!ms) return '—';
-  if (ms < 1000) return `${ms} 毫秒`;
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds} 秒`;
-  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
 function formatTime(iso?: string | null): string {
@@ -1318,7 +1311,14 @@ export function BatchJobsPanel({
                         <span className={`wb-data shrink-0 ${(job.diffCount ?? 0) > 0 ? 'text-danger font-medium' : ''}`}>
                           差异 {job.diffCount ?? 0}
                         </span>
-                        <span className="wb-meta shrink-0">{formatDuration(job.durationMs)}</span>
+                        <LiveTaskDuration
+                          status={job.status}
+                          startedAt={job.startedAt}
+                          createdAt={job.createdAt}
+                          finishedAt={job.finishedAt}
+                          durationMs={job.durationMs}
+                          className="wb-meta shrink-0"
+                        />
                         <ChevronRight className="w-4 h-4 text-ink-400 shrink-0" />
                       </button>
 

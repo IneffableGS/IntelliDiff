@@ -501,6 +501,7 @@ export interface PdfCompareTask {
   progress?: PdfCompareProgress;
   createdAt: string;
   finishedAt: string | null;
+  durationMs?: number | null;
   oldFile: PdfCompareFile;
   newFile: PdfCompareFile;
   summary: {

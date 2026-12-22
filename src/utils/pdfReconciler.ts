@@ -1587,20 +1587,33 @@ function extractRiskNameFromPages(
     }
   }
 
-  // Pass 2: Schedule table (险种名称 header -> data row below, with wrapped-line join)
+  // Pass 2: Schedule table (险种名称 / 投保险种 / 产品名称 header -> data row below, with wrapped-line join)
+  const scheduleRiskRe =
+    /(?:^(?:\d{4,8}|主险|附加险|险)?\s*)([^\s：:]+(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|特定疾病保险|疾病保险|两全保险|意外伤害保险|意外保险|医疗保险|护理保险|失能收入损失保险|人寿保险|健康保险|综合保险|保障计划|保险计划|医疗险|重疾险|意外险|护理险|寿险|年金|保险)(?:（[^）]+）|\([^)]+\))*)/;
+  const wrappedHeadRe =
+    /(?:^(?:\d{4,8}|主险|附加险)?\s*)([^\s：:]{4,40}(?:年金保|终身寿|重大疾病保|养老年金保|两全保|医疗保|意外伤害保|护理保))(?:\s|$)/;
   for (const p of pages) {
+    const pageText = p.fullText || p.lines.join('\n');
+    if (isDemoIllustrationPageText(pageText)) {
+      continue;
+    }
     for (let i = 0; i < p.lines.length; i++) {
-      if (/险种名称/.test(p.lines[i])) {
-        for (let j = i + 1; j <= Math.min(i + 5, p.lines.length - 1); j++) {
+      if (/(?:险种名称|投保险种|产品名称|主险名称)/.test(p.lines[i])) {
+        for (let j = i + 1; j <= Math.min(i + 7, p.lines.length - 1); j++) {
           const candidateLine = p.lines[j];
-          const riskMatch = candidateLine.match(
-            /(?:^(?:\d{4,8}|主险|附加险|险)?\s*)([^\s：:]+(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|两全保险|意外伤害保险|医疗保险|护理保险|年金)(?:（[^）]+）|\([^)]+\))*)/
-          );
+          const wrappedM = candidateLine.match(wrappedHeadRe);
+          if (wrappedM && j + 1 < p.lines.length) {
+            const nextTok = (p.lines[j + 1].trim().split(/\s+/)[0] || '').replace(/^[《〈]+|[》〉]+$/g, '');
+            if (/^(?:险|保险)(?:[（(][^）)]*[）)])?$/.test(nextTok)) {
+              return { value: `${wrappedM[1]}${nextTok}`, page: p.pageNumber };
+            }
+          }
+          const riskMatch = candidateLine.match(scheduleRiskRe);
           if (riskMatch) {
-            let rName = riskMatch[1].replace(/^保险(?=瑞众|华夏)/, '');
+            let rName = riskMatch[1].replace(/^保险(?=瑞众|华夏)/, '').replace(/^[《〈]+|[》〉]+$/g, '');
             if (j + 1 < p.lines.length) {
               const nextLine = p.lines[j + 1].trim();
-              const contM = nextLine.match(/(?:^|\s)((?:保险)?(?:（[^）]+）|\([^)]+\)))/);
+              const contM = nextLine.match(/(?:^|\s)((?:险|保险)?(?:（[^）]+）|\([^)]+\)))/);
               if (contM && !rName.endsWith('）') && !rName.endsWith(')')) {
                 rName += contM[1];
               }

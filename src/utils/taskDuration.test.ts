@@ -87,6 +87,13 @@ test('formatTaskDuration formats both live ticking and terminal total durations 
 
   assert.equal(formatTaskDuration(420), '420ms');
   assert.equal(formatTaskDuration(2_350), '2.4s');
+  assert.equal(formatTaskDuration(119_600), '2m 0s');
   assert.equal(formatTaskDuration(125_000), '2m 5s');
   assert.equal(formatTaskDuration(3_792_000), '1h 3m 12s');
+
+  // Active vs terminal state transitions
+  assert.equal(isTaskRunningStatus('CANCELLING'), true);
+  assert.equal(isTaskRunningStatus('INTERRUPTED'), false);
+  assert.equal(isTaskRunningStatus('COMPLETED_WITH_ERRORS'), false);
+  assert.equal(isTaskRunningStatus('SKIPPED'), false);
 });

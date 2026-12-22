@@ -364,10 +364,111 @@ def test_cover_page_missing_risk_name_does_not_fallback_and_strips_book_title_ma
     assert _check_map(demo_checks)["RiskName"]["newPdfValue"] == "瑞众福临门（少儿3.0版）年金保险（分红型）"
 
 
+def test_risk_name_hardened_layouts_and_wrapped_continuations() -> None:
+    # 1. Short wrapped continuation lines ("寿险", "（A款）", unclosed paren "型）")
+    wrap_old = [
+        (
+            3,
+            "\n".join(
+                [
+                    "个人保险合同",
+                    "保险合同编号：8808128327101488 投保险种",
+                    "投保人姓名：陈一 瑞众传世金生（尊享版）终身",
+                    "被保险人姓名：陈小八 寿险",
+                    "合同生效日期：2026 年 12 月 02 日 （A款）",
+                ]
+            ),
+        )
+    ]
+    wrap_new = [
+        (
+            3,
+            "\n".join(
+                [
+                    "个人保险合同",
+                    "投保险种名称：瑞众传世金生（尊享版）终身寿险（A款）",
+                ]
+            ),
+        )
+    ]
+    checks, _, _, _ = extract_policy_core_checks(
+        policy_no="8808128327101488", old_pages=wrap_old, new_pages=wrap_new
+    )
+    risk = _check_map(checks)["RiskName"]
+    assert risk["oldPdfValue"] == "瑞众传世金生（尊享版）终身寿险（A款）"
+    assert risk["newPdfValue"] == "瑞众传世金生（尊享版）终身寿险（A款）"
+    assert risk["status"] == "MATCH"
+
+    # 2. Two-column row with 基本保险金额 on left and product name on right + leading 主险：/ 1、
+    two_col_old = [
+        (
+            3,
+            "\n".join(
+                [
+                    "个人保险合同",
+                    "保险合同编号：8808128327101488 投保险种（主险）",
+                    "基本保险金额：100,000.00元 瑞众南山松（鑫享版）终身寿险",
+                ]
+            ),
+        )
+    ]
+    two_col_new = [
+        (
+            3,
+            "\n".join(
+                [
+                    "个人保险合同",
+                    "【投保险种】",
+                    "1、主险：瑞众南山松（鑫享版）终身寿险。",
+                ]
+            ),
+        )
+    ]
+    checks2, _, _, _ = extract_policy_core_checks(
+        policy_no="8808128327101488", old_pages=two_col_old, new_pages=two_col_new
+    )
+    risk2 = _check_map(checks2)["RiskName"]
+    assert risk2["oldPdfValue"] == "瑞众南山松（鑫享版）终身寿险"
+    assert risk2["newPdfValue"] == "瑞众南山松（鑫享版）终身寿险"
+    assert risk2["status"] == "MATCH"
+
+    # 3. TOC page mentioning 个人保险合同 + 投保险种 must NOT trigger Fail-Closed before Page 3
+    toc_pages = [
+        (2, "合同目录\n个人保险合同\n一、投保险种\n二、保险期间"),
+        (
+            3,
+            "个人保险合同\n投保险种 基本保险金额 每期保险费 保险期间\n"
+            "瑞众医保通（普惠版）费用补偿医疗险 100,000.00元 500.00元 1年",
+        ),
+    ]
+    checks3, _, _, _ = extract_policy_core_checks(
+        policy_no="8808128327101488", old_pages=toc_pages, new_pages=toc_pages
+    )
+    risk3 = _check_map(checks3)["RiskName"]
+    assert risk3["oldPdfValue"] == "瑞众医保通（普惠版）费用补偿医疗险"
+    assert risk3["oldPage"] == 3
+    assert risk3["status"] == "MATCH"
+
+    # 4. Schedule table mid-word wrap ("年金保" + "险（分红型）")
+    sched_pages = [
+        (
+            6,
+            "险种名称 每期保险费 保险期间\n"
+            "瑞众福临门（少儿3.0版）年金保 RMB10000.00 终身\n"
+            "险（分红型）",
+        )
+    ]
+    checks4, _, _, _ = extract_policy_core_checks(
+        policy_no="8808128327101488", old_pages=sched_pages, new_pages=sched_pages
+    )
+    assert _check_map(checks4)["RiskName"]["oldPdfValue"] == "瑞众福临门（少儿3.0版）年金保险（分红型）"
+
+
 if __name__ == "__main__":
     test_pay_intv_years_bnf_and_valid_date_semantic_parity()
     test_bnf_table_multi_beneficiary_order_independent_and_canonicalization()
     test_cover_page_stacked_risk_name_and_spaced_cjk_labels()
     test_grid_box_bank_account_extraction()
     test_cover_page_missing_risk_name_does_not_fallback_and_strips_book_title_marks()
+    test_risk_name_hardened_layouts_and_wrapped_continuations()
     print("ALL PYTHON POLICY CONTRACT TESTS PASSED")

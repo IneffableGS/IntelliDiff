@@ -413,6 +413,24 @@ test('two-column cover page extracts 投保险种, 保险合同编号, 投保人
   assert.equal(byLabel.get('投保险种')?.category, 'plan');
   assert.equal(byLabel.get('投保险种')?.importance, 'critical');
 
+  // Centered 投保险种 over a wider product name with short wrapped suffix ("寿险", "（A款）")
+  const centeredItems = [
+    { str: '投保险种', x: 380, y: 340, width: 44, height: 11 },
+    { str: '瑞众传世金生（尊享版）终身', x: 320, y: 295, width: 160, height: 11 },
+    { str: '寿险', x: 320, y: 279, width: 22, height: 11 },
+    { str: '（A款）', x: 344, y: 279, width: 32, height: 11 },
+  ];
+  const centeredEl = extractPageElementsFromVector({
+    pageNumber: 3,
+    lines: ['个人保险合同', '投保险种', '瑞众传世金生（尊享版）终身', '寿险 （A款）'],
+    fullText: '个人保险合同\n投保险种\n瑞众传世金生（尊享版）终身\n寿险 （A款）',
+    items: centeredItems,
+    hasEmbeddedImages: false,
+    imageOpCount: 0,
+  });
+  const centeredRisk = centeredEl.keyValues.find((kv) => kv.label === '投保险种');
+  assert.equal(centeredRisk?.value, '瑞众传世金生（尊享版）终身寿险（A款）');
+
   // Half-width vs full-width parentheses in 投保险种 must compare as MATCH
   const halfWidthPage = extractPageElementsFromVector({
     ...page,

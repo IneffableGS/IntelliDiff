@@ -1275,13 +1275,32 @@ def run_task(
     return _public(row)
 
 
+def _iso_utc(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _compute_task_duration_ms(row: PdfCompareTaskRow) -> int | None:
+    if row.status in {"queued", "running"}:
+        return None
+    if row.created_at is None or row.finished_at is None:
+        return None
+    start = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+    end = row.finished_at if row.finished_at.tzinfo else row.finished_at.replace(tzinfo=timezone.utc)
+    return max(0, int(round((end - start).total_seconds() * 1000)))
+
+
 def _public(row: PdfCompareTaskRow) -> dict:
     payload = dict(row.result_json or {})
     payload["id"] = row.id
     payload["status"] = row.status
     payload["verdict"] = row.verdict or payload.get("verdict") or "无法判定"
-    payload["createdAt"] = row.created_at.isoformat()
-    payload["finishedAt"] = row.finished_at.isoformat() if row.finished_at else None
+    payload["createdAt"] = _iso_utc(row.created_at)
+    payload["finishedAt"] = _iso_utc(row.finished_at)
+    payload["durationMs"] = _compute_task_duration_ms(row)
     reviews = row.reviews_json or {}
     payload["reviews"] = reviews
     if isinstance(payload.get("aiObservability"), dict):
@@ -1367,8 +1386,9 @@ def _summary(row: PdfCompareTaskRow) -> dict:
         "id": row.id,
         "status": row.status,
         "verdict": row.verdict,
-        "createdAt": row.created_at.isoformat(),
-        "finishedAt": row.finished_at.isoformat() if row.finished_at else None,
+        "createdAt": _iso_utc(row.created_at),
+        "finishedAt": _iso_utc(row.finished_at),
+        "durationMs": _compute_task_duration_ms(row),
         "oldFileName": row.old_file_name,
         "newFileName": row.new_file_name,
         "diffCount": summary.get("diffCount") or 0,

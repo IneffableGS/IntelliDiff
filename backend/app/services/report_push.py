@@ -24,8 +24,8 @@ from app.services.batch_report import build_batch_report
 from app.services.notification_outbox import deliver_outbox_item, enqueue_notification
 from app.services.rbac_policy import VALID_ROLES
 from app.services.records import ApiError, assert_record_id, get_record
-from app.services.report_export import build_export_html, build_export_markdown
-from app.services.workbench_settings import ensure_settings
+from app.services.report_export import build_batch_ledger_html, build_export_html, build_export_markdown
+from app.services.workbench_settings import ensure_settings, public_alerts
 
 ROLE_LABELS_ZH: dict[str, str] = {
     "admin": "管理员 (Admin)",
@@ -43,7 +43,7 @@ MAX_EXTRA_EMAILS = 50
 
 
 def validate_extra_emails(raw_emails: list[str] | str | None) -> list[str]:
-    """Validate optional ad-hoc corporate emails strictly restricted to @ruiinsurance.com."""
+    """Validate optional ad-hoc corporate push emails strictly restricted to @ruiinsurance.com."""
     if raw_emails is None:
         return []
     tokens: list[str] = []
@@ -52,10 +52,10 @@ def validate_extra_emails(raw_emails: list[str] | str | None) -> list[str]:
     elif isinstance(raw_emails, list):
         for item in raw_emails:
             if not isinstance(item, str):
-                raise ApiError(400, "validation_error", "临时邮箱列表项必须为字符串")
+                raise ApiError(400, "validation_error", "推送邮箱列表项必须为字符串")
             tokens.extend(tok for tok in _EXTRA_EMAIL_SPLIT_RE.split(item.strip()) if tok)
     else:
-        raise ApiError(400, "validation_error", "extraEmails 必须为邮箱数组或字符串")
+        raise ApiError(400, "validation_error", "推送邮箱必须为邮箱数组或字符串")
 
     if not tokens:
         return []
@@ -78,14 +78,30 @@ def validate_extra_emails(raw_emails: list[str] | str | None) -> list[str]:
         raise ApiError(
             400,
             "validation_error",
-            f"仅支持企业邮箱（{ALLOWED_EXTRA_EMAIL_DOMAIN}）临时推送，以下邮箱无效或非企业域名：{', '.join(invalid[:10])}",
+            f"仅支持企业邮箱（{ALLOWED_EXTRA_EMAIL_DOMAIN}）推送，以下邮箱无效或非企业域名：{', '.join(invalid[:10])}",
         )
     if len(cleaned) > MAX_EXTRA_EMAILS:
         raise ApiError(
             400,
             "validation_error",
-            f"单次最多填写 {MAX_EXTRA_EMAILS} 个临时企业邮箱",
+            f"单次最多填写 {MAX_EXTRA_EMAILS} 个企业推送邮箱",
         )
+    return cleaned
+
+
+def _get_configured_push_emails(session: Session, settings: Settings | None = None) -> list[str]:
+    if settings is None:
+        return []
+    row = ensure_settings(session, settings)
+    alerts = public_alerts(row)
+    raw = alerts.get("pushEmails") or []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        em = str(item or "").strip().lower()
+        if em and em not in seen:
+            seen.add(em)
+            cleaned.append(em)
     return cleaned
 
 VERDICT_LABELS_ZH: dict[str, str] = {
@@ -123,8 +139,13 @@ def serialize_push_log(row: ReportPushLogRow) -> dict[str, Any]:
     }
 
 
-def list_push_recipients(session: Session, *, is_admin: bool = False) -> dict[str, Any]:
-    """List active users with bound emails and per-role summary counts for selective report push."""
+def list_push_recipients(
+    session: Session,
+    *,
+    is_admin: bool = False,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """List active users with bound emails, configured push emails, and per-role summary counts."""
     rows = list(
         session.scalars(
             select(UserRow)
@@ -158,9 +179,11 @@ def list_push_recipients(session: Session, *, is_admin: bool = False) -> dict[st
         }
         for r in ROLE_ORDER
     ]
+    configured_push_emails = _get_configured_push_emails(session, settings)
     return {
         "users": users,
         "roles": roles,
+        "configuredPushEmails": configured_push_emails,
         "totalActiveUsers": len(users),
         "canUseExtraEmails": bool(is_admin),
         "allowedExtraEmailDomain": ALLOWED_EXTRA_EMAIL_DOMAIN,
@@ -172,10 +195,12 @@ def resolve_target_recipients(
     *,
     target_roles: list[str] | None = None,
     target_usernames: list[str] | None = None,
+    push_emails: list[str] | None = None,
     extra_emails: list[str] | str | None = None,
+    configured_push_emails: list[str] | None = None,
     is_admin: bool = False,
 ) -> tuple[list[str], list[str], list[str], list[dict[str, Any]]]:
-    """Resolve union of selected roles, selected usernames, and (admin-only) @ruiinsurance.com temp emails."""
+    """Resolve union of selected roles, selected usernames, configured push emails, and (admin-only) @ruiinsurance.com push emails."""
     clean_roles: list[str] = []
     for raw_r in target_roles or []:
         r = str(raw_r or "").strip().lower()
@@ -192,16 +217,42 @@ def resolve_target_recipients(
         if u and u not in clean_usernames:
             clean_usernames.append(u)
 
+    configured_set = {str(x or "").strip().lower() for x in (configured_push_emails or []) if str(x or "").strip()}
+    selected_configured_emails: list[str] = []
+    unconfigured_push_emails: list[str] = []
+    for raw_pe in push_emails or []:
+        em = str(raw_pe or "").strip().lower()
+        if not em:
+            continue
+        if em in configured_set:
+            if em not in selected_configured_emails:
+                selected_configured_emails.append(em)
+        else:
+            unconfigured_push_emails.append(em)
+
+    if unconfigured_push_emails and not is_admin:
+        raise ApiError(
+            403,
+            "forbidden",
+            "所选推送邮箱未在系统配置中登记，仅限管理员手动补充企业推送邮箱",
+        )
+
     has_raw_extra = bool(
         (isinstance(extra_emails, str) and extra_emails.strip())
         or (isinstance(extra_emails, list) and any(str(x or "").strip() for x in extra_emails))
     )
     if has_raw_extra and not is_admin:
-        raise ApiError(403, "forbidden", "仅限管理员可使用临时企业邮箱推送")
+        raise ApiError(403, "forbidden", "仅限管理员可手动补充企业推送邮箱")
     clean_extra_emails = validate_extra_emails(extra_emails) if is_admin else []
+    if unconfigured_push_emails and is_admin:
+        for em in validate_extra_emails(unconfigured_push_emails):
+            if em not in clean_extra_emails:
+                clean_extra_emails.append(em)
 
-    if not clean_roles and not clean_usernames and not clean_extra_emails:
-        raise ApiError(400, "validation_error", "请至少选择一位接收人员、一个接收角色或填写临时企业邮箱")
+    all_push_emails = list(dict.fromkeys([*selected_configured_emails, *clean_extra_emails]))
+
+    if not clean_roles and not clean_usernames and not all_push_emails:
+        raise ApiError(400, "validation_error", "请至少选择一位接收人员、一个接收角色或一个推送邮箱")
 
     rows = list(
         session.scalars(
@@ -238,16 +289,30 @@ def resolve_target_recipients(
             }
         )
 
+    for em in selected_configured_emails:
+        if em in seen_emails:
+            continue
+        seen_emails.add(em)
+        resolved.append(
+            {
+                "username": "推送邮箱",
+                "email": em,
+                "role": "push_email",
+                "orgName": "已配置推送邮箱",
+                "matchedBy": "configured_push_email",
+            }
+        )
+
     for em in clean_extra_emails:
         if em in seen_emails:
             continue
         seen_emails.add(em)
         resolved.append(
             {
-                "username": "临时邮箱",
+                "username": "推送邮箱",
                 "email": em,
-                "role": "temp_email",
-                "orgName": "企业邮箱（临时）",
+                "role": "push_email",
+                "orgName": "指定推送邮箱",
                 "matchedBy": "extra_email",
             }
         )
@@ -256,9 +321,9 @@ def resolve_target_recipients(
         raise ApiError(
             400,
             "validation_error",
-            "所选角色或人员下暂无启用且已绑定有效邮箱的接收账号",
+            "所选角色、人员或推送邮箱下暂无有效收件地址",
         )
-    return clean_roles, clean_usernames, clean_extra_emails, resolved
+    return clean_roles, clean_usernames, all_push_emails, resolved
 
 
 def _build_verification_reports_payload(
@@ -320,6 +385,22 @@ def _build_verification_reports_payload(
                 "content": html_bytes,
                 "maintype": "text",
                 "subtype": "html",
+                "charset": "utf-8",
+            }
+        )
+    elif report_format == "json":
+        json_payload = {
+            "reportType": "verification_record",
+            "count": len(records),
+            "exportedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "records": records,
+        }
+        attachments.append(
+            {
+                "filename": f"intellidiff_comparison_report_{len(records)}.json",
+                "content": json.dumps(json_payload, ensure_ascii=False, indent=2).encode("utf-8"),
+                "maintype": "application",
+                "subtype": "json",
                 "charset": "utf-8",
             }
         )
@@ -398,6 +479,59 @@ def _build_batch_reports_payload(
                     "charset": "utf-8",
                 }
             )
+        elif report_format == "html":
+            from sqlalchemy.orm import defer
+
+            from app.models.records import VerificationRecordRow
+            from app.services.records import _resolved_verify_engine
+
+            safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
+            ledger_report = build_batch_report(
+                session,
+                job,
+                items=items,
+                settings=settings,
+                core_matrix_only=True,
+            )
+            rec_ids = [
+                str(p.get("verificationRecordId") or "")
+                for p in (ledger_report.get("policies") or [])
+                if isinstance(p, dict) and p.get("verificationRecordId")
+            ]
+            records_by_id: dict[str, dict[str, Any]] = {}
+            if rec_ids:
+                rec_rows = list(
+                    session.scalars(
+                        select(VerificationRecordRow)
+                        .where(VerificationRecordRow.id.in_(rec_ids))
+                        .options(
+                            defer(VerificationRecordRow.compare_diffs_snapshot),
+                            defer(VerificationRecordRow.v31_contract_json),
+                        )
+                    ).all()
+                )
+                for rrow in rec_rows:
+                    records_by_id[rrow.id] = {
+                        "id": rrow.id,
+                        "reviewer": rrow.reviewer,
+                        "verifyEngine": _resolved_verify_engine(rrow),
+                        "roundNo": int(getattr(rrow, "round_no", None) or 1),
+                        "checksSnapshot": list(rrow.checks_snapshot or []),
+                    }
+            html_bytes = build_batch_ledger_html(
+                settings,
+                ledger_report,
+                records_by_id=records_by_id,
+            )
+            attachments.append(
+                {
+                    "filename": f"batch-report-{safe_id}.html",
+                    "content": html_bytes,
+                    "maintype": "text",
+                    "subtype": "html",
+                    "charset": "utf-8",
+                }
+            )
 
     default_subject = (
         f"[IntelliDiff] 批量对比报告推送：{jobs[0].name or jobs[0].id}"
@@ -415,6 +549,7 @@ def push_comparison_reports(
     report_ids: list[str],
     target_roles: list[str] | None = None,
     target_usernames: list[str] | None = None,
+    push_emails: list[str] | None = None,
     extra_emails: list[str] | str | None = None,
     is_admin: bool = False,
     report_format: str | None = None,
@@ -422,28 +557,33 @@ def push_comparison_reports(
     note: str | None = None,
     operator: str = "system",
 ) -> dict[str, Any]:
-    """Selectively push chosen comparison reports via SMTP to chosen users and/or roles."""
+    """Selectively push chosen comparison reports via SMTP to chosen users, roles, and/or push emails."""
     rtype = (report_type or "").strip().lower()
     if rtype not in {"verification_record", "batch_job"}:
         raise ApiError(400, "validation_error", "reportType 必须为 verification_record 或 batch_job")
     if not isinstance(report_ids, list) or not [str(x).strip() for x in report_ids if str(x).strip()]:
         raise ApiError(400, "validation_error", "请至少选择一份要推送的对比报告")
 
-    default_fmt = "html" if rtype == "verification_record" else "json"
+    default_fmt = "html"
     fmt = (report_format or default_fmt).strip().lower()
-    allowed_formats = {"html", "markdown", "summary"} if rtype == "verification_record" else {"json", "summary"}
+    if fmt == "summary":
+        fmt = "none"
+    allowed_formats = {"html", "json", "none", "markdown"} if rtype == "verification_record" else {"html", "json", "none"}
     if fmt not in allowed_formats:
         raise ApiError(
             400,
             "validation_error",
-            f"当前报告类型不支持格式 {fmt}，可选：{' / '.join(sorted(allowed_formats))}",
+            f"当前报告类型不支持格式 {fmt}，可选：html / json / none",
         )
 
-    clean_roles, clean_usernames, clean_extra_emails, resolved_recipients = resolve_target_recipients(
+    configured_push_emails = _get_configured_push_emails(session, settings)
+    clean_roles, clean_usernames, clean_push_emails, resolved_recipients = resolve_target_recipients(
         session,
         target_roles=target_roles,
         target_usernames=target_usernames,
+        push_emails=push_emails,
         extra_emails=extra_emails,
+        configured_push_emails=configured_push_emails,
         is_admin=is_admin,
     )
 
@@ -475,8 +615,8 @@ def push_comparison_reports(
         target_desc_bits.append("角色：" + "、".join(role_names))
     if clean_usernames:
         target_desc_bits.append("指定账号：" + "、".join(clean_usernames))
-    if clean_extra_emails:
-        target_desc_bits.append("临时企业邮箱：" + "、".join(clean_extra_emails))
+    if clean_push_emails:
+        target_desc_bits.append("推送邮箱：" + "、".join(clean_push_emails))
     body_parts.extend(
         [
             "",
@@ -590,7 +730,7 @@ def push_comparison_reports(
                 "recipientCount": len(recipient_emails),
                 "targetRoles": clean_roles,
                 "targetUsernames": clean_usernames,
-                "extraEmails": clean_extra_emails,
+                "pushEmails": clean_push_emails,
                 "error": log_row.error_message,
             },
         )
@@ -612,7 +752,7 @@ def push_comparison_reports(
                 "recipientCount": len(recipient_emails),
                 "targetRoles": clean_roles,
                 "targetUsernames": clean_usernames,
-                "extraEmails": clean_extra_emails,
+                "pushEmails": clean_push_emails,
                 "error": log_row.error_message,
             },
         )
@@ -633,7 +773,7 @@ def push_comparison_reports(
             "recipientCount": len(recipient_emails),
             "targetRoles": clean_roles,
             "targetUsernames": clean_usernames,
-            "extraEmails": clean_extra_emails,
+            "pushEmails": clean_push_emails,
             "format": fmt,
             "subject": subject[:200],
         },

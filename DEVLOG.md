@@ -2,9 +2,59 @@
 
 瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
 
-> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 22 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 23 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
 > **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md、docs/development-log.md 及 `docs/devlog/2026-12-19.md` ~ `2026-12-22.md` 全部无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
 > **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
+
+---
+
+## 2026-12-23（周三）
+
+### 报告推送邮箱配置化与多格式附件、主险产品名称识别加固、每日两次调度收敛及全系统实时耗时统一改造（`已完成`）
+
+> 前端「更新日志」页（`src/data/roadmapSeed20261223.ts`、`src/components/RoadmapPanel.tsx`）与后端种子数据（`backend/app/services/roadmap_seed_20261223.py`、`backend/app/api/v1/roadmap.py`）同步新增 `RM-20261223-01` ~ `RM-20261223-04`。
+
+#### 1. 报告推送体系升级：移除「临时邮箱」、新增「报告推送邮箱」配置项与 HTML / JSON / 无 附件格式
+- **系统设置新增配置项**：
+  - `backend/app/services/workbench_settings.py`：`DEFAULT_ALERTS` / `public_alerts()` / `_normalize_alerts_update()` 新增 `pushEmails` 字段（复用 `alerts_json` 持久化、自动小写去重、邮箱格式校验、最多 50 个，零表结构变更）。
+  - `src/components/WorkbenchSettingsPanel.tsx`：在「系统设置 → 告警与通知 → 告警与推送」新增「报告推送邮箱」增删配置区与徽章计数，完整接入未保存变更计数、保存同步与还原流程。
+- **推送弹窗与服务统一重构**：
+  - `backend/app/services/report_push.py`、`backend/app/api/v1/report_push.py`、`src/components/ReportPushModal.tsx`：彻底移除「临时邮箱 / 临时企业邮箱 / 临时推送」表述；`GET /api/v1/report-pushes/recipients` 返回 `configuredPushEmails`，`POST /api/v1/report-pushes` 支持传入 `pushEmails`（任意有推送权限用户可直接勾选系统已配置推送邮箱；管理员仍可手动补充 `@ruiinsurance.com` 企业推送邮箱，保持 `extraEmails` 接口向后兼容）。
+- **附件格式全类型统一可选（HTML / JSON / 无）**：
+  - 单份核验报告（`verification_record`）与批量任务报告（`batch_job`）统一支持 `html`（单份走 `build_export_html`，批量走 `build_batch_ledger_html`）、`json`（UTF-8 标准 JSON 源数据）、`none`（仅正文无附件，兼容旧值 `summary`），推送历史同步展示中文格式标签。
+
+#### 2. 「主险产品名称」（`RiskName`）全链路识别加固
+- 同步排查并修复 `backend/app/services/doc_policies/policy_contract.py`、`src/utils/pageElements.ts` 与 `src/utils/pdfReconciler.ts` 中 6 类导致「文档明确存在产品名称但识别为空或截断」的根因（严格保留空封面 Fail-Closed 护栏与书名号 `《》` 清洗）：
+  1. **双栏交错与停用词误中断**：先剥离左栏 KV（含 `基本保险金额`、带空格日期如 `2026 年 12 月 02 日`）再判断硬停用词，向下扫描窗口由 6 行扩大至 15 行。
+  2. **折行短尾被过滤**：新增 `_is_plausible_risk_continuation` / `isPlausibleRiskContinuation`，完整保留折行后的短尾（如 `寿险`、`保险`、`（A款）`、`型）`）。
+  3. **前导标记与尾部标点未先清洗**：循环剥离前导序号/标签（`1、`、`主险：`、`•`、`《》`）与尾部标点，消除中文与括号间多余空格。
+  4. **标签变体与表头含金额行**：支持 `投保险种名称`、`投保险种（主险）`、`【投保险种】`、`主险名称`、`主险产品名称`；`投保险种` 作为表头且数据行含千分位金额（如 `100,000.00元`）时自动截断右侧金额/期间列。
+  5. **目录页误触发 Fail-Closed**：Pass 0/1/2 跳过 `合同目录` / `目录` 页，防止目录提及 `个人保险合同` 与 `投保险种` 提前拦截第 3 页正文抽取。
+  6. **2D 坐标边界与 Pass 2 险种后缀扩展**：前端 2D 抽取放宽居中标题左边界与首行纵间距；前后端 Pass 2 扩充险种后缀（`医疗险/重疾险/意外险/护理险/特定疾病保险/失能收入损失保险/保障计划` 等）并优先拼接窄列断字折行（如 `年金保` + `险（分红型）`）。
+
+#### 3. 批量任务定时调度全面收敛至每日 `11:30`、`16:30` 两次
+- 更新 `.env` 中 `BATCH_CRON="30 11,16 * * *"` 与 `BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`（替代旧版 `0 8 * * *` / `60` 每小时一次）。
+- `backend/app/services/workbench_settings.py`：`_interval_minutes()` 缺省兜底由 `60` 改为 `MAX_INTERVAL_MINUTES`（`1440`）。
+- 直接更新本地 SQLite 数据库（`.data/print_platform.db`、`.data/verify_pdf.db`）的 `workbench_settings` 行至 `11:30,16:30` / `1440`。
+- `docs/mysql-migration-v3.sql` 在 6b 节扩列之后新增幂等 `UPDATE`，自动将 MySQL 存量旧默认行（`08:00` / `60`）平滑升级为 `11:30,16:30` / `1440`。
+
+#### 4. 全系统对比时间与任务执行耗时统一口径与实时动态计时改造
+- **后端权威耗时与报表格式对齐**：
+  - `backend/app/services/pdf_compare_store.py`：`_public()` 与 `_summary()` 统一输出带 `Z` 后缀的 UTC ISO 时间戳（`createdAt` / `finishedAt`）与权威 `durationMs`（运行中为 `null`，终态精确计算 `finished_at - created_at`）。
+  - `backend/app/services/batch_pipeline.py` & `backend/app/services/batch_runner.py`：补齐取消与异常中断路径下子项 `item.duration_ms` 落库；`backend/app/services/batch_report.py` 新增 `_resolve_duration_ms()` 兜底终态耗时。
+  - `backend/app/services/report_export.py`：`_format_duration_ms()` 统一与前端 `formatTaskDuration` 100% 一致（修复 `119.6s → 1m 60s` 四舍五入边界缺陷并支持小时级格式）。
+- **前端全模块实时动态计时与 SSOT 收敛**：
+  - 清除所有分散的重复 `formatDuration` / `formatDurationMs` 与客户端 `performance.now()` 秒表；`multiFormatHelpers.ts` 与 `AiObservabilityPanel.tsx` 统一委托 `taskDuration.ts`。
+  - `src/App.tsx`、`src/components/RealPdfDualViewer.tsx`、`src/components/ComparisonJsonPanel.tsx`：PDF 工作台顶栏 KPI、通用 PDF 概览、底部状态栏、侧边执行进度头与进行中阶段步骤全部锚定后端时间戳实时每秒递增，任务完成/失败/取消立即停表并与后端 `durationMs`、`RecentCompareDrawer` 保持一致。
+  - `src/components/BatchJobsPanel.tsx`、`src/components/BatchJobDetailWorkspace.tsx`、`src/components/BatchLedgerReportsSection.tsx`、`src/components/MultiFormatWorkbench.tsx`：全面接入 `<LiveTaskDuration>` / `useLiveNow`，彻底消除运行中任务静态显示 `—` 或计时停滞的问题。
+
+#### 5. 回归验证与离线部署包复核
+- 新增后端回归测试 `backend/tests/test_report_push.py` 与 `backend/tests/test_duration_consistency.py`，补充 `backend/tests/test_policy_contract_fields.py`、`src/utils/pageElements.test.ts` 与 `src/utils/taskDuration.test.ts` 边界用例。
+- 全链路质量门禁与离线部署包复核重建通过：
+  - 前端 `npm run check`：`tsc --noEmit` 0 错误、**113/113** 单测通过、`vite build` 成功。
+  - 后端发布契约门禁 `release_contract_gate`：**77 passed, 0 failed**；本轮新增/变更专项回归 **15 passed**。
+  - 全量离线包：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`1.0.0+8e9fa5907d40`，`533,495,944 B`，`1,894` 文件，SHA-256 `e9f5a92e1373b9e12fbec67681adb5c9c529b4108767e5f722dd1a701db37592`）。
+  - 增量升级包：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`1.0.0+cb7b76b5f3f0`，`65,896,212 B`，`1,784` 文件，SHA-256 `54b798365328c530a05bd6c07083e8431a712df42feca8cd2c7fb79963fa09ef`）。
 
 ---
 

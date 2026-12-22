@@ -57,6 +57,8 @@ import {
   validateCompareFile,
 } from '../utils/multiFormatHelpers';
 import { GlassRadioGroup, type GlassRadioOption } from './GlassRadioGroup';
+import { useLiveNow } from '../hooks/useLiveNow';
+import { computeTaskElapsedMs, formatTaskDuration } from '../utils/taskDuration';
 import { TextDiffViewer } from './viewers/TextDiffViewer';
 import { StructuredDataViewer } from './viewers/StructuredDataViewer';
 import { ImageDiffViewer } from './viewers/ImageDiffViewer';
@@ -491,6 +493,17 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   const [detection, setDetection] = useState<FormatDetectResponse | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [running, setRunning] = useState(false);
+  const [runStartedAtIso, setRunStartedAtIso] = useState<string | null>(null);
+  const liveRunNowMs = useLiveNow(running, 1000);
+  const liveRunElapsedLabel = useMemo(() => {
+    if (!running || !runStartedAtIso) return null;
+    const ms = computeTaskElapsedMs({
+      status: 'running',
+      startedAt: runStartedAtIso,
+      nowMs: liveRunNowMs,
+    });
+    return ms != null ? formatTaskDuration(ms, { live: true }) : null;
+  }, [running, runStartedAtIso, liveRunNowMs]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<UnifiedComparisonResult | null>(null);
   const [selectedDiff, setSelectedDiff] = useState<UnifiedDifference | null>(null);
@@ -634,6 +647,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   const handleLoadHistoricalTask = useCallback(async (taskId: string) => {
     const seq = ++compareSeqRef.current;
     setRunning(true);
+    setRunStartedAtIso(new Date().toISOString());
     setErrorMsg(null);
     try {
       const loaded = await getCompareTask(taskId);
@@ -716,6 +730,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
     ) => {
       const seq = ++compareSeqRef.current;
       setRunning(true);
+    setRunStartedAtIso(new Date().toISOString());
       setErrorMsg(null);
       setSelectedDiff(null);
       try {
@@ -1792,7 +1807,13 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
                   ) : (
                     <Play className="w-3.5 h-3.5" />
                   )}
-                  <span>{running ? '比对执行中…' : result ? '重新比对' : '开始比对'}</span>
+                  <span>
+                    {running
+                      ? `比对执行中…${liveRunElapsedLabel ? ` ${liveRunElapsedLabel}` : ''}`
+                      : result
+                        ? '重新比对'
+                        : '开始比对'}
+                  </span>
                 </button>
               )}
             </div>

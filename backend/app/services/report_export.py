@@ -1028,20 +1028,23 @@ def build_export_zip(settings: Settings, records: list[dict[str, Any]]) -> bytes
 
 
 def _format_duration_ms(ms: object) -> str:
+    """Unified duration formatter matching frontend `formatTaskDuration(ms, { live: false })`."""
     try:
-        val = int(ms or 0)
+        val = float(ms) if ms is not None else -1.0
     except (TypeError, ValueError):
         return "—"
     if val <= 0:
         return "—"
     if val < 1000:
-        return f"{val} ms"
-    secs = val / 1000.0
-    if secs < 60:
-        return f"{secs:.1f} s"
-    mins = int(secs // 60)
-    rem = secs % 60
-    return f"{mins}m {rem:.0f}s"
+        return f"{round(val)}ms"
+    if val < 60_000:
+        return f"{val / 1000.0:.1f}s"
+    total_sec = round(val / 1000.0)
+    hours, rem = divmod(total_sec, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {mins}m {secs}s"
+    return f"{mins}m {secs}s"
 
 
 def _format_iso_local(raw: object) -> str:

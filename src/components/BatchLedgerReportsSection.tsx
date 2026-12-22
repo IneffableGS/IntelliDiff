@@ -19,6 +19,7 @@ import {
   formatBatchTriggerLabel,
 } from '../utils/displayNaming';
 import { GlassRadioGroup } from './GlassRadioGroup';
+import { LiveTaskDuration } from './LiveTaskDuration';
 import { ReportPushModal } from './ReportPushModal';
 import type { BatchReportMode } from '../types/batch';
 
@@ -92,16 +93,6 @@ function formatLocalDateInput(date: Date): string {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
-}
-
-function formatDurationMs(ms: number): string {
-  if (!ms || ms <= 0) return '—';
-  if (ms < 1000) return `${ms} ms`;
-  const secs = ms / 1000;
-  if (secs < 60) return `${secs.toFixed(1)} s`;
-  const mins = Math.floor(secs / 60);
-  const rem = Math.round(secs % 60);
-  return `${mins}m ${rem}s`;
 }
 
 function formatDateTime(iso: string | null): string {
@@ -697,7 +688,13 @@ export const BatchLedgerReportsSection: React.FC<BatchLedgerReportsSectionProps>
                       <td className="wb-data whitespace-nowrap text-ink-800">
                         <div>{entry.businessDate || '—'}</div>
                         <div className="wb-meta text-[12px]">
-                          {formatDurationMs(entry.durationMs)}
+                          <LiveTaskDuration
+                            status={entry.status}
+                            startedAt={entry.startedAt}
+                            createdAt={entry.createdAt}
+                            finishedAt={entry.finishedAt}
+                            durationMs={entry.durationMs}
+                          />
                         </div>
                       </td>
                       <td>

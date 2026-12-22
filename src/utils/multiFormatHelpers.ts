@@ -4,6 +4,7 @@ import type {
   UnifiedDifference,
   UnifiedVerdict,
 } from '../types/unifiedCompare';
+import { formatTaskDuration } from './taskDuration';
 
 export const FORMAT_MAX_BYTES: Record<FormatFamily | 'auto', number> = {
   auto: 40 * 1024 * 1024,
@@ -23,13 +24,7 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function formatDurationMs(ms: number | null | undefined): string {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const totalSec = ms / 1000;
-  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
-  const mins = Math.floor(totalSec / 60);
-  const secs = Math.round(totalSec % 60);
-  return `${mins}m ${secs}s`;
+  return formatTaskDuration(ms, { live: false });
 }
 
 export function validateCompareFile(

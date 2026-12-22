@@ -10,6 +10,7 @@ from app.services.roadmap_seed_20261219 import ensure_seed_roadmap_entries_20261
 from app.services.roadmap_seed_20261220 import ensure_seed_roadmap_entries_20261220
 from app.services.roadmap_seed_20261221 import ensure_seed_roadmap_entries_20261221
 from app.services.roadmap_seed_20261222 import ensure_seed_roadmap_entries_20261222
+from app.services.roadmap_seed_20261223 import ensure_seed_roadmap_entries_20261223
 from app.services.roadmap import (
     create_roadmap_entry,
     delete_roadmap_entry,
@@ -32,6 +33,7 @@ def read_roadmap_entries(
     ensure_seed_roadmap_entries_20261220(session)
     ensure_seed_roadmap_entries_20261221(session)
     ensure_seed_roadmap_entries_20261222(session)
+    ensure_seed_roadmap_entries_20261223(session)
     items = list_roadmap_entries(
         session,
         status=status,

@@ -381,6 +381,10 @@ def _fail_bg_job_if_open(session_factory: sessionmaker, job_id: str, exc: Except
                             item.error_message = item.error_message or f"取消过程中执行器异常：{str(exc)[:300]}"
                             item.finished_at = item.finished_at or now
                             item.updated_at = now
+                            if item.started_at is not None and item.finished_at is not None:
+                                item.duration_ms = max(
+                                    0, int((_as_utc(item.finished_at) - _as_utc(item.started_at)).total_seconds() * 1000)
+                                )
                         summarize_counts_only(job, items)
                         transition_job_status(job, "CANCELLED")
                         job.error_summary = job.error_summary or f"后台执行器异常：{str(exc)[:1800]}"
@@ -398,6 +402,10 @@ def _fail_bg_job_if_open(session_factory: sessionmaker, job_id: str, exc: Except
                             item.error_message = item.error_message or f"后台执行器异常：{str(exc)[:300]}"
                             item.finished_at = now
                             item.updated_at = now
+                            if item.started_at is not None:
+                                item.duration_ms = max(
+                                    0, int((now - _as_utc(item.started_at)).total_seconds() * 1000)
+                                )
                         transition_job_status(job, "FAILED")
                         job.error_summary = f"后台执行器异常：{str(exc)[:1800]}"
                         job.finished_at = now

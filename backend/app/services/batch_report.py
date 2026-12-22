@@ -109,6 +109,25 @@ def evaluate_core_fields(
     }
 
 
+def _resolve_duration_ms(
+    stored_ms: int | None,
+    started_at: datetime | None,
+    finished_at: datetime | None,
+    status: str | None = None,
+) -> int:
+    st = str(status or "").strip().upper()
+    if st in {"PENDING", "RUNNING", "CANCELLING", "QUEUED"}:
+        return 0
+    val = int(stored_ms or 0)
+    if val > 0:
+        return val
+    if started_at is not None and finished_at is not None:
+        s = started_at if started_at.tzinfo else started_at.replace(tzinfo=timezone.utc)
+        e = finished_at if finished_at.tzinfo else finished_at.replace(tzinfo=timezone.utc)
+        return max(0, int(round((e - s).total_seconds() * 1000)))
+    return 0
+
+
 def _evaluate_from_core_findings_fallback(
     findings: list[BatchJobFindingRow],
     *,
@@ -866,7 +885,7 @@ def build_batch_report(
                 "newPdfName": item.new_pdf_name or "",
                 "oldPageCount": int(getattr(item, "old_page_count", 0) or 0),
                 "newPageCount": int(getattr(item, "new_page_count", 0) or 0),
-                "durationMs": int(item.duration_ms or 0),
+                "durationMs": _resolve_duration_ms(item.duration_ms, item.started_at, item.finished_at, item.status),
                 "pairingState": getattr(item, "pairing_state", None) or "PAIRED",
                 "skipReason": item.skip_reason or "",
                 "errorMessage": item.error_message or "",
@@ -930,7 +949,7 @@ def build_batch_report(
                     "newPdfName": item.new_pdf_name or "",
                     "oldPageCount": int(getattr(item, "old_page_count", 0) or 0),
                     "newPageCount": int(getattr(item, "new_page_count", 0) or 0),
-                    "durationMs": int(item.duration_ms or 0),
+                    "durationMs": _resolve_duration_ms(item.duration_ms, item.started_at, item.finished_at, item.status),
                     "pairingState": getattr(item, "pairing_state", None) or "PAIRED",
                     "skipReason": item.skip_reason or "",
                     "errorMessage": item.error_message or "",
@@ -974,7 +993,7 @@ def build_batch_report(
             "createdAt": _iso(job.created_at),
             "startedAt": _iso(job.started_at),
             "finishedAt": _iso(job.finished_at),
-            "durationMs": int(job.duration_ms or 0),
+            "durationMs": _resolve_duration_ms(job.duration_ms, job.started_at, job.finished_at, job.status),
             "rulesVersion": job.rules_version or "",
             "execVersion": getattr(job, "exec_version", "") or "1.0.0",
             "s3Prefix": job.s3_prefix or "",

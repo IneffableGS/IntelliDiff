@@ -489,15 +489,22 @@ export function classifyPageSection(
   return { sectionName: `第 ${pageNumber} 页正文`, pageCode };
 }
 
-const STACKED_RISK_LABEL_RE = /^(?:投保险种|主险产品|投保产品)[：:]?$/;
+const STACKED_RISK_LABEL_RE = /^(?:投保险种(?:名称)?|主险产品(?:名称)?|主险名称|投保产品|保险产品名称)(?:[（(][^）)]{1,6}[）)])?[：:]?$/;
 const RISK_PRODUCT_STOP_RE =
-  /签章|有限责任公司|股份有限公司|保单验真|时空保单|合同目录|本栏以下空白|以下空白|特别约定|基本保险金额|每期保险费|首期保险费|保险期间|保障期间|交费期间|交费年期|交费方式|交费频率|投保人声明|客户须知|温馨提示/;
+  /签章|有限责任公司|股份有限公司|保单验真|时空保单|合同目录|本栏以下空白|以下空白|特别约定|投保人声明|客户须知|温馨提示/;
+const RISK_PRODUCT_SOFT_STOP_RE =
+  /基本保险金额|每期保险费|首期保险费|保险期间|保障期间|交费期间|交费年期|交费方式|交费频率/;
 const LEFT_COL_KV_PREFIX_RE =
-  /^(?:保险合同编号|保单合同号|保单号|投保单号|投保单印刷号|投保人姓名|投保人|被保险人姓名|被保险人|被保人|合同生效日(?:期)?|生效日(?:期)?|合同成立日|证件类型|证件号码|证件有效(?:期限|期)?)\s*[：:]\s*[^\s]+(?:\s+|$)/;
+  /^(?:保险合同编号|保单合同号|保单号|保险单号|投保单号|投保单印刷号|投保人姓名|投保人证件(?:类型|号码)|投保人|被保险人姓名|被保险人证件(?:类型|号码)|被保险人|被保人姓名|被保人|合同生效日(?:期)?|生效日(?:期)?|保单生效日(?:期)?|合同成立日(?:期)?|合同签发日(?:期)?|签发日(?:期)?|保单打印日(?:期)?|证件类型|证件号码|证件有效(?:期限|期)?|基本保险金额|每期保险费|首期保险费(?:合计)?|保险期间|保障期间|交费期间|交费年期|交费方式|交费频率)\s*[：:]\s*(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日?|[^\s]+)(?:\s+|$)/;
 const COMPLETE_RISK_SUFFIX_RE =
-  /(?:保险|寿险|年金|医疗|重疾|护理|意外|两全|分红型|万能型|投资连结型|计划|条款)[）)]?$/;
+  /(?:保险|寿险|年金|医疗|重疾|护理|意外|两全|分红型|万能型|投资连结型|计划|条款|医疗险|重疾险|意外险|护理险)[）)]?$/;
 const RISK_KEYWORD_RE =
-  /(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|两全保险|意外伤害保险|医疗保险|护理保险|失能收入损失保险|保险(?:[（(][^）)]*[）)])?)$/;
+  /(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|特定疾病保险|疾病保险|两全保险|意外伤害保险|意外保险|医疗保险|护理保险|失能收入损失保险|人寿保险|健康保险|综合保险|保障计划|保险计划|医疗险|重疾险|意外险|护理险|寿险|保险(?:[（(][^）)]*[）)])?)$/;
+const RISK_LEADING_TAG_RE =
+  /^(?:(?:主险|主合同|主险名称|主险产品)\s*[：:]\s*|(?:[（([【](?:主险|主合同)[）)\]】]\s*)|(?:[0-9]{1,2}\s*[、.．]\s*|[（(][0-9]{1,2}[）)]\s*|[•·▪■●◆]\s*))/;
+const RISK_TABLE_TAIL_RE =
+  /\s+(?:RMB|CNY|¥|￥|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+\.[0-9]{2}|被保险人终身|终身|一次交清|一次性交清|趸交|趸缴|年交|年缴|半年交|季交|月交|至\s*[0-9一二两三四五六七八九十]{1,3}\s*周?岁|[0-9]{1,3}\s*年期?(?:\s|$)).*$/;
+const TOC_PAGE_RE = /(?:^|\n)\s*(?:合\s*同\s*目\s*录|目\s*录)\s*(?:\n|$)/;
 
 function hasUnclosedParen(text: string): boolean {
   const opens = (text.match(/[（(]/g) || []).length;
@@ -505,9 +512,13 @@ function hasUnclosedParen(text: string): boolean {
   return opens > closes;
 }
 
+export function isTocPageText(text: string): boolean {
+  return TOC_PAGE_RE.test(text || '');
+}
+
 export function isPersonalContractPageText(text: string): boolean {
   const s = text || '';
-  if (isDemoIllustrationPageText(s)) return false;
+  if (isDemoIllustrationPageText(s) || isTocPageText(s)) return false;
   return /个\s*人\s*保\s*险\s*合\s*同/.test(s);
 }
 
@@ -520,9 +531,10 @@ export function isDemoIllustrationPageText(text: string): boolean {
 }
 
 export function hasExplicitCoverRiskLabel(lines: string[], onlyToubaoLabel = false): boolean {
+  if (isTocPageText((lines || []).join('\n'))) return false;
   const rx = onlyToubaoLabel
-    ? /(?:^|[\s|｜])投保险种(?:[：:]|\s*$)/
-    : /(?:^|[\s|｜])(?:投保险种|主险产品)(?:[：:]|\s*$)/;
+    ? /(?:^|[\s|｜【[])投保险种(?:名称)?(?:[（(][^）)]{1,6}[）)])?(?:[：:】\]]|\s*$)/
+    : /(?:^|[\s|｜【[])(?:投保险种(?:名称)?|主险产品(?:名称)?|主险名称)(?:[（(][^）)]{1,6}[）)])?(?:[：:】\]]|\s*$)/;
   for (const raw of lines || []) {
     const line = sanitizePdfText(raw);
     if (!line || /[。？！；]/.test(line)) continue;
@@ -534,17 +546,32 @@ export function hasExplicitCoverRiskLabel(lines: string[], onlyToubaoLabel = fal
 }
 
 function cleanRiskCandidateText(raw: string): string {
-  return sanitizePdfText(raw)
+  let s = sanitizePdfText(raw).replace(/^[：:\s|｜《〈]+/, '');
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = s.replace(RISK_LEADING_TAG_RE, '');
+    if (next === s) break;
+    s = next;
+  }
+  return s
     .replace(/^[：:\s|｜《〈]+/, '')
     .replace(/[。，、；.,;\s|｜》〉]+$/, '')
+    .replace(/([\u4e00-\u9fa5])\s+([（(])/g, '$1$2')
+    .replace(/([）)])\s+([\u4e00-\u9fa5])/g, '$1$2')
     .trim();
+}
+
+function extractRiskFromTableRowText(raw: string): string {
+  const s = sanitizePdfText(raw)
+    .replace(/^(?:\d{4,8}|主险|附加险)\s+/, '')
+    .replace(RISK_TABLE_TAIL_RE, '');
+  return cleanRiskCandidateText(s);
 }
 
 function isPlausibleRiskValue(text: string): boolean {
   if (!text || text.length < 4 || text.length > 80) return false;
   if (/^[0-9.%¥￥\-—/]+$/.test(text)) return false;
   if (/[：:。？！；，,]/.test(text)) return false;
-  if (RISK_PRODUCT_STOP_RE.test(text)) return false;
+  if (RISK_PRODUCT_STOP_RE.test(text) || RISK_PRODUCT_SOFT_STOP_RE.test(text)) return false;
   if (/^(?:投保人|被保险人|被保人|受益人|保险合同编号|保单号|基本保险金额|每期保险费|险种名称|投保险种|为|的|是|有|可|将|应|请|如|若|您|本|该|其|并|及|与|按|由|自|经)/.test(text)) {
     return false;
   }
@@ -552,23 +579,51 @@ function isPlausibleRiskValue(text: string): boolean {
   return /[\u4e00-\u9fa5]{2,}/.test(text);
 }
 
+function isPlausibleRiskContinuation(text: string, prev: string): boolean {
+  if (!text || text.length > 40) return false;
+  if (/^[0-9.%¥￥\-—/]+$/.test(text)) return false;
+  if (/[：:。？！；，,]/.test(text)) return false;
+  if (RISK_PRODUCT_STOP_RE.test(text) || RISK_PRODUCT_SOFT_STOP_RE.test(text)) return false;
+  if (/^(?:投保人|被保险人|被保人|受益人|保险合同编号|保单号|基本保险金额|每期保险费|险种名称|投保险种)/.test(text)) {
+    return false;
+  }
+  if (hasUnclosedParen(prev) && /^[\u4e00-\u9fa5A-Za-z0-9.·\-]{0,20}[）)]$/.test(text)) {
+    return true;
+  }
+  if (/^[）)]|^[（(][^）)]{1,20}[）)]$/.test(text)) {
+    return true;
+  }
+  if (/^(?:险|寿险|保险|年金|医疗|重疾|护理|意外|两全|计划|条款|分红型|万能型|投资连结型)(?:[（(][^）)]*[）)])?$/.test(text)) {
+    return true;
+  }
+  if (!COMPLETE_RISK_SUFFIX_RE.test(prev) && /[\u4e00-\u9fa5]/.test(text) && text.length <= 24) {
+    return true;
+  }
+  return false;
+}
+
 function joinWrappedRiskLines(rows: Array<{ text: string; gap: number }>): string[] {
   const merged: string[] = [];
   for (const row of rows) {
     const t = cleanRiskCandidateText(row.text);
-    if (!isPlausibleRiskValue(t)) continue;
+    if (!t) continue;
     if (merged.length > 0) {
       const prev = merged[merged.length - 1];
       const looksContinuation =
         hasUnclosedParen(prev) ||
         /^[）)]|^[（(][^）)]+[）)]$/.test(t) ||
-        (!COMPLETE_RISK_SUFFIX_RE.test(prev) && row.gap <= 24) ||
-        (/^保险(?:[（(][^）)]*[）)])?$/.test(t) && row.gap <= 24);
-      if (looksContinuation && (prev + t).length <= 80) {
+        (!COMPLETE_RISK_SUFFIX_RE.test(prev) && row.gap <= 28) ||
+        (/^(?:险|寿险|保险)(?:[（(][^）)]*[）)])?$/.test(t) && row.gap <= 28);
+      if (
+        looksContinuation &&
+        (isPlausibleRiskValue(t) || isPlausibleRiskContinuation(t, prev)) &&
+        (prev + t).length <= 80
+      ) {
         merged[merged.length - 1] = `${prev}${t}`;
         continue;
       }
     }
+    if (!isPlausibleRiskValue(t)) continue;
     merged.push(t);
   }
   return merged;
@@ -630,9 +685,11 @@ export function extractStackedRiskPlansFromItems(items: PdfTextItem[], options?:
 
       const onlyToubao = Boolean(options?.onlyToubaoLabel);
       const inlineRx = onlyToubao
-        ? /^投保险种\s*[：:]\s*(.+)$/
-        : /^(?:投保险种|主险产品|投保产品)\s*[：:]\s*(.+)$/;
-      const stackedRx = onlyToubao ? /^投保险种[：:]?$/ : STACKED_RISK_LABEL_RE;
+        ? /^投保险种(?:名称)?(?:[（(][^）)]{1,6}[）)])?\s*[：:]\s*(.+)$/
+        : /^(?:投保险种(?:名称)?|主险产品(?:名称)?|主险名称|投保产品|保险产品名称)(?:[（(][^）)]{1,6}[）)])?\s*[：:]\s*(.+)$/;
+      const stackedRx = onlyToubao
+        ? /^投保险种(?:名称)?(?:[（(][^）)]{1,6}[）)])?[：:]?$/
+        : STACKED_RISK_LABEL_RE;
       // Case A: Inline "投保险种：瑞众..." within the same cluster
       const inlineM = clText.match(inlineRx);
       if (inlineM?.[1]) {
@@ -662,18 +719,18 @@ export function extractStackedRiskPlansFromItems(items: PdfTextItem[], options?:
 
   if (!labelHit) return [];
 
-  // Column X lower bound: never allow left-column items (e.g. 投保人姓名/被保险人姓名) to bleed in
+  // Column X lower bound: prevent left-column bleed while tolerating centered headings over wider product names
   const minColX =
     Number.isFinite(labelHit.leftColMaxX) && labelHit.leftColMaxX < labelHit.x0
-      ? Math.max(labelHit.x0 - 24, (labelHit.leftColMaxX + labelHit.x0) / 2)
-      : labelHit.x0 - 24;
-  const maxColX = labelHit.x0 + 360;
+      ? Math.max(labelHit.leftColMaxX + 8, Math.min(labelHit.x0 - 24, (labelHit.leftColMaxX + labelHit.x0) / 2))
+      : labelHit.x0 - 80;
+  const maxColX = labelHit.x0 + 380;
 
   // Collect items strictly below the label within the same vertical column band
   const belowItems = usable.filter(
     (it) =>
       it.y < labelHit!.y - 2 &&
-      labelHit!.y - it.y <= 150 &&
+      labelHit!.y - it.y <= 180 &&
       it.x >= minColX &&
       it.x <= maxColX
   );
@@ -694,11 +751,11 @@ export function extractStackedRiskPlansFromItems(items: PdfTextItem[], options?:
   let prevY = labelHit.y;
   for (const r of belowRows) {
     const gap = prevY - r.y;
-    const maxAllowedGap = candidateRows.length === 0 ? Math.max(38, labelHit.h * 3.5) : Math.max(30, labelHit.h * 2.8);
+    const maxAllowedGap = candidateRows.length === 0 ? Math.max(64, labelHit.h * 5.0) : Math.max(32, labelHit.h * 3.0);
     if (gap > maxAllowedGap) break;
     const cleaned = cleanRiskCandidateText(r.text);
     if (!cleaned) continue;
-    if (RISK_PRODUCT_STOP_RE.test(cleaned) || /[：:]/.test(cleaned)) break;
+    if (RISK_PRODUCT_STOP_RE.test(cleaned) || RISK_PRODUCT_SOFT_STOP_RE.test(cleaned) || /[：:]/.test(cleaned)) break;
     candidateRows.push({ text: cleaned, gap });
     prevY = r.y;
   }
@@ -718,11 +775,11 @@ export function extractStackedRiskPlansFromLines(
   if (!lines || lines.length === 0) return [];
   const onlyToubao = Boolean(options?.onlyToubaoLabel);
   const labelDetectRx = onlyToubao
-    ? /(?:^|[\s|｜])投保险种(?:[：:\s]|$|[\u4e00-\u9fa5])/
-    : /(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(?:[：:\s]|$|[\u4e00-\u9fa5])/;
+    ? /(?:^|[\s|｜【[])投保险种(?:名称)?(?:[（(][^）)]{1,6}[）)])?(?:[：:\s】\]]|$|[\u4e00-\u9fa5《〈])/
+    : /(?:^|[\s|｜【[])(?:投保险种(?:名称)?|主险产品(?:名称)?|主险名称|投保产品|保险产品名称)(?:[（(][^）)]{1,6}[）)])?(?:[：:\s】\]]|$|[\u4e00-\u9fa5《〈])/;
   const inlineRx = onlyToubao
-    ? /(?:^|[\s|｜])投保险种(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{2,}))([^\n|｜]+)$/
-    : /(?:^|[\s|｜])(?:投保险种|主险产品|投保产品)(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{2,}))([^\n|｜]+)$/;
+    ? /(?:^|[\s|｜【[])投保险种(?:名称)?(?:[（(][^）)]{1,6}[）)])?(?:\s*[】\]]\s*)?(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5《〈]{2,}))([^\n|｜]+)$/
+    : /(?:^|[\s|｜【[])(?:投保险种(?:名称)?|主险产品(?:名称)?|主险名称|投保产品|保险产品名称)(?:[（(][^）)]{1,6}[）)])?(?:\s*[】\]]\s*)?(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5《〈]{2,}))([^\n|｜]+)$/;
 
   for (let i = 0; i < lines.length; i++) {
     const line = sanitizePdfText(lines[i]);
@@ -741,15 +798,18 @@ export function extractStackedRiskPlansFromLines(
       const sepIsExplicit = /[：:\s]/.test(sep);
       if (isPlausibleRiskValue(candidate) && (sepIsExplicit || COMPLETE_RISK_SUFFIX_RE.test(candidate))) {
         const rows: Array<{ text: string; gap: number }> = [{ text: candidate, gap: 12 }];
-        if (i + 1 < lines.length) {
-          const nextClean = cleanRiskCandidateText(lines[i + 1]);
+        for (let k = i + 1; k <= Math.min(i + 2, lines.length - 1); k++) {
+          const nextClean = cleanRiskCandidateText(lines[k]);
           if (
-            isPlausibleRiskValue(nextClean) &&
-            (hasUnclosedParen(candidate) ||
-              /^保险(?:[（(][^）)]*[）)])?$/.test(nextClean) ||
+            isPlausibleRiskContinuation(nextClean, rows[rows.length - 1].text) &&
+            (hasUnclosedParen(rows[rows.length - 1].text) ||
+              !COMPLETE_RISK_SUFFIX_RE.test(rows[rows.length - 1].text) ||
+              /^(?:险|寿险|保险)(?:[（(][^）)]*[）)])?$/.test(nextClean) ||
               /^[（(][^）)]+[）)]$/.test(nextClean))
           ) {
             rows.push({ text: nextClean, gap: 14 });
+          } else {
+            break;
           }
         }
         const joined = joinWrappedRiskLines(rows);
@@ -760,36 +820,58 @@ export function extractStackedRiskPlansFromLines(
     // 2. Stacked layout: 投保险种 appears at end of a two-column line or on its own line;
     //    scan following lines while skipping interleaved left-column KV lines.
     const collected: Array<{ text: string; gap: number }> = [];
-    for (let j = i + 1; j <= Math.min(i + 6, lines.length - 1); j++) {
+    for (let j = i + 1; j <= Math.min(i + 14, lines.length - 1); j++) {
       const rawNext = sanitizePdfText(lines[j]);
       if (!rawNext) continue;
-      if (RISK_PRODUCT_STOP_RE.test(rawNext)) break;
 
-      // Handle two-column same-Y merge like "投保人姓名： 陈一 瑞众福临门（少儿3.0版）年金保险（分红型）"
+      // Handle two-column same-Y merge FIRST before stop-word checks
       if (LEFT_COL_KV_PREFIX_RE.test(rawNext)) {
         const stripped = cleanRiskCandidateText(rawNext.replace(LEFT_COL_KV_PREFIX_RE, ''));
         if (
-          isPlausibleRiskValue(stripped) &&
-          (collected.length > 0 || RISK_KEYWORD_RE.test(stripped) || stripped.length >= 6)
+          stripped &&
+          ((isPlausibleRiskValue(stripped) &&
+            (collected.length > 0 || RISK_KEYWORD_RE.test(stripped) || stripped.length >= 6)) ||
+            (collected.length > 0 &&
+              isPlausibleRiskContinuation(stripped, collected[collected.length - 1].text)))
         ) {
           collected.push({ text: stripped, gap: 16 });
         }
         continue;
       }
-      if (/[：:]/.test(rawNext)) {
+      if (RISK_PRODUCT_STOP_RE.test(rawNext)) break;
+      if (RISK_PRODUCT_SOFT_STOP_RE.test(rawNext)) {
         if (collected.length > 0) break;
         continue;
       }
-      if (isPlausibleRiskValue(rawNext)) {
-        collected.push({ text: rawNext, gap: 16 });
-        const nextPeek = j + 1 < lines.length ? sanitizePdfText(lines[j + 1]) : '';
-        const nextIsRiskCont =
-          /^[）)]|^[（(][^）)]+[）)]$/.test(nextPeek) ||
-          RISK_KEYWORD_RE.test(nextPeek) ||
-          /^保险(?:[（(][^）)]*[）)])?$/.test(nextPeek);
+      let cleanedNext = cleanRiskCandidateText(rawNext);
+      if (/[：:]/.test(cleanedNext)) {
+        if (collected.length > 0) break;
+        continue;
+      }
+      if (!isPlausibleRiskValue(cleanedNext) && RISK_TABLE_TAIL_RE.test(rawNext)) {
+        const tableCand = extractRiskFromTableRowText(rawNext);
         if (
-          COMPLETE_RISK_SUFFIX_RE.test(rawNext) &&
-          !hasUnclosedParen(rawNext) &&
+          isPlausibleRiskValue(tableCand) &&
+          (RISK_KEYWORD_RE.test(tableCand) || COMPLETE_RISK_SUFFIX_RE.test(tableCand))
+        ) {
+          cleanedNext = tableCand;
+        }
+      }
+      if (
+        isPlausibleRiskValue(cleanedNext) ||
+        (collected.length > 0 &&
+          isPlausibleRiskContinuation(cleanedNext, collected[collected.length - 1].text))
+      ) {
+        collected.push({ text: cleanedNext, gap: 16 });
+        const nextPeek = j + 1 < lines.length ? cleanRiskCandidateText(lines[j + 1]) : '';
+        const nextIsRiskCont =
+          Boolean(nextPeek) &&
+          (isPlausibleRiskContinuation(nextPeek, collected[collected.length - 1].text) ||
+            RISK_KEYWORD_RE.test(nextPeek));
+        const combinedSoFar = collected.map((c) => c.text).join('');
+        if (
+          COMPLETE_RISK_SUFFIX_RE.test(combinedSoFar) &&
+          !hasUnclosedParen(combinedSoFar) &&
           !nextIsRiskCont
         ) {
           break;

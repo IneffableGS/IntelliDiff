@@ -37,6 +37,8 @@ import {
   VerifyEngineSource,
   VisionPageRecognitionResult,
 } from './types/contract';
+import { useLiveNow } from './hooks/useLiveNow';
+import { computeTaskElapsedMs, formatTaskDuration } from './utils/taskDuration';
 import { PdfSlotProgress, ThreeWayUploadPanel } from './components/ThreeWayUploadPanel';
 import {
   COMPARE_NEW_PATH,
@@ -300,7 +302,7 @@ export default function App() {
   const [engineTask, setEngineTask] = useState<PdfCompareTask | null>(null);
   const [enginePhase, setEnginePhase] = useState<'idle' | 'running' | 'succeeded' | 'failed'>('idle');
   const [engineError, setEngineError] = useState<string | null>(null);
-  const [engineElapsedSec, setEngineElapsedSec] = useState<number>(0);
+  const [engineStartedAtIso, setEngineStartedAtIso] = useState<string | null>(null);
   const [engineProgressText, setEngineProgressText] = useState<string>('');
   const [engineProgress, setEngineProgress] = useState<PdfCompareProgress | null>(null);
   const [selectedDocumentType, setSelectedDocumentType] = useState<DocumentTypeOption>('auto');
@@ -739,7 +741,7 @@ export default function App() {
       setEngineTask(null);
       setEnginePhase('idle');
       setEngineError(null);
-      setEngineElapsedSec(0);
+      setEngineStartedAtIso(null);
       setEngineProgressText('');
       setEngineProgress(null);
       setVerifySettled(false);
@@ -750,11 +752,11 @@ export default function App() {
     engineToken.current = token;
     setEnginePhase('running');
     setEngineError(null);
-    setEngineElapsedSec(0);
     setEngineProgressText('正在提交全量比对任务...');
     setCompareDurationMs(null);
     const startedAt = performance.now();
     const submitStartedIso = new Date().toISOString();
+    setEngineStartedAtIso(submitStartedIso);
     const oldKb = Math.max(1, Math.round(oldFile.size / 1024));
     const newKb = Math.max(1, Math.round(newFile.size / 1024));
     const initialSubmitStep: PdfCompareProgressStep = {
@@ -782,6 +784,9 @@ export default function App() {
     let submitDoneStep: PdfCompareProgressStep | null = null;
     const syncBackendProgress = (task: PdfCompareTask) => {
       const nowIso = new Date().toISOString();
+      if (task.createdAt) {
+        setEngineStartedAtIso(task.createdAt);
+      }
       if (!submitDoneStep) {
         submitDoneStep = {
           ...initialSubmitStep,
@@ -837,16 +842,17 @@ export default function App() {
     let activeTaskId: string | null = null;
     let settled = false;
     let pollTimer: number | null = null;
-    const elapsedTimer = window.setInterval(() => {
-      if (active && !settled) {
-        setEngineElapsedSec(Math.max(0, Math.floor((performance.now() - startedAt) / 1000)));
-      }
-    }, 1000);
 
     const finalizeTask = (task: PdfCompareTask) => {
       settled = true;
-      window.clearInterval(elapsedTimer);
-      setCompareDurationMs(Math.max(1, Math.round(performance.now() - startedAt)));
+      const authoritativeMs =
+        computeTaskElapsedMs({
+          status: task.status,
+          createdAt: task.createdAt,
+          finishedAt: task.finishedAt,
+          durationMs: task.durationMs,
+        }) ?? Math.max(1, Math.round(performance.now() - startedAt));
+      setCompareDurationMs(authoritativeMs);
       setEngineTask(task);
       const ok = task.status === 'succeeded';
       setEnginePhase(ok ? 'succeeded' : 'failed');
@@ -862,7 +868,7 @@ export default function App() {
               ...last,
               status: 'failed',
               message: failMsg,
-              finishedAt: new Date().toISOString(),
+              finishedAt: task.finishedAt || new Date().toISOString(),
             };
           }
           return { ...prev, message: failMsg, steps: prevSteps };
@@ -876,7 +882,6 @@ export default function App() {
 
     const failRun = (message: string) => {
       settled = true;
-      window.clearInterval(elapsedTimer);
       setCompareDurationMs(Math.max(1, Math.round(performance.now() - startedAt)));
       setEnginePhase('failed');
       setEngineTask(null);
@@ -959,7 +964,6 @@ export default function App() {
 
     return () => {
       active = false;
-      window.clearInterval(elapsedTimer);
       if (pollTimer !== null) {
         window.clearTimeout(pollTimer);
       }
@@ -1843,6 +1847,23 @@ export default function App() {
     return { group: resolved.domainLabel, title: resolved.itemLabel };
   })();
 
+  const liveCompareNowMs = useLiveNow(enginePhase === 'running', 1000);
+  const effectiveCompareDurationMs = useMemo(() => {
+    if (enginePhase === 'running') {
+      return computeTaskElapsedMs({
+        status: 'running',
+        startedAt: engineTask?.createdAt || engineStartedAtIso || engineProgress?.startedAt,
+        nowMs: liveCompareNowMs,
+      });
+    }
+    return computeTaskElapsedMs({
+      status: engineTask?.status || enginePhase,
+      createdAt: engineTask?.createdAt || engineStartedAtIso,
+      finishedAt: engineTask?.finishedAt,
+      durationMs: engineTask?.durationMs ?? compareDurationMs,
+    });
+  }, [enginePhase, engineTask, engineStartedAtIso, engineProgress?.startedAt, compareDurationMs, liveCompareNowMs]);
+
   const multiFormatDurationMs =
     typeof multiFormatResult?.summary?.elapsedMs === 'number'
       ? multiFormatResult.summary.elapsedMs
@@ -1857,9 +1878,7 @@ export default function App() {
               : '就绪 · 上传基准与目标文件或加载内置示例',
             durationText:
               multiFormatDurationMs != null
-                ? multiFormatDurationMs >= 1000
-                  ? `${(multiFormatDurationMs / 1000).toFixed(2)}s`
-                  : `${multiFormatDurationMs}ms`
+                ? formatTaskDuration(multiFormatDurationMs, { live: false })
                 : undefined,
           }
         : {
@@ -1879,10 +1898,8 @@ export default function App() {
                       ? '文档已加载，等待双版比对'
                       : '就绪 · 等待上传基准与目标文档',
             durationText:
-              compareDurationMs != null
-                ? compareDurationMs >= 1000
-                  ? `${(compareDurationMs / 1000).toFixed(1)}s`
-                  : `${compareDurationMs}ms`
+              effectiveCompareDurationMs != null
+                ? formatTaskDuration(effectiveCompareDurationMs, { live: enginePhase === 'running' })
                 : undefined,
           }
       : null;
@@ -2023,18 +2040,12 @@ export default function App() {
                 )
               : 0;
 
-          const durationLabel = (() => {
-            if (compareDurationMs == null) return enginePhase === 'running' ? '比对中…' : '—';
-            if (compareDurationMs >= 60000) {
-              const total = Math.round(compareDurationMs / 1000);
-              const minutes = Math.floor(total / 60);
-              const seconds = total % 60;
-              return `${minutes}m ${seconds}s`;
-            }
-            return compareDurationMs >= 1000
-              ? `${(compareDurationMs / 1000).toFixed(1)}s`
-              : `${compareDurationMs}ms`;
-          })();
+          const durationLabel =
+            enginePhase === 'running'
+              ? effectiveCompareDurationMs != null
+                ? `已用时 ${formatTaskDuration(effectiveCompareDurationMs, { live: true })}`
+                : '比对中…'
+              : formatTaskDuration(effectiveCompareDurationMs, { live: false });
           const verifyDone = verifySettled && !ocrInProgress.active;
           const scrollTo = (id: string) => {
             document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2312,7 +2323,7 @@ export default function App() {
                   engineTask={effectiveEngineTask}
                   enginePhase={enginePhase}
                   engineError={engineError}
-                  engineElapsedSec={engineElapsedSec}
+                  engineElapsedMs={effectiveCompareDurationMs}
                   engineProgressText={engineProgressText}
                   engineProgress={engineProgress}
                   modelPlatformConfigured={modelPlatformConfigured}

@@ -26,8 +26,15 @@ def _is_admin_principal(request: Request) -> bool:
 def get_report_push_recipients(
     request: Request,
     session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
-    return {"data": list_push_recipients(session, is_admin=_is_admin_principal(request))}
+    return {
+        "data": list_push_recipients(
+            session,
+            is_admin=_is_admin_principal(request),
+            settings=settings,
+        )
+    }
 
 
 @router.get("")
@@ -47,6 +54,7 @@ def create_report_push(
     settings: Settings = Depends(get_settings),
 ) -> dict:
     raw_extra = body.get("extraEmails")
+    raw_push_emails = body.get("pushEmails")
     result = push_comparison_reports(
         session,
         settings,
@@ -54,6 +62,7 @@ def create_report_push(
         report_ids=list(body.get("reportIds") or []),
         target_roles=list(body.get("targetRoles") or []),
         target_usernames=list(body.get("targetUsernames") or []),
+        push_emails=list(raw_push_emails) if isinstance(raw_push_emails, list) else None,
         extra_emails=raw_extra,
         is_admin=_is_admin_principal(request),
         report_format=body.get("reportFormat"),

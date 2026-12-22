@@ -77,6 +77,15 @@ const ROLE_SHORT_LABELS: Record<string, string> = {
   reviewer: '复核员',
   auditor: '审计员',
   viewer: '只读用户',
+  push_email: '推送邮箱',
+};
+
+const REPORT_FORMAT_LABELS: Record<string, string> = {
+  html: 'HTML',
+  json: 'JSON',
+  none: '无',
+  summary: '无',
+  markdown: 'Markdown',
 };
 
 function formatDateTime(iso: string | null): string {
@@ -97,9 +106,9 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
   const [selectedReportIds, setSelectedReportIds] = useState<string[]>([]);
   const [selectedRoles, setSelectedRoles] = useState<NavRole[]>([]);
   const [selectedUsernames, setSelectedUsernames] = useState<string[]>([]);
-  const [reportFormat, setReportFormat] = useState<string>(
-    reportType === 'verification_record' ? 'html' : 'json'
-  );
+  const [selectedPushEmails, setSelectedPushEmails] = useState<string[]>([]);
+  const [configuredPushEmails, setConfiguredPushEmails] = useState<string[]>([]);
+  const [reportFormat, setReportFormat] = useState<string>('html');
   const [customSubject, setCustomSubject] = useState('');
   const [note, setNote] = useState('');
   const [userSearch, setUserSearch] = useState('');
@@ -123,8 +132,9 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
     setSuccessMsg(null);
     setCustomSubject('');
     setNote('');
+    setSelectedPushEmails([]);
     setExtraEmailsInput('');
-    setReportFormat(reportType === 'verification_record' ? 'html' : 'json');
+    setReportFormat('html');
     const validAvailable = new Set(availableReports.map((r) => r.id));
     const initial = initialSelectedIds.filter((id) => validAvailable.has(id));
     setSelectedReportIds(
@@ -140,6 +150,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
         data?: {
           users?: PushRecipientUser[];
           roles?: PushRecipientRole[];
+          configuredPushEmails?: string[];
           canUseExtraEmails?: boolean;
           allowedExtraEmailDomain?: string;
         };
@@ -151,6 +162,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
       }
       setUsers(data?.data?.users ?? []);
       setRoles(data?.data?.roles ?? []);
+      setConfiguredPushEmails(data?.data?.configuredPushEmails ?? []);
       setCanUseExtraEmails(Boolean(data?.data?.canUseExtraEmails));
       if (data?.data?.allowedExtraEmailDomain) {
         setAllowedExtraDomain(data.data.allowedExtraEmailDomain);
@@ -242,20 +254,33 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
         }
       }
     }
+    for (const em of selectedPushEmails) {
+      const key = em.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push({
+          username: '推送邮箱',
+          email: key,
+          role: 'viewer',
+          roleLabel: '已配置推送邮箱',
+          orgName: '已配置推送邮箱',
+        });
+      }
+    }
     for (const em of parsedExtraEmails.valid) {
       if (!seen.has(em)) {
         seen.add(em);
         list.push({
-          username: '临时邮箱',
+          username: '推送邮箱',
           email: em,
           role: 'viewer',
-          roleLabel: '临时企业邮箱',
-          orgName: '企业邮箱（临时）',
+          roleLabel: '指定推送邮箱',
+          orgName: '指定推送邮箱',
         });
       }
     }
     return list;
-  }, [users, selectedRoles, selectedUsernames, parsedExtraEmails.valid]);
+  }, [users, selectedRoles, selectedUsernames, selectedPushEmails, parsedExtraEmails.valid]);
 
   const toggleReport = (id: string) => {
     setSelectedReportIds((prev) =>
@@ -275,6 +300,12 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
     );
   };
 
+  const togglePushEmail = (email: string) => {
+    setSelectedPushEmails((prev) =>
+      prev.includes(email) ? prev.filter((x) => x !== email) : [...prev, email]
+    );
+  };
+
   const handleSubmitPush = async () => {
     setError(null);
     setSuccessMsg(null);
@@ -284,20 +315,21 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
     }
     if (parsedExtraEmails.invalid.length > 0) {
       setError(
-        `仅支持企业邮箱（${allowedExtraDomain}）临时推送，以下地址无效或非企业域名：${parsedExtraEmails.invalid.join('、')}`
+        `仅支持企业邮箱（${allowedExtraDomain}）推送，以下地址无效或非企业域名：${parsedExtraEmails.invalid.join('、')}`
       );
       return;
     }
-    if (selectedRoles.length === 0 && selectedUsernames.length === 0 && parsedExtraEmails.valid.length === 0) {
-      setError(
-        canUseExtraEmails
-          ? '请至少选择一个目标角色、指定接收人员或填写临时企业邮箱'
-          : '请至少选择一个目标角色或指定接收人员'
-      );
+    if (
+      selectedRoles.length === 0 &&
+      selectedUsernames.length === 0 &&
+      selectedPushEmails.length === 0 &&
+      parsedExtraEmails.valid.length === 0
+    ) {
+      setError('请至少选择一个目标角色、指定接收人员或推送邮箱');
       return;
     }
     if (resolvedRecipients.length === 0) {
-      setError('所选角色或人员下暂无已绑定有效邮箱的启用账号');
+      setError('所选角色、人员或推送邮箱下暂无有效收件地址');
       return;
     }
     setSubmitting(true);
@@ -313,6 +345,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
           reportIds: selectedReportIds,
           targetRoles: selectedRoles,
           targetUsernames: selectedUsernames,
+          pushEmails: selectedPushEmails.length > 0 ? selectedPushEmails : undefined,
           extraEmails: canUseExtraEmails && parsedExtraEmails.valid.length > 0 ? parsedExtraEmails.valid : undefined,
           reportFormat,
           subject: customSubject.trim() || undefined,
@@ -326,7 +359,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
       }
       const rptCnt = data?.data?.reportCount ?? selectedReportIds.length;
       const recCnt = data?.data?.recipientCount ?? resolvedRecipients.length;
-      setSuccessMsg(`已成功将 ${rptCnt} 份对比报告推送至 ${recCnt} 位接收人的绑定邮箱`);
+      setSuccessMsg(`已成功将 ${rptCnt} 份对比报告推送至 ${recCnt} 个收件邮箱`);
       void loadHistory();
     } catch {
       setError('网络异常，对比报告推送未完成');
@@ -337,17 +370,11 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
 
   if (!open) return null;
 
-  const formatOptions =
-    reportType === 'verification_record'
-      ? [
-          { value: 'html', label: 'HTML 离线对比报告（推荐）' },
-          { value: 'markdown', label: 'Markdown 对比报告' },
-          { value: 'summary', label: '仅发送邮件摘要正文（无附件）' },
-        ]
-      : [
-          { value: 'json', label: '附带批次标准 JSON 源报告' },
-          { value: 'summary', label: '仅发送批次汇总正文（无附件）' },
-        ];
+  const formatOptions = [
+    { value: 'html', label: 'HTML（离线对比报告）' },
+    { value: 'json', label: 'JSON（标准源数据报告）' },
+    { value: 'none', label: '无（仅发送邮件摘要正文）' },
+  ];
 
   return createPortal(
     <div
@@ -618,47 +645,105 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
                 </div>
               </section>
 
-              {/* Step 3b: Admin-only temporary corporate emails */}
-              {canUseExtraEmails && (
-                <section className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h4 className="text-[13px] font-semibold text-ink-900 flex items-center gap-1.5">
-                      <Mail className="w-3.5 h-3.5 text-brand-600" />
-                      <span>临时企业邮箱（仅管理员可用，仅限 {allowedExtraDomain}）</span>
-                    </h4>
-                    <span className="wb-meta text-[11.5px]">支持逗号 / 分号 / 换行分隔，自动去重</span>
-                  </div>
-                  <textarea
-                    value={extraEmailsInput}
-                    onChange={(e) => setExtraEmailsInput(e.target.value)}
-                    rows={2}
-                    placeholder={`例如：zhangsan${allowedExtraDomain}, lisi${allowedExtraDomain}`}
-                    className={`wb-input w-full text-[12.5px] wb-mono py-2 ${
-                      parsedExtraEmails.invalid.length > 0 ? 'border-danger focus:border-danger' : ''
-                    }`}
-                  />
-                  {parsedExtraEmails.invalid.length > 0 && (
-                    <p className="text-[12px] text-danger flex items-center gap-1">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        仅支持 {allowedExtraDomain} 企业邮箱，以下地址无效或非企业域名：
-                        {parsedExtraEmails.invalid.join('、')}
-                      </span>
-                    </p>
+              {/* Step 4: Configured Push Emails + Admin-only Additional Push Emails */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h4 className="text-[13px] font-semibold text-ink-900 flex items-center gap-1.5">
+                    <Mail className="w-3.5 h-3.5 text-brand-600" />
+                    <span>
+                      4. 推送邮箱（已配置 {configuredPushEmails.length} 个
+                      {selectedPushEmails.length > 0 ? `，已选 ${selectedPushEmails.length} 个` : ''}）
+                    </span>
+                  </h4>
+                  {configuredPushEmails.length > 0 && (
+                    <div className="flex items-center gap-2 text-[12px]">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPushEmails([...configuredPushEmails])}
+                        className="text-brand-700 hover:underline"
+                      >
+                        全选
+                      </button>
+                      <span className="text-ink-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPushEmails([])}
+                        className="text-ink-500 hover:underline"
+                      >
+                        清空
+                      </button>
+                    </div>
                   )}
-                </section>
-              )}
+                </div>
+
+                {configuredPushEmails.length === 0 ? (
+                  <div className="px-3 py-2.5 border border-border-strong/75 bg-white/70 wb-meta text-[12px]">
+                    尚未配置常用推送邮箱，可在「系统设置 → 告警与通知 → 报告推送邮箱」中预先添加。
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2 p-2.5 border border-border-strong/75 bg-white/80">
+                    {configuredPushEmails.map((em) => {
+                      const checked = selectedPushEmails.includes(em);
+                      return (
+                        <label
+                          key={em}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 border text-[12px] cursor-pointer transition-colors ${
+                            checked
+                              ? 'border-brand-600 bg-brand-50/75 text-brand-800'
+                              : 'border-border-strong bg-white hover:bg-surface-2/60 text-ink-800'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePushEmail(em)}
+                            className="shrink-0"
+                          />
+                          <span className="wb-mono">{em}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {canUseExtraEmails && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="wb-meta text-[12px] font-medium text-ink-800">
+                        补充推送邮箱（仅管理员可用，仅限 {allowedExtraDomain}）
+                      </span>
+                      <span className="wb-meta text-[11.5px]">支持逗号 / 分号 / 换行分隔，自动去重</span>
+                    </div>
+                    <textarea
+                      value={extraEmailsInput}
+                      onChange={(e) => setExtraEmailsInput(e.target.value)}
+                      rows={2}
+                      placeholder={`例如：zhangsan${allowedExtraDomain}, lisi${allowedExtraDomain}`}
+                      className={`wb-input w-full text-[12.5px] wb-mono py-2 ${
+                        parsedExtraEmails.invalid.length > 0 ? 'border-danger focus:border-danger' : ''
+                      }`}
+                    />
+                    {parsedExtraEmails.invalid.length > 0 && (
+                      <p className="text-[12px] text-danger flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          仅支持 {allowedExtraDomain} 企业邮箱，以下地址无效或非企业域名：
+                          {parsedExtraEmails.invalid.join('、')}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                )}
+              </section>
 
               {/* Resolved Recipients Preview */}
               <section className="border border-brand-600/20 bg-brand-50/40 px-3.5 py-2.5 space-y-1.5">
                 <div className="text-[12.5px] font-semibold text-ink-900">
-                  实际推送收件人预览（共 {resolvedRecipients.length} 人，按邮箱自动去重）
+                  实际推送收件人预览（共 {resolvedRecipients.length} 个邮箱，自动去重）
                 </div>
                 {resolvedRecipients.length === 0 ? (
                   <p className="wb-meta text-[12px]">
-                    {canUseExtraEmails
-                      ? `请在上方勾选至少一个角色、接收人员，或填写 ${allowedExtraDomain} 临时企业邮箱。`
-                      : '请在上方勾选至少一个角色或接收人员。'}
+                    请在上方勾选至少一个角色、接收人员或推送邮箱。
                   </p>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
@@ -678,7 +763,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
               {/* Step 4: Format, Subject & Note */}
               <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block space-y-1">
-                  <span className="wb-meta text-[12px]">附件与推送格式</span>
+                  <span className="wb-meta text-[12px]">附件文件格式</span>
                   <select
                     value={reportFormat}
                     onChange={(e) => setReportFormat(e.target.value)}
@@ -761,7 +846,9 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
                     </div>
                     <div className="wb-meta text-[11.5px] flex flex-wrap gap-x-3">
                       <span>操作人：{log.operator}</span>
-                      <span>格式：{log.reportFormat}</span>
+                      <span>
+                        附件格式：{REPORT_FORMAT_LABELS[log.reportFormat] || log.reportFormat}
+                      </span>
                       {log.targetRoles.length > 0 && (
                         <span>
                           目标角色：
@@ -783,7 +870,7 @@ export const ReportPushModal: React.FC<ReportPushModalProps> = ({
         <div className="px-5 py-3 border-t border-border-strong/75 bg-surface-0/35 flex items-center justify-between gap-3">
           <span className="wb-meta text-[12px]">
             {activeTab === 'compose'
-              ? `已选 ${selectedReportIds.length} 份报告 · 将推送至 ${resolvedRecipients.length} 个绑定邮箱`
+              ? `已选 ${selectedReportIds.length} 份报告 · 将推送至 ${resolvedRecipients.length} 个收件邮箱`
               : `共展示最近 ${logs.length} 条推送记录`}
           </span>
           <div className="flex items-center gap-2">

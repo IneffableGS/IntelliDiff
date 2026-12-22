@@ -334,6 +334,15 @@ PREPARE stmt_ws_si FROM @ws_si_sql;
 EXECUTE stmt_ws_si;
 DEALLOCATE PREPARE stmt_ws_si;
 
+-- 将仍处于旧版默认（每天 08:00 起每小时一次）的配置行平滑升级为每日 11:30、16:30 两次
+UPDATE workbench_settings
+SET schedule_time = '11:30,16:30',
+    schedule_interval_minutes = 1440,
+    updated_at = UTC_TIMESTAMP()
+WHERE id = 'default'
+  AND schedule_time = '08:00'
+  AND schedule_interval_minutes = 60;
+
 -- 7. 同步 alembic_version（仅在表为空或处于 20261217_0009 之前时更新，避免覆盖 20261222_0010 / 20261222_0011）
 CREATE TABLE IF NOT EXISTS alembic_version (
   version_num VARCHAR(32) NOT NULL,

@@ -14,6 +14,8 @@ import { DocumentTypeOption, PdfBBoxPct, PdfCompareDiff, PdfCompareProgress, Pdf
 import { AnnotatedPdfCompareDiff } from '../utils/ignoreRules';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import { apiUrl } from '../utils/api';
+import { useLiveNow } from '../hooks/useLiveNow';
+import { computeTaskElapsedMs, formatTaskDuration } from '../utils/taskDuration';
 import {
   DOCUMENT_TYPE_LABELS,
   filterSidebarEngineDiffs,
@@ -337,6 +339,7 @@ interface RealPdfDualViewerProps {
   engineTask?: PdfCompareTask | null;
   enginePhase?: 'idle' | 'running' | 'succeeded' | 'failed';
   engineError?: string | null;
+  engineElapsedMs?: number | null;
   engineElapsedSec?: number;
   engineProgressText?: string;
   engineProgress?: PdfCompareProgress | null;
@@ -484,6 +487,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   engineTask = null,
   enginePhase = 'idle',
   engineError = null,
+  engineElapsedMs = null,
   engineElapsedSec = 0,
   engineProgressText = '',
   engineProgress = null,
@@ -508,6 +512,17 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   verifyDone = false,
 }) => {
   const isGenericPdf = !isBusinessVerifyMode(workspaceMode);
+  const liveClockMs = useLiveNow(enginePhase === 'running', 1000);
+  const resolvedHeaderElapsedMs =
+    engineElapsedMs != null
+      ? engineElapsedMs
+      : engineElapsedSec > 0
+        ? engineElapsedSec * 1000
+        : null;
+  const headerElapsedLabel =
+    resolvedHeaderElapsedMs != null && resolvedHeaderElapsedMs >= 0
+      ? formatTaskDuration(resolvedHeaderElapsedMs, { live: enginePhase === 'running' })
+      : null;
   const [onlyChangedPages, setOnlyChangedPages] = useState(false);
   const [matrixFilter, setMatrixFilter] = useState<'ALL' | 'DIFF' | 'EXEMPTED'>('ALL');
   const [matrixQuery, setMatrixQuery] = useState('');
@@ -1341,7 +1356,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                           {typeof engineProgress?.percent === 'number' && engineProgress.percent > 0 && (
                             <span className="text-brand-700 font-semibold">{engineProgress.percent}%</span>
                           )}
-                          {engineElapsedSec > 0 && <span>{engineElapsedSec}s</span>}
+                          {headerElapsedLabel && <span>{headerElapsedLabel}</span>}
                         </div>
                       </div>
                       <p className="text-[12.5px] text-ink-700 leading-relaxed break-words">
@@ -1379,11 +1394,17 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                       ).map((step, idx) => {
                         const isDone = step.status === 'completed';
                         const isFail = step.status === 'failed';
+                        const isStepRunning = !isDone && !isFail && enginePhase === 'running';
+                        const stepMs = computeTaskElapsedMs({
+                          status: isStepRunning ? 'running' : step.status,
+                          startedAt: step.startedAt,
+                          finishedAt: step.finishedAt,
+                          durationMs: step.elapsedMs,
+                          nowMs: liveClockMs,
+                        });
                         const elapsedLabel =
-                          typeof step.elapsedMs === 'number' && step.elapsedMs > 0
-                            ? step.elapsedMs >= 1000
-                              ? `${(step.elapsedMs / 1000).toFixed(1)}s`
-                              : `${Math.round(step.elapsedMs)}ms`
+                          stepMs != null && (isStepRunning || stepMs > 0)
+                            ? formatTaskDuration(stepMs, { live: isStepRunning })
                             : null;
                         const priorUpdates = (step.updates || []).filter(
                           (u) => u && u !== step.message

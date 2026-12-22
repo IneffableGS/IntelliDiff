@@ -20,6 +20,7 @@ import {
   StageTimingsMs,
 } from '../types/pdfCompare';
 import { GlassRadioGroup } from './GlassRadioGroup';
+import { formatTaskDuration } from '../utils/taskDuration';
 
 type ObsTab = 'overview' | 'calls' | 'timeline';
 
@@ -132,9 +133,7 @@ function formatTime(iso: string | undefined): string {
 }
 
 function formatMs(ms: number | undefined | null): string {
-  if (typeof ms !== 'number' || Number.isNaN(ms)) return '—';
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s (${Math.round(ms)} ms)`;
-  return `${Math.round(ms)} ms`;
+  return formatTaskDuration(ms, { live: false });
 }
 
 function renderAdoptionBadge(adopted: boolean | null | undefined, status?: string): React.ReactNode {

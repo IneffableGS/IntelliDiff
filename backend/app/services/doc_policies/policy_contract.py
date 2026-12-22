@@ -1270,21 +1270,41 @@ def extract_policy_field_from_pages(
 
 _RISK_STOP_RE = re.compile(
     r"签章|有限责任公司|股份有限公司|保单验真|时空保单|合同目录|本栏以下空白|以下空白|"
-    r"特别约定|基本保险金额|每期保险费|首期保险费|保险期间|保障期间|交费期间|交费年期|"
-    r"交费方式|交费频率|投保人声明|客户须知|温馨提示"
+    r"特别约定|投保人声明|客户须知|温馨提示"
+)
+_RISK_SOFT_STOP_RE = re.compile(
+    r"基本保险金额|每期保险费|首期保险费|保险期间|保障期间|交费期间|交费年期|"
+    r"交费方式|交费频率"
 )
 _LEFT_COL_KV_PREFIX_RE = re.compile(
-    r"^(?:保险合同编号|保单合同号|保单号|投保单号|投保单印刷号|投保人姓名|投保人|"
-    r"被保险人姓名|被保险人|被保人|合同生效日(?:期)?|生效日(?:期)?|合同成立日|"
-    r"证件类型|证件号码|证件有效(?:期限|期)?)\s*[：:]\s*[^\s]+(?:\s+|$)"
+    r"^(?:保险合同编号|保单合同号|保单号|保险单号|投保单号|投保单印刷号|投保人姓名|"
+    r"投保人证件(?:类型|号码)|投保人|被保险人姓名|被保险人证件(?:类型|号码)|被保险人|"
+    r"被保人姓名|被保人|合同生效日(?:期)?|生效日(?:期)?|保单生效日(?:期)?|合同成立日(?:期)?|"
+    r"合同签发日(?:期)?|签发日(?:期)?|保单打印日(?:期)?|证件类型|证件号码|"
+    r"证件有效(?:期限|期)?|基本保险金额|每期保险费|首期保险费(?:合计)?|保险期间|"
+    r"保障期间|交费期间|交费年期|交费方式|交费频率)\s*[：:]\s*"
+    r"(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日?|[^\s]+)(?:\s+|$)"
 )
 _COMPLETE_RISK_SUFFIX_RE = re.compile(
-    r"(?:保险|寿险|年金|医疗|重疾|护理|意外|两全|分红型|万能型|投资连结型|计划|条款)[）)]?$"
+    r"(?:保险|寿险|年金|医疗|重疾|护理|意外|两全|分红型|万能型|投资连结型|计划|条款|医疗险|重疾险|意外险|护理险)[）)]?$"
 )
 _RISK_KEYWORD_RE = re.compile(
-    r"(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|两全保险|意外伤害保险|"
-    r"医疗保险|护理保险|失能收入损失保险|保险(?:[（(][^）)]*[）)])?)$"
+    r"(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|特定疾病保险|疾病保险|"
+    r"两全保险|意外伤害保险|意外保险|医疗保险|护理保险|失能收入损失保险|人寿保险|"
+    r"健康保险|综合保险|保障计划|保险计划|医疗险|重疾险|意外险|护理险|寿险|"
+    r"保险(?:[（(][^）)]*[）)])?)$"
 )
+_RISK_LEADING_TAG_RE = re.compile(
+    r"^(?:(?:主险|主合同|主险名称|主险产品)\s*[：:]\s*|"
+    r"(?:[（(\[【](?:主险|主合同)[）)\]】]\s*)|"
+    r"(?:[0-9]{1,2}\s*[、.．]\s*|[（(][0-9]{1,2}[）)]\s*|[•·▪■●◆]\s*))"
+)
+_RISK_TABLE_TAIL_RE = re.compile(
+    r"\s+(?:RMB|CNY|¥|￥|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+\.[0-9]{2}|"
+    r"被保险人终身|终身|一次交清|一次性交清|趸交|趸缴|年交|年缴|半年交|季交|月交|"
+    r"至\s*[0-9一二两三四五六七八九十]{1,3}\s*周?岁|[0-9]{1,3}\s*年期?(?:\s|$)).*$"
+)
+_TOC_PAGE_RE = re.compile(r"(?:^|\n)\s*(?:合\s*同\s*目\s*录|目\s*录)\s*(?:\n|$)")
 
 
 def _has_unclosed_paren(text: str) -> bool:
@@ -1298,7 +1318,7 @@ _CONTRACT_HEADER_ANCHOR_RE = re.compile(
     r"个人保险合同|保险合同编号|保单合同号"
 )
 _EXPLICIT_COVER_RISK_LABEL_RE = re.compile(
-    r"(?:^|[\s|｜])(?:投保险种|主险产品)(?:[：:]|\s*$)"
+    r"(?:^|[\s|｜【\[])(?:投保险种(?:名称)?|主险产品(?:名称)?|主险名称)(?:[（(][^）)]{1,6}[）)])?(?:[：:】\]]|\s*$)"
 )
 
 
@@ -1309,11 +1329,30 @@ def _is_demo_illustration_page(text: str) -> bool:
     )
 
 
+def _is_toc_page(text: str) -> bool:
+    return bool(_TOC_PAGE_RE.search(text or ""))
+
+
 def _clean_risk_candidate(raw: str) -> str:
     s = _normalize_spaced_cjk_line(raw)
     s = re.sub(r"^[：:\s|｜《〈]+", "", s)
+    for _ in range(3):
+        next_s = _RISK_LEADING_TAG_RE.sub("", s)
+        if next_s == s:
+            break
+        s = next_s
+    s = re.sub(r"^[：:\s|｜《〈]+", "", s)
     s = re.sub(r"[。，、；.,;\s|｜》〉]+$", "", s)
+    s = re.sub(r"([\u4e00-\u9fa5])\s+([（(])", r"\1\2", s)
+    s = re.sub(r"([）)])\s+([\u4e00-\u9fa5])", r"\1\2", s)
     return s.strip()
+
+
+def _extract_risk_from_table_row(raw: str) -> str:
+    s = _normalize_spaced_cjk_line(raw)
+    s = re.sub(r"^(?:\d{4,8}|主险|附加险)\s+", "", s)
+    s = _RISK_TABLE_TAIL_RE.sub("", s)
+    return _clean_risk_candidate(s)
 
 
 def _is_plausible_risk_value(text: str) -> bool:
@@ -1323,7 +1362,7 @@ def _is_plausible_risk_value(text: str) -> bool:
         return False
     if re.search(r"[：:。？！；，,]", text):
         return False
-    if _RISK_STOP_RE.search(text):
+    if _RISK_STOP_RE.search(text) or _RISK_SOFT_STOP_RE.search(text):
         return False
     if re.match(
         r"^(?:投保人|被保险人|被保人|受益人|保险合同编号|保单号|基本保险金额|每期保险费|"
@@ -1336,11 +1375,39 @@ def _is_plausible_risk_value(text: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fa5]{2,}", text))
 
 
+def _is_plausible_risk_continuation(text: str, prev: str) -> bool:
+    if not text or len(text) > 40:
+        return False
+    if re.fullmatch(r"[0-9.%¥￥\-—/]+", text):
+        return False
+    if re.search(r"[：:。？！；，,]", text):
+        return False
+    if _RISK_STOP_RE.search(text) or _RISK_SOFT_STOP_RE.search(text):
+        return False
+    if re.match(
+        r"^(?:投保人|被保险人|被保人|受益人|保险合同编号|保单号|基本保险金额|每期保险费|险种名称|投保险种)",
+        text,
+    ):
+        return False
+    if _has_unclosed_paren(prev) and re.match(r"^[\u4e00-\u9fa5A-Za-z0-9.·\-]{0,20}[）)]$", text):
+        return True
+    if re.match(r"^[）)]|^[（(][^）)]{1,20}[）)]$", text):
+        return True
+    if re.match(
+        r"^(?:险|寿险|保险|年金|医疗|重疾|护理|意外|两全|计划|条款|分红型|万能型|投资连结型)(?:[（(][^）)]*[）)])?$",
+        text,
+    ):
+        return True
+    if not _COMPLETE_RISK_SUFFIX_RE.search(prev) and re.search(r"[\u4e00-\u9fa5]", text) and len(text) <= 24:
+        return True
+    return False
+
+
 def _join_wrapped_risk_lines(rows: list[str]) -> list[str]:
     merged: list[str] = []
     for raw in rows:
         t = _clean_risk_candidate(raw)
-        if not _is_plausible_risk_value(t):
+        if not t:
             continue
         if merged:
             prev = merged[-1]
@@ -1348,11 +1415,17 @@ def _join_wrapped_risk_lines(rows: list[str]) -> list[str]:
                 _has_unclosed_paren(prev)
                 or bool(re.match(r"^[）)]|^[（(][^）)]+[）)]$", t))
                 or not _COMPLETE_RISK_SUFFIX_RE.search(prev)
-                or bool(re.match(r"^保险(?:[（(][^）)]*[）)])?$", t))
+                or bool(re.match(r"^(?:险|寿险|保险)(?:[（(][^）)]*[）)])?$", t))
             )
-            if looks_cont and len(prev) + len(t) <= 80:
+            if (
+                looks_cont
+                and (_is_plausible_risk_value(t) or _is_plausible_risk_continuation(t, prev))
+                and len(prev) + len(t) <= 80
+            ):
                 merged[-1] = f"{prev}{t}"
                 continue
+        if not _is_plausible_risk_value(t):
+            continue
         merged.append(t)
     return merged
 
@@ -1369,15 +1442,19 @@ def _extract_risk_from_single_page_lines(
 
     Returns (extracted_value_or_none, saw_explicit_cover_risk_label).
     """
-    label_group = "投保险种" if only_toubao_label else "(?:投保险种|主险产品|投保产品)"
+    label_group = (
+        r"投保险种(?:名称)?(?:[（(][^）)]{1,6}[）)])?"
+        if only_toubao_label
+        else r"(?:投保险种(?:名称)?|主险产品(?:名称)?|主险名称|投保产品|保险产品名称)(?:[（(][^）)]{1,6}[）)])?"
+    )
     label_detect_re = re.compile(
-        rf"(?:^|[\s|｜]){label_group}(?:[：:\s]|$|[\u4e00-\u9fa5])"
+        rf"(?:^|[\s|｜【\[]){label_group}(?:[：:\s】\]]|$|[\u4e00-\u9fa5《〈])"
     )
     inline_re = re.compile(
-        rf"(?:^|[\s|｜]){label_group}(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5]{{2,}}))([^\n|｜]+)$"
+        rf"(?:^|[\s|｜【\[]){label_group}(?:\s*[】\]]\s*)?(\s*[：:]\s*|\s+|(?=[\u4e00-\u9fa5《〈]{{2,}}))([^\n|｜]+)$"
     )
     explicit_label_re = (
-        re.compile(r"(?:^|[\s|｜])投保险种(?:[：:]|\s*$)")
+        re.compile(r"(?:^|[\s|｜【\[])投保险种(?:名称)?(?:[（(][^）)]{1,6}[）)])?(?:[：:】\]]|\s*$)")
         if only_toubao_label
         else _EXPLICIT_COVER_RISK_LABEL_RE
     )
@@ -1405,47 +1482,70 @@ def _extract_risk_from_single_page_lines(
                 sep_explicit or bool(_COMPLETE_RISK_SUFFIX_RE.search(candidate))
             ):
                 rows = [candidate]
-                if i + 1 < len(lines):
-                    next_clean = _clean_risk_candidate(lines[i + 1])
-                    if _is_plausible_risk_value(next_clean) and (
-                        _has_unclosed_paren(candidate)
-                        or bool(re.match(r"^保险(?:[（(][^）)]*[）)])?$", next_clean))
+                for k in range(i + 1, min(i + 3, len(lines))):
+                    next_clean = _clean_risk_candidate(lines[k])
+                    if _is_plausible_risk_continuation(next_clean, rows[-1]) and (
+                        _has_unclosed_paren(rows[-1])
+                        or not _COMPLETE_RISK_SUFFIX_RE.search(rows[-1])
+                        or bool(re.match(r"^(?:险|寿险|保险)(?:[（(][^）)]*[）)])?$", next_clean))
                         or bool(re.match(r"^[（(][^）)]+[）)]$", next_clean))
                     ):
                         rows.append(next_clean)
+                    else:
+                        break
                 joined = _join_wrapped_risk_lines(rows)
                 if joined:
                     return joined[0], saw_explicit
 
         collected: list[str] = []
-        for j in range(i + 1, min(i + 7, len(lines))):
-            raw_next = lines[j]
+        for j in range(i + 1, min(i + 15, len(lines))):
+            raw_next = lines[j].strip()
             if not raw_next:
                 continue
-            if _RISK_STOP_RE.search(raw_next):
-                break
+            # Check two-column left-KV + right-risk FIRST before stop-word checks
             if _LEFT_COL_KV_PREFIX_RE.match(raw_next):
                 stripped = _clean_risk_candidate(_LEFT_COL_KV_PREFIX_RE.sub("", raw_next))
-                if _is_plausible_risk_value(stripped) and (
-                    collected or bool(_RISK_KEYWORD_RE.search(stripped)) or len(stripped) >= 6
+                if stripped and (
+                    (
+                        _is_plausible_risk_value(stripped)
+                        and (collected or bool(_RISK_KEYWORD_RE.search(stripped)) or len(stripped) >= 6)
+                    )
+                    or (collected and _is_plausible_risk_continuation(stripped, collected[-1]))
                 ):
                     collected.append(stripped)
                 continue
-            if re.search(r"[：:]", raw_next):
+            if _RISK_STOP_RE.search(raw_next):
+                break
+            if _RISK_SOFT_STOP_RE.search(raw_next):
                 if collected:
                     break
                 continue
-            if _is_plausible_risk_value(raw_next):
-                collected.append(raw_next)
-                next_peek = lines[j + 1] if j + 1 < len(lines) else ""
-                next_is_cont = (
-                    bool(re.match(r"^[）)]|^[（(][^）)]+[）)]$", next_peek))
+            # Clean leading tags like "主险：" / "1、" / "《...》" before colon/plausibility check
+            cleaned_next = _clean_risk_candidate(raw_next)
+            if re.search(r"[：:]", cleaned_next):
+                if collected:
+                    break
+                continue
+            # If this looks like a table row with trailing numeric/currency/period columns, extract leading risk name
+            if not _is_plausible_risk_value(cleaned_next) and _RISK_TABLE_TAIL_RE.search(raw_next):
+                table_cand = _extract_risk_from_table_row(raw_next)
+                if _is_plausible_risk_value(table_cand) and (
+                    _RISK_KEYWORD_RE.search(table_cand) or _COMPLETE_RISK_SUFFIX_RE.search(table_cand)
+                ):
+                    cleaned_next = table_cand
+            if _is_plausible_risk_value(cleaned_next) or (
+                collected and _is_plausible_risk_continuation(cleaned_next, collected[-1])
+            ):
+                collected.append(cleaned_next)
+                next_peek = _clean_risk_candidate(lines[j + 1]) if j + 1 < len(lines) else ""
+                next_is_cont = bool(next_peek) and (
+                    _is_plausible_risk_continuation(next_peek, collected[-1])
                     or bool(_RISK_KEYWORD_RE.search(next_peek))
-                    or bool(re.match(r"^保险(?:[（(][^）)]*[）)])?$", next_peek))
                 )
+                combined_so_far = "".join(collected)
                 if (
-                    _COMPLETE_RISK_SUFFIX_RE.search(raw_next)
-                    and not _has_unclosed_paren(raw_next)
+                    _COMPLETE_RISK_SUFFIX_RE.search(combined_so_far)
+                    and not _has_unclosed_paren(combined_so_far)
                     and not next_is_cont
                 ):
                     break
@@ -1457,6 +1557,17 @@ def _extract_risk_from_single_page_lines(
     return None, saw_explicit
 
 
+_SCHEDULE_RISK_RE = re.compile(
+    r"(?:^(?:\d{4,8}|主险|附加险|险)?\s*)"
+    r"([^\s：:]+(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|特定疾病保险|疾病保险|"
+    r"两全保险|意外伤害保险|意外保险|医疗保险|护理保险|失能收入损失保险|人寿保险|健康保险|"
+    r"综合保险|保障计划|保险计划|医疗险|重疾险|意外险|护理险|寿险|年金|保险)(?:（[^）]+）|\([^)]+\))*)"
+)
+_WRAPPED_SCHEDULE_RISK_HEAD_RE = re.compile(
+    r"(?:^(?:\d{4,8}|主险|附加险)?\s*)([^\s：:]{4,40}(?:年金保|终身寿|重大疾病保|养老年金保|两全保|医疗保|意外伤害保|护理保))(?:\s|$)"
+)
+
+
 def _extract_risk_name_from_pages(
     pages: list[tuple[int, str]],
     *,
@@ -1464,7 +1575,7 @@ def _extract_risk_name_from_pages(
 ) -> tuple[str, int] | None:
     # Pass 0: Prioritize "个人保险合同" page (typically PDF page 3) -> extract strictly below "投保险种"
     for page_no, text in pages:
-        if _is_demo_illustration_page(text):
+        if _is_demo_illustration_page(text) or _is_toc_page(text):
             continue
         lines, norm_text = _get_page_norm_lines(page_no, text, _norm_cache)
         if not (_PERSONAL_CONTRACT_PAGE_RE.search(text or "") or _PERSONAL_CONTRACT_PAGE_RE.search(norm_text)):
@@ -1477,7 +1588,7 @@ def _extract_risk_name_from_pages(
 
     # Pass 1: Cover-page / two-column stacked or inline 投保险种 / 主险产品 / 投保产品
     for page_no, text in pages:
-        if _is_demo_illustration_page(text):
+        if _is_demo_illustration_page(text) or _is_toc_page(text):
             continue
         lines, _ = _get_page_norm_lines(page_no, text, _norm_cache)
         hit_val, saw_explicit_cover_risk_label = _extract_risk_from_single_page_lines(
@@ -1488,22 +1599,28 @@ def _extract_risk_name_from_pages(
         if saw_explicit_cover_risk_label:
             return "", page_no
 
-    # Pass 2: Schedule table (险种名称 header -> data row below)
+    # Pass 2: Schedule table (险种名称 / 投保险种 / 产品名称 header -> data row below)
     for page_no, text in pages:
+        if _is_demo_illustration_page(text) or _is_toc_page(text):
+            continue
         lines, _ = _get_page_norm_lines(page_no, text, _norm_cache)
         for i, line in enumerate(lines):
-            if "险种名称" in line:
-                for j in range(i + 1, min(i + 6, len(lines))):
+            if any(k in line for k in ("险种名称", "投保险种", "产品名称", "主险名称")):
+                for j in range(i + 1, min(i + 8, len(lines))):
                     cand = lines[j]
-                    rm = re.search(
-                        r"(?:^(?:\d{4,8}|主险|附加险|险)?\s*)([^\s：:]+(?:终身寿险|定期寿险|养老年金保险|年金保险|重大疾病保险|两全保险|意外伤害保险|医疗保险|护理保险|年金)(?:（[^）]+）|\([^)]+\))*)",
-                        cand,
-                    )
+                    # Check narrow-column mid-word wrap FIRST (e.g. "瑞众福临门（少儿3.0版）年金保" + "险（分红型）")
+                    wm = _WRAPPED_SCHEDULE_RISK_HEAD_RE.search(cand)
+                    if wm and j + 1 < len(lines):
+                        head = _clean_risk_candidate(wm.group(1))
+                        next_tok = _clean_risk_candidate(lines[j + 1].split()[0] if lines[j + 1].split() else "")
+                        if re.match(r"^(?:险|保险)(?:[（(][^）)]*[）)])?$", next_tok):
+                            return f"{head}{next_tok}", page_no
+                    rm = _SCHEDULE_RISK_RE.search(cand)
                     if rm:
-                        r_name = re.sub(r"^保险(?=瑞众|华夏)", "", rm.group(1))
+                        r_name = re.sub(r"^保险(?=瑞众|华夏)", "", _clean_risk_candidate(rm.group(1)))
                         if not r_name.endswith(("）", ")")) and j + 1 < len(lines):
                             next_m = re.search(
-                                r"(?:^|\s)((?:保险)?(?:（[^）]+）|\([^)]+\)))",
+                                r"(?:^|\s)((?:险|保险)?(?:（[^）]+）|\([^)]+\)))",
                                 lines[j + 1].strip(),
                             )
                             if next_m:

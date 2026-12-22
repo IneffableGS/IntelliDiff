@@ -18,6 +18,7 @@ import {
   UploadedPdfDoc,
 } from '../types/contract';
 import { PdfCompareTask } from '../types/pdfCompare';
+import { computeTaskElapsedMs } from '../utils/taskDuration';
 import { GlassRadioGroup } from './GlassRadioGroup';
 
 type JsonScope = 'full' | 'pages' | 'regions' | 'fields';
@@ -345,7 +346,12 @@ export const ComparisonJsonPanel: React.FC<ComparisonJsonPanelProps> = ({
       statement: engineTask?.statement ?? '',
       createdAt: engineTask?.createdAt ?? null,
       finishedAt: engineTask?.finishedAt ?? null,
-      clientMeasuredDurationMs: compareDurationMs,
+      durationMs: computeTaskElapsedMs({
+        status: engineTask?.status,
+        createdAt: engineTask?.createdAt,
+        finishedAt: engineTask?.finishedAt,
+        durationMs: engineTask?.durationMs ?? compareDurationMs,
+      }),
       stageTimingsMs: engineTask?.stageTimingsMs ?? null,
       oldFile: engineTask?.oldFile ?? (oldPdf ? { name: oldPdf.fileName, size: oldPdf.fileSize, pageCount: oldPdf.pageCount } : null),
       newFile: engineTask?.newFile ?? (newPdf ? { name: newPdf.fileName, size: newPdf.fileSize, pageCount: newPdf.pageCount } : null),
