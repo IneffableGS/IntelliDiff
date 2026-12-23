@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at  DATETIME(6)  NOT NULL,
   PRIMARY KEY (token),
   KEY ix_sessions_user_id (user_id),
+  KEY ix_sessions_expires_at (expires_at),
   CONSTRAINT fk_sessions_user_id FOREIGN KEY (user_id) REFERENCES users (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='登录会话';
@@ -226,7 +227,8 @@ CREATE TABLE IF NOT EXISTS qingcloud_pdf_downloads (
   KEY ix_qingcloud_pdf_downloads_key_hash (object_key_hash),
   KEY ix_qingcloud_pdf_downloads_policy_no (policy_no),
   KEY ix_qingcloud_pdf_downloads_scan_date (scan_date),
-  KEY ix_qingcloud_pdf_downloads_status (status)
+  KEY ix_qingcloud_pdf_downloads_status (status),
+  KEY ix_qingcloud_pdf_downloads_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='青云电子保单下载去重与本地缓存台账';
 
@@ -305,6 +307,7 @@ CREATE TABLE IF NOT EXISTS pdf_compare_tasks (
   cancel_requested_at DATETIME(6)    NULL,
   active_artifact_ref VARCHAR(512)   NULL,
   PRIMARY KEY (id),
+  KEY ix_pdf_compare_tasks_created_at (created_at),
   KEY ix_pdf_compare_tasks_status (status),
   KEY ix_pdf_compare_tasks_worker_instance_id (worker_instance_id),
   KEY ix_pdf_compare_tasks_lease_expires_at (lease_expires_at)
@@ -477,8 +480,10 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
   updated_at                DATETIME(6)   NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY ux_notification_outbox_idempotency_key (idempotency_key),
+  KEY ix_notification_outbox_event_type (event_type),
   KEY ix_notification_outbox_status_retry (status, next_retry_at),
-  KEY ix_notification_outbox_target_id (target_id)
+  KEY ix_notification_outbox_target_id (target_id),
+  KEY ix_notification_outbox_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='异步通知发件箱';
 
@@ -500,6 +505,8 @@ CREATE TABLE IF NOT EXISTS ai_invocation_logs (
   PRIMARY KEY (id),
   KEY ix_ai_invocation_logs_trace_id (trace_id),
   KEY ix_ai_invocation_logs_task_id (task_id),
+  KEY ix_ai_invocation_logs_stage (stage),
+  KEY ix_ai_invocation_logs_status (status),
   KEY ix_ai_invocation_logs_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='AI 基座调用可观测性台账';
@@ -516,7 +523,8 @@ CREATE TABLE IF NOT EXISTS legal_holds (
   created_at   DATETIME(6)   NOT NULL,
   released_at  DATETIME(6)   NULL,
   PRIMARY KEY (id),
-  KEY ix_legal_holds_target_active (target_type, target_id, active)
+  KEY ix_legal_holds_target_active (target_type, target_id, active),
+  KEY ix_legal_holds_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='文件与台账法律保全锁';
 
@@ -573,13 +581,13 @@ CREATE TABLE IF NOT EXISTS report_push_logs (
   target_roles_json         JSON          NOT NULL COMMENT '选择推送的目标角色列表',
   target_usernames_json     JSON          NOT NULL COMMENT '选择推送的目标账号列表',
   resolved_recipients_json  JSON          NOT NULL COMMENT '解析去重后的实际收件人明细',
-  report_format             VARCHAR(24)   NOT NULL DEFAULT 'html' COMMENT '附件格式（html/markdown/json/summary）',
+  report_format             VARCHAR(24)   NOT NULL DEFAULT 'html' COMMENT '附件格式（html/json/none，兼容旧值 summary）',
   subject                   VARCHAR(300)  NOT NULL DEFAULT '' COMMENT '推送邮件主题',
   note                      TEXT          NOT NULL COMMENT '推送附言',
   status                    VARCHAR(24)   NOT NULL DEFAULT 'SENT' COMMENT '推送状态（SENT/FAILED）',
   error_message             TEXT          NOT NULL COMMENT '失败原因',
   operator                  VARCHAR(120)  NOT NULL COMMENT '推送操作人账号',
-  created_at                DATETIME      NOT NULL COMMENT '推送时间',
+  created_at                DATETIME(6)   NOT NULL COMMENT '推送时间',
   PRIMARY KEY (id),
   KEY ix_report_push_logs_report_type (report_type),
   KEY ix_report_push_logs_status (status),

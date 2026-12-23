@@ -464,6 +464,22 @@ def test_risk_name_hardened_layouts_and_wrapped_continuations() -> None:
     assert _check_map(checks4)["RiskName"]["oldPdfValue"] == "瑞众福临门（少儿3.0版）年金保险（分红型）"
 
 
+def test_risk_name_with_comma_inside_parentheses() -> None:
+    p3_half = [
+        (3, "个人保险合同\n保单验真&时空保单\n投保险种\n瑞众红上红终身寿险(分红型,鑫瑞版)")
+    ]
+    p3_full = [
+        (3, "个人保险合同\n保单验真&时空保单\n投保险种\n瑞众红上红终身寿险（分红型，鑫瑞版）")
+    ]
+    checks, _, _, _ = extract_policy_core_checks(
+        policy_no="2026550000015788", old_pages=p3_half, new_pages=p3_full
+    )
+    risk = _check_map(checks)["RiskName"]
+    assert risk["oldPdfValue"] == "瑞众红上红终身寿险(分红型,鑫瑞版)"
+    assert risk["newPdfValue"] == "瑞众红上红终身寿险（分红型，鑫瑞版）"
+    assert risk["status"] == "MATCH"
+
+
 if __name__ == "__main__":
     test_pay_intv_years_bnf_and_valid_date_semantic_parity()
     test_bnf_table_multi_beneficiary_order_independent_and_canonicalization()
@@ -471,4 +487,5 @@ if __name__ == "__main__":
     test_grid_box_bank_account_extraction()
     test_cover_page_missing_risk_name_does_not_fallback_and_strips_book_title_marks()
     test_risk_name_hardened_layouts_and_wrapped_continuations()
+    test_risk_name_with_comma_inside_parentheses()
     print("ALL PYTHON POLICY CONTRACT TESTS PASSED")

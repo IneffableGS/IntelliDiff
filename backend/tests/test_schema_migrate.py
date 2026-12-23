@@ -294,3 +294,47 @@ def test_ensure_settings_survives_schedule_time_data_error(monkeypatch):
         assert row.schedule_interval_minutes == 60
         assert raised["done"] is True
     engine.dispose()
+
+
+def test_mysql_schema_sql_matches_orm_tables_columns_and_indexes():
+    """Ensure docs/mysql-schema.sql stays aligned with ORM tables, columns, nullability, and indexes."""
+    import re
+    from pathlib import Path
+
+    from app.models.records import Base
+    from app.services.schema_contract import parse_mysql_create_nullability, register_all_models
+
+    register_all_models(Base)
+    sql_text = (Path(__file__).resolve().parents[2] / "docs" / "mysql-schema.sql").read_text(encoding="utf-8")
+    sql_nulls = parse_mysql_create_nullability(sql_text)
+    blocks = {
+        m.group(1): m.group(2)
+        for m in re.finditer(
+            r"CREATE TABLE IF NOT EXISTS\s+(\w+)\s*\((.*?)\)\s*ENGINE=",
+            sql_text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+    }
+
+    missing_tables = sorted(set(Base.metadata.tables.keys()) - set(blocks.keys()))
+    assert not missing_tables, f"Tables missing from mysql-schema.sql: {missing_tables}"
+
+    missing_cols: list[str] = []
+    null_mismatches: list[str] = []
+    missing_indexes: list[str] = []
+    for tname, table in sorted(Base.metadata.tables.items()):
+        body = blocks[tname]
+        for col in table.columns:
+            key = (tname, col.name)
+            if key not in sql_nulls:
+                missing_cols.append(f"{tname}.{col.name}")
+            elif bool(sql_nulls[key]) != bool(col.nullable):
+                null_mismatches.append(f"{tname}.{col.name}: orm={col.nullable} sql={sql_nulls[key]}")
+        for idx in table.indexes:
+            if idx.name and not re.search(rf"\b{re.escape(idx.name)}\b", body):
+                missing_indexes.append(f"{tname}.{idx.name}")
+
+    assert not missing_cols, f"Columns missing from mysql-schema.sql: {missing_cols}"
+    assert not null_mismatches, f"Nullability mismatch in mysql-schema.sql: {null_mismatches}"
+    assert not missing_indexes, f"Indexes missing from mysql-schema.sql: {missing_indexes}"
+

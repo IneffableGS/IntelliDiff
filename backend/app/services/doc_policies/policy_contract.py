@@ -362,7 +362,7 @@ def canonicalize_policy_field_value(field_key: str, val: str) -> str:
         return ""
     if field_key == "RiskName":
         cleaned = re.sub(r"^[《〈]+|[》〉]+$", "", norm)
-        return cleaned.replace("(", "（").replace(")", "）")
+        return cleaned.replace("(", "（").replace(")", "）").replace(",", "，")
     if field_key == "AppntBankAccNo":
         return re.sub(r"[-—–|｜·•]+", "", norm)
     if field_key in ("Amnt", "ShiftPremAndPrem"):
@@ -1355,12 +1355,24 @@ def _extract_risk_from_table_row(raw: str) -> str:
     return _clean_risk_candidate(s)
 
 
+_PAREN_CONTENT_RE = re.compile(r"[（(][^（）()]{1,40}[）)]")
+
+
+def _has_disallowed_risk_punct(text: str, *, allow_unclosed_paren_comma: bool = False) -> bool:
+    if re.search(r"[：:。？！；]", text):
+        return True
+    if allow_unclosed_paren_comma:
+        return False
+    outside_parens = _PAREN_CONTENT_RE.sub("", text)
+    return bool(re.search(r"[，,]", outside_parens))
+
+
 def _is_plausible_risk_value(text: str) -> bool:
     if not text or len(text) < 4 or len(text) > 80:
         return False
     if re.fullmatch(r"[0-9.%¥￥\-—/]+", text):
         return False
-    if re.search(r"[：:。？！；，,]", text):
+    if _has_disallowed_risk_punct(text):
         return False
     if _RISK_STOP_RE.search(text) or _RISK_SOFT_STOP_RE.search(text):
         return False
@@ -1380,7 +1392,7 @@ def _is_plausible_risk_continuation(text: str, prev: str) -> bool:
         return False
     if re.fullmatch(r"[0-9.%¥￥\-—/]+", text):
         return False
-    if re.search(r"[：:。？！；，,]", text):
+    if _has_disallowed_risk_punct(text, allow_unclosed_paren_comma=_has_unclosed_paren(prev)):
         return False
     if _RISK_STOP_RE.search(text) or _RISK_SOFT_STOP_RE.search(text):
         return False
@@ -1389,7 +1401,7 @@ def _is_plausible_risk_continuation(text: str, prev: str) -> bool:
         text,
     ):
         return False
-    if _has_unclosed_paren(prev) and re.match(r"^[\u4e00-\u9fa5A-Za-z0-9.·\-]{0,20}[）)]$", text):
+    if _has_unclosed_paren(prev) and re.match(r"^[\u4e00-\u9fa5A-Za-z0-9.·\-，,、]{0,24}[）)]$", text):
         return True
     if re.match(r"^[）)]|^[（(][^）)]{1,20}[）)]$", text):
         return True

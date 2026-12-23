@@ -481,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "dependencyDelta": {
             "newPackagesRequired": [],
-            "notes": "No new Python wheels or npm packages required for 2026-12-22 release; Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
+            "notes": "No new Python wheels or npm packages required for 2026-12-23 release; Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
             "alembicRevisions": [
@@ -528,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
             "S3_BYPASS_PROXY",
             "S3_VERIFY_SSL",
             "S3_CA_BUNDLE",
+            "DATABASE_POOL_RECYCLE_SECONDS=300",
             "DATABASE_AUTO_MIGRATE=false",
         ],
     }

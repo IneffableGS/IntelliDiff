@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.records import Base
@@ -50,6 +50,10 @@ class BatchJobRow(Base):
 
 class BatchJobItemRow(Base):
     __tablename__ = "batch_job_items"
+    __table_args__ = (
+        Index("ix_batch_job_items_record_id", "verification_record_id"),
+        Index("ix_batch_job_items_qc_identity", "qingcloud_object_identity"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     job_id: Mapped[str] = mapped_column(ForeignKey("batch_jobs.id"), nullable=False, index=True)
@@ -60,7 +64,7 @@ class BatchJobItemRow(Base):
     old_pdf_key: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     new_pdf_key: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     mode: Mapped[str] = mapped_column(String(32), nullable=False, default="")
-    verification_record_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    verification_record_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     compare_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -94,7 +98,7 @@ class BatchJobItemRow(Base):
     pairing_state: Mapped[str] = mapped_column(String(32), nullable=False, default="PAIRED", index=True)
     repaired_by_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
     source_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
-    qingcloud_object_identity: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    qingcloud_object_identity: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     qingcloud_local_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     qingcloud_reused: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
@@ -103,12 +107,15 @@ class QingcloudPdfDownloadRow(Base):
     """青云对象存储电子保单下载去重与本地缓存台账（按对象标识 bucket|key|etag|size 严格去重）。"""
 
     __tablename__ = "qingcloud_pdf_downloads"
+    __table_args__ = (
+        Index("ix_qingcloud_pdf_downloads_key_hash", "object_key_hash"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     object_identity: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     bucket: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     object_key: Mapped[str] = mapped_column(String(1024), nullable=False)
-    object_key_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    object_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     etag: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_modified: Mapped[str] = mapped_column(String(64), nullable=False, default="")
@@ -122,7 +129,7 @@ class QingcloudPdfDownloadRow(Base):
     first_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
     last_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
     error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     downloaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
 

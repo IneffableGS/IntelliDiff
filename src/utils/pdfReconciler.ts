@@ -538,7 +538,8 @@ function canonicalizeFieldValue(fieldKey: string, val: string): string {
     return norm
       .replace(/^[《〈]+|[》〉]+$/g, '')
       .replace(/\(/g, '（')
-      .replace(/\)/g, '）');
+      .replace(/\)/g, '）')
+      .replace(/,/g, '，');
   }
   if (fieldKey === 'AppntBankAccNo') {
     return norm.replace(/[-—–|｜·•]/g, '');

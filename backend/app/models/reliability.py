@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.records import Base
@@ -26,18 +26,21 @@ class NotificationOutboxRow(Base):
     """L1 transactional notification outbox (at-least-once SMTP delivery with idempotency key & stable Message-ID)."""
 
     __tablename__ = "notification_outbox"
+    __table_args__ = (
+        Index("ix_notification_outbox_status_retry", "status", "next_retry_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     target_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     target_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
     message_id: Mapped[str] = mapped_column(String(200), nullable=False)
     payload_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING", index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING")
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
-    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     delivery_uncertain_risk: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -72,15 +75,18 @@ class LegalHoldRow(Base):
     """L1 Legal Hold protection records (default off; authorized enable/release with audit)."""
 
     __tablename__ = "legal_holds"
+    __table_args__ = (
+        Index("ix_legal_holds_target_active", "target_type", "target_id", "active"),
+    )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    target_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    target_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    target_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_by: Mapped[str] = mapped_column(String(200), nullable=False)
     released_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -130,7 +136,7 @@ class ReportPushLogRow(Base):
         String(24),
         nullable=False,
         default="html",
-        comment="附件格式（html/markdown/json/summary）",
+        comment="附件格式（html/json/none，兼容旧值 summary）",
     )
     subject: Mapped[str] = mapped_column(String(300), nullable=False, default="", comment="推送邮件主题")
     note: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="推送附言")

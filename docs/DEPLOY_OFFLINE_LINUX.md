@@ -952,6 +952,13 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 3. **4K 登录页资源回退说明**：`LandscapeLiquidGlassRenderer.ts` 支持按优先级渐进加载 `RUI_wallpaper_4k.webp`、`RUI_wallpaper_masks_4k.webp`、`RUI_wallpaper_brand_mask_4k.webp`；若离线包或目标机未附带 4K 素材，会自动无缝回退至仓库自带的 `RUI_wallpaper_clean.jpg`、`RUI_wallpaper_masks.png`、`RUI_wallpaper_brand_mask.png`，不影响登录与渲染。
 4. **默认配置对齐**：默认批处理调度为每日两次 `11:30` / `16:30`（`BATCH_CRON="30 11,16 * * *"`、`BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`）；默认管理员邮箱 `BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"`、单位 `BOOTSTRAP_ADMIN_ORG_NAME="总公司"`。
 
+### 2026-12-23 离线升级影响说明（数据库索引补齐、连接池回收、报告推送富文本与 `RiskName` 括号逗号修复）
+
+1. **零新增离线依赖**：无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或离线 OCR 模型。
+2. **数据库增量索引补齐（`docs/mysql-migration-v3.sql` 第 `6c` 节）**：全幂等 `Expand-Only` 补齐 8 项高频排序/清理/过滤索引（`ix_sessions_expires_at`、`ix_pdf_compare_tasks_created_at`、`ix_qingcloud_pdf_downloads_created_at`、`ix_notification_outbox_event_type`、`ix_notification_outbox_created_at`、`ix_ai_invocation_logs_stage`、`ix_ai_invocation_logs_status`、`ix_legal_holds_created_at`），并同步 `docs/mysql-schema.sql` 与 `v2.2` 中 `report_push_logs.created_at` 为 `DATETIME(6)`；`alembic_version` 仍为 `20261222_0011`，无破坏性变更。
+3. **环境变量默认值更新**：`DATABASE_POOL_RECYCLE_SECONDS` 默认值由 `1800` 下调至 `300`（缩短 MySQL 空闲连接断开风险），已同步更新 `.env.example`、`deploy/env.example` 与 `UPGRADE_MANIFEST.json`。
+4. **应用行为升级**：新增 Layout A 富文本 HTML 推送邮件（`multipart/alternative`，北京时间展示，按核心矩阵与缺页判定一致性）、`alerts_json.scheduleTimeOverride` 零 DDL 多时刻调度兜底、排队/待处理态停止动态跳秒，以及 `RiskName` 括号内逗号提取与全角归一化修复。
+
 ---
 
 ## 十二、现有内网实例从 `/civs` 安全迁移至 `/idiff` 操作方案

@@ -567,10 +567,19 @@ function extractRiskFromTableRowText(raw: string): string {
   return cleanRiskCandidateText(s);
 }
 
+const PAREN_CONTENT_RE = /[（(][^（）()]{1,40}[）)]/g;
+
+function hasDisallowedRiskPunct(text: string, allowUnclosedParenComma = false): boolean {
+  if (/[：:。？！；]/.test(text)) return true;
+  if (allowUnclosedParenComma) return false;
+  const outsideParens = text.replace(PAREN_CONTENT_RE, '');
+  return /[，,]/.test(outsideParens);
+}
+
 function isPlausibleRiskValue(text: string): boolean {
   if (!text || text.length < 4 || text.length > 80) return false;
   if (/^[0-9.%¥￥\-—/]+$/.test(text)) return false;
-  if (/[：:。？！；，,]/.test(text)) return false;
+  if (hasDisallowedRiskPunct(text)) return false;
   if (RISK_PRODUCT_STOP_RE.test(text) || RISK_PRODUCT_SOFT_STOP_RE.test(text)) return false;
   if (/^(?:投保人|被保险人|被保人|受益人|保险合同编号|保单号|基本保险金额|每期保险费|险种名称|投保险种|为|的|是|有|可|将|应|请|如|若|您|本|该|其|并|及|与|按|由|自|经)/.test(text)) {
     return false;
@@ -582,12 +591,12 @@ function isPlausibleRiskValue(text: string): boolean {
 function isPlausibleRiskContinuation(text: string, prev: string): boolean {
   if (!text || text.length > 40) return false;
   if (/^[0-9.%¥￥\-—/]+$/.test(text)) return false;
-  if (/[：:。？！；，,]/.test(text)) return false;
+  if (hasDisallowedRiskPunct(text, hasUnclosedParen(prev))) return false;
   if (RISK_PRODUCT_STOP_RE.test(text) || RISK_PRODUCT_SOFT_STOP_RE.test(text)) return false;
   if (/^(?:投保人|被保险人|被保人|受益人|保险合同编号|保单号|基本保险金额|每期保险费|险种名称|投保险种)/.test(text)) {
     return false;
   }
-  if (hasUnclosedParen(prev) && /^[\u4e00-\u9fa5A-Za-z0-9.·\-]{0,20}[）)]$/.test(text)) {
+  if (hasUnclosedParen(prev) && /^[\u4e00-\u9fa5A-Za-z0-9.·\-，,、]{0,24}[）)]$/.test(text)) {
     return true;
   }
   if (/^[）)]|^[（(][^）)]{1,20}[）)]$/.test(text)) {

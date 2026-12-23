@@ -10,6 +10,41 @@
 
 ## 2026-12-23（周三）
 
+### 远程/本地分支治理、主险名括号逗号修复、报告推送富文本邮件、数据库全面审查改造及离线部署包复核重建（`已完成` · 午后会话）
+
+> 前端「更新日志」页（`src/data/roadmapSeed20261223.ts`）与后端种子数据（`backend/app/services/roadmap_seed_20261223.py`）同步新增 `RM-20261223-05` ~ `RM-20261223-08`。
+
+#### 1. Git 远程与本地分支全面审计治理（仅保留 `main` 与 `ai-studio-import`）
+- 对 `origin` 全部 **16 个远程分支**完成祖先拓扑、`git cherry` 等价补丁、`patch-id` 与逐文件代码差异审计：确认 10 个为 `main` 严格祖先，3 个（`feat/login-4k-enhancement`、`feat/sidebar-logo-expand`、`fix/risk-name-extraction`）已被 `main` 覆盖/为空增量分支，1 个（`archive/round2-42d5268`）为 2026-12-03 过时 WIP 快照（仅记录 `vite.config.ts` `watch.ignored` 与实验性 `_diff_highlight` 供未来参考）；确认 `ai-studio-import`（`c95594e`）与 `main` 补丁等价且绑定 Codex worktree，严禁合回 `main`。
+- 先创建仓库外全量备份 `D:\IntelliDiff-backups\intellidiff-pre-branch-cleanup-20261223.bundle`（`96,101,243 B`，33 refs，`git bundle verify` 通过）及本地附注归档 Tag `archive/round2-42d5268-20261203`（`69cacbb`），再清理 **14 个远程旧分支**与 **10 个本地旧分支**（含 9 个已合并分支及已归档 `archive/round2-42d5268`），最终远程与本地均仅保留 `main` 与 `ai-studio-import`。
+- 同步远程 `main` 最新提交 `f45e3ef`、`f8fbef5`、`d741524`、`b8ac9ff`（含 zero-DDL `alerts_json.scheduleTimeOverride`、MySQL `errno 1406` 列名精准诊断、排队/待处理任务停止跳秒、北京时间格式化、核心矩阵一致性口径及 Layout A `multipart/alternative` HTML 富文本推送邮件），核验本地与远程 Commit SHA / Tree SHA 完全一致。
+
+#### 2. 「主险产品名称」（`RiskName`）括号内逗号提取与归一化修复
+- 执行补丁脚本修复 `backend/app/services/doc_policies/policy_contract.py`、`src/utils/pageElements.ts` 与 `src/utils/pdfReconciler.ts`：
+  - `RiskName` 归一化新增 `,` → `，`（与 `(`/`）` 全角归一化保持一致）。
+  - 新增 `_PAREN_CONTENT_RE` + `_has_disallowed_risk_punct()`（前端 `PAREN_CONTENT_RE` + `hasDisallowedRiskPunct()`），放行括号内或未闭合括号续行中的逗号，继续严格拦截括号外逗号及句读符。
+  - 更新 `_is_plausible_risk_continuation` / `isPlausibleRiskContinuation`，支持续行尾片段含 `，,、`（长度上限 `20` → `24`）。
+- 在 `backend/tests/test_policy_contract_fields.py` 新增回归测试 `test_risk_name_with_comma_inside_parentheses()`，验证 `瑞众红上红终身寿险(分红型,鑫瑞版)` 与 `瑞众红上红终身寿险（分红型，鑫瑞版）` 判定 `MATCH`（保留原文展示）。
+
+#### 3. 数据库结构、模型、SQL 与真实数据全面审查与改造
+- **审查范围**：全部 21 张 ORM 表、11 个 Alembic 迁移、`docs/mysql-schema.sql`、`docs/mysql-migration-v2.2 / v3.sql`、`schema_migrate.py`、高频查询 SQL 及本地 `.data/print_platform.db` / `.data/verify_pdf.db`。
+- **关键问题清单与修复**：
+  1. **[高] ORM 与 `docs/mysql-schema.sql` 索引漂移（13 项）**：补齐 `notification_outbox`（`event_type`、`created_at`）、`ai_invocation_logs`（`stage`、`status`）、`legal_holds`（`target_type, target_id, active` 复合索引）；统一 `batch_job_items`（`ix_batch_job_items_record_id`、`ix_batch_job_items_qc_identity`）与 `qingcloud_pdf_downloads`（`ix_qingcloud_pdf_downloads_key_hash`）显式 `Index(...)` 命名并补入 `REQUIRED_INDEXES`。
+  2. **[中] 高频排序/清理缺失索引**：新增 `ix_sessions_expires_at`、`ix_pdf_compare_tasks_created_at`（规避 5MB `result_json` 行 filesort）、`ix_qingcloud_pdf_downloads_created_at` 与 `ix_legal_holds_created_at`，同步写入 `docs/mysql-schema.sql`、`docs/mysql-migration-v3.sql`（6c 节幂等 `pp_v3_add_index_if_missing`）与 `schema_migrate.py`。
+  3. **[中] 冗余重复索引**：移除 `NotificationOutboxRow.idempotency_key` 重复 `index=True`（保留 `unique=True`），以及与 `(status, next_retry_at)` 复合索引重叠的 `status` / `next_retry_at` 单列索引。
+  4. **[中] `report_push_logs` 列精度与注释漂移**：`created_at` 由 `DATETIME` 统一升至 `DATETIME(6)`；`report_format` 注释对齐为 `html/json/none，兼容旧值 summary`。
+  5. **[低 / 已知现状] 本地库卫生与安全确认**：`.data/print_platform.db` 已通过 `ensure_schema()` 零漂移收敛（`0 ORM diff / 0 JSON nullability diff`），记录 `sessions` 9/9 已过期与 `pdf_compare_tasks.result_json` 占库容 89%（35.2MB/39.4MB）；确认 `.data/verify_pdf.db` 为零引用历史遗留库（含 13 项漂移，未擅自删除）；确认 `smtpPassword` 已通过 `crypto_aead` 加密存储且 API 脱敏。
+- **同步修复拉取测试缺陷**：修复 `backend/tests/test_report_push.py` 中 `test_push_email_consistency_core_matrix_only_except_missing_pages` 的 `TestClient` 生命周期顺序与非十六进制测试 `record_id`（`VR-20261223-00AA01` / `00BB02`）。
+- **新增自动化防漂移门禁**：`backend/tests/test_schema_migrate.py` 新增 `test_mysql_schema_sql_matches_orm_tables_columns_and_indexes()`，锁定 `docs/mysql-schema.sql` 与 ORM 表、列、空值及索引 100% 一致。
+
+#### 4. 离线部署包全面复核与重建（全量 + 增量升级 + 回滚）
+- 对齐 `.env.example`、`deploy/env.example` 与 `scripts/build_civs_offline_packages.py`（`DATABASE_POOL_RECYCLE_SECONDS=300`、更新 `UPGRADE_MANIFEST.json` 2026-12-23 说明），同步更新 `docs/DEPLOY_OFFLINE_LINUX.md`（补充 2026-12-23 升级说明与 6c 索引迁移指引）。
+- 经发布前质量门禁校验（前端 `npm run check`：`tsc --noEmit` 0 错误、**114/114** 单测通过、`vite build` 成功；后端 `release_contract_gate`：**78 passed, 0 failed**；专项回归 `test_report_push.py` **2 passed**、`test_batch_db_resilience.py` **3 passed**、`test_policy_contract_fields.py` **7 passed**）后重新构建并校验：
+  - 全量离线包：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`1.0.0+d8ca68d70f4d`，`533,508,337 B`，`1,894` 文件，SHA-256 `5594687cd09fe7c231ee0b2008622e4e220bebe4d7766f1bb11fe5f3779457c6`）。
+  - 增量升级包：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`1.0.0+e90d9881e543`，`65,914,135 B`，`1,784` 文件，SHA-256 `0f62c21efcaa370033c0cae05f6b34c41370eaa744af4f87d5375ad907a1b0e2`）。
+
+---
+
 ### 报告推送邮箱配置化与多格式附件、主险产品名称识别加固、每日两次调度收敛及全系统实时耗时统一改造（`已完成`）
 
 > 前端「更新日志」页（`src/data/roadmapSeed20261223.ts`、`src/components/RoadmapPanel.tsx`）与后端种子数据（`backend/app/services/roadmap_seed_20261223.py`、`backend/app/api/v1/roadmap.py`）同步新增 `RM-20261223-01` ~ `RM-20261223-04`。

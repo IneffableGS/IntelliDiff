@@ -110,6 +110,7 @@ REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("verification_records", "ix_verification_records_document_type", "document_type"),
     ("verification_records", "ix_verification_records_document_key", "document_key"),
     ("batch_job_items", "ix_batch_job_items_pairing_state", "pairing_state"),
+    ("batch_job_items", "ix_batch_job_items_record_id", "verification_record_id"),
     ("batch_job_items", "ix_batch_job_items_qc_identity", "qingcloud_object_identity"),
     ("qingcloud_pdf_downloads", "ix_qingcloud_pdf_downloads_key_hash", "object_key_hash"),
     ("qingcloud_pdf_downloads", "ix_qingcloud_pdf_downloads_policy_no", "policy_no"),
@@ -125,6 +126,16 @@ REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("report_push_logs", "ix_report_push_logs_status", "status"),
     ("report_push_logs", "ix_report_push_logs_operator", "operator"),
     ("report_push_logs", "ix_report_push_logs_created_at", "created_at"),
+    ("sessions", "ix_sessions_expires_at", "expires_at"),
+    ("pdf_compare_tasks", "ix_pdf_compare_tasks_created_at", "created_at"),
+    ("qingcloud_pdf_downloads", "ix_qingcloud_pdf_downloads_created_at", "created_at"),
+    ("notification_outbox", "ix_notification_outbox_event_type", "event_type"),
+    ("notification_outbox", "ix_notification_outbox_created_at", "created_at"),
+    ("notification_outbox", "ix_notification_outbox_status_retry", "status, next_retry_at"),
+    ("ai_invocation_logs", "ix_ai_invocation_logs_status", "status"),
+    ("ai_invocation_logs", "ix_ai_invocation_logs_stage", "stage"),
+    ("legal_holds", "ix_legal_holds_target_active", "target_type, target_id, active"),
+    ("legal_holds", "ix_legal_holds_created_at", "created_at"),
 )
 
 _JSON_BACKFILL_DEFAULTS: tuple[tuple[str, str, str], ...] = (

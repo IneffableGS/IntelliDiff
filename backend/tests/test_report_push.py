@@ -218,127 +218,127 @@ def test_push_email_consistency_core_matrix_only_except_missing_pages(tmp_path, 
     monkeypatch.setattr(report_push_svc, "send_smtp_mail", lambda **kw: sent_mails.append(kw))
 
     now = datetime.now(timezone.utc)
-    rec_noncore = "VR-20261223-NONC01"
-    rec_missing = "VR-20261223-MISS02"
+    rec_noncore = "VR-20261223-00AA01"
+    rec_missing = "VR-20261223-00BB02"
     job_id = "BATCH-20261223-CORE01"
 
-    with app.state.session_factory() as session:
-        # Policy A: all core matrix fields MATCH, but has non-core page text diff -> push email judges 一致
-        session.add(
-            VerificationRecordRow(
-                id=rec_noncore,
-                created_at=now,
-                updated_at=now,
-                policy_no="P-NONCORE-OK",
-                product_name="瑞众福临门年金保险",
-                mode="PDF_PDF",
-                reviewer="linbowen",
-                verdict="FAIL",
-                old_pdf_page_count=10,
-                new_pdf_page_count=10,
-                stats={"diffCount": 2, "blockerCount": 1},
-                vision_models_used=[],
-                checks_snapshot=[
-                    {
-                        "fieldKey": "ContNo",
-                        "fieldLabel": "保单号",
-                        "oldPdfValue": "P-NONCORE-OK",
-                        "newPdfValue": "P-NONCORE-OK",
-                        "status": "MATCH",
-                    }
-                ],
-                top_diffs_summary=[],
-                compare_diffs_snapshot=[
-                    {
-                        "id": "D-TXT-1",
-                        "diffType": "text",
-                        "risk": "high",
-                        "oldText": "条款说明旧版",
-                        "newText": "条款说明新版",
-                    }
-                ],
-            )
-        )
-        # Policy B: all core matrix fields MATCH, but has missing page -> push email judges 不一致（缺页）
-        session.add(
-            VerificationRecordRow(
-                id=rec_missing,
-                created_at=now,
-                updated_at=now,
-                policy_no="P-MISSING-PAGE",
-                product_name="瑞众福临门年金保险",
-                mode="PDF_PDF",
-                reviewer="linbowen",
-                verdict="FAIL",
-                old_pdf_page_count=12,
-                new_pdf_page_count=8,
-                stats={"diffCount": 1, "blockerCount": 1},
-                vision_models_used=[],
-                checks_snapshot=[
-                    {
-                        "fieldKey": "ContNo",
-                        "fieldLabel": "保单号",
-                        "oldPdfValue": "P-MISSING-PAGE",
-                        "newPdfValue": "P-MISSING-PAGE",
-                        "status": "MATCH",
-                    }
-                ],
-                top_diffs_summary=[],
-                compare_diffs_snapshot=[
-                    {
-                        "id": "D-MISS-1",
-                        "diffType": "page_structure",
-                        "risk": "high",
-                        "evidence": {"kind": "page_count_shortage", "oldPageCount": 12, "newPageCount": 8, "missingCount": 4},
-                    }
-                ],
-            )
-        )
-        session.add(
-            BatchJobRow(
-                id=job_id,
-                name="核心矩阵口径验证批次",
-                trigger="MANUAL",
-                status="COMPLETED",
-                created_at=now,
-                updated_at=now,
-                total_items=2,
-                success_items=2,
-                failed_items=0,
-            )
-        )
-        session.flush()
-        session.add_all(
-            [
-                BatchJobItemRow(
-                    id="ITEM-NONC01",
-                    job_id=job_id,
-                    policy_no="P-NONCORE-OK",
-                    status="SUCCESS",
-                    outcome="FAIL",
-                    old_page_count=10,
-                    new_page_count=10,
-                    verification_record_id=rec_noncore,
-                    created_at=now,
-                    updated_at=now,
-                ),
-                BatchJobItemRow(
-                    id="ITEM-MISS02",
-                    job_id=job_id,
-                    policy_no="P-MISSING-PAGE",
-                    status="SUCCESS",
-                    outcome="FAIL",
-                    old_page_count=12,
-                    new_page_count=8,
-                    verification_record_id=rec_missing,
-                    created_at=now,
-                    updated_at=now,
-                ),
-            ]
-        )
-        session.commit()
-
     with TestClient(app) as client:
+        with app.state.session_factory() as session:
+            # Policy A: all core matrix fields MATCH, but has non-core page text diff -> push email judges 一致
+            session.add(
+                VerificationRecordRow(
+                    id=rec_noncore,
+                    created_at=now,
+                    updated_at=now,
+                    policy_no="P-NONCORE-OK",
+                    product_name="瑞众福临门年金保险",
+                    mode="PDF_PDF",
+                    reviewer="linbowen",
+                    verdict="FAIL",
+                    old_pdf_page_count=10,
+                    new_pdf_page_count=10,
+                    stats={"diffCount": 2, "blockerCount": 1},
+                    vision_models_used=[],
+                    checks_snapshot=[
+                        {
+                            "fieldKey": "ContNo",
+                            "fieldLabel": "保单号",
+                            "oldPdfValue": "P-NONCORE-OK",
+                            "newPdfValue": "P-NONCORE-OK",
+                            "status": "MATCH",
+                        }
+                    ],
+                    top_diffs_summary=[],
+                    compare_diffs_snapshot=[
+                        {
+                            "id": "D-TXT-1",
+                            "diffType": "text",
+                            "risk": "high",
+                            "oldText": "条款说明旧版",
+                            "newText": "条款说明新版",
+                        }
+                    ],
+                )
+            )
+            # Policy B: all core matrix fields MATCH, but has missing page -> push email judges 不一致（缺页）
+            session.add(
+                VerificationRecordRow(
+                    id=rec_missing,
+                    created_at=now,
+                    updated_at=now,
+                    policy_no="P-MISSING-PAGE",
+                    product_name="瑞众福临门年金保险",
+                    mode="PDF_PDF",
+                    reviewer="linbowen",
+                    verdict="FAIL",
+                    old_pdf_page_count=12,
+                    new_pdf_page_count=8,
+                    stats={"diffCount": 1, "blockerCount": 1},
+                    vision_models_used=[],
+                    checks_snapshot=[
+                        {
+                            "fieldKey": "ContNo",
+                            "fieldLabel": "保单号",
+                            "oldPdfValue": "P-MISSING-PAGE",
+                            "newPdfValue": "P-MISSING-PAGE",
+                            "status": "MATCH",
+                        }
+                    ],
+                    top_diffs_summary=[],
+                    compare_diffs_snapshot=[
+                        {
+                            "id": "D-MISS-1",
+                            "diffType": "page_structure",
+                            "risk": "high",
+                            "evidence": {"kind": "page_count_shortage", "oldPageCount": 12, "newPageCount": 8, "missingCount": 4},
+                        }
+                    ],
+                )
+            )
+            session.add(
+                BatchJobRow(
+                    id=job_id,
+                    name="核心矩阵口径验证批次",
+                    trigger="MANUAL",
+                    status="COMPLETED",
+                    created_at=now,
+                    updated_at=now,
+                    total_items=2,
+                    success_items=2,
+                    failed_items=0,
+                )
+            )
+            session.flush()
+            session.add_all(
+                [
+                    BatchJobItemRow(
+                        id="ITEM-NONC01",
+                        job_id=job_id,
+                        policy_no="P-NONCORE-OK",
+                        status="SUCCESS",
+                        outcome="FAIL",
+                        old_page_count=10,
+                        new_page_count=10,
+                        verification_record_id=rec_noncore,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                    BatchJobItemRow(
+                        id="ITEM-MISS02",
+                        job_id=job_id,
+                        policy_no="P-MISSING-PAGE",
+                        status="SUCCESS",
+                        outcome="FAIL",
+                        old_page_count=12,
+                        new_page_count=8,
+                        verification_record_id=rec_missing,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                ]
+            )
+            session.commit()
+
         client.put(
             "/api/v1/workbench-settings",
             json={

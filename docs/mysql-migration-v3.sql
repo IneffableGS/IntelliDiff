@@ -203,8 +203,10 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
   updated_at                DATETIME(6)   NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY ux_notification_outbox_idempotency_key (idempotency_key),
+  KEY ix_notification_outbox_event_type (event_type),
   KEY ix_notification_outbox_status_retry (status, next_retry_at),
-  KEY ix_notification_outbox_target_id (target_id)
+  KEY ix_notification_outbox_target_id (target_id),
+  KEY ix_notification_outbox_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='异步通知发件箱';
 
@@ -225,6 +227,8 @@ CREATE TABLE IF NOT EXISTS ai_invocation_logs (
   PRIMARY KEY (id),
   KEY ix_ai_invocation_logs_trace_id (trace_id),
   KEY ix_ai_invocation_logs_task_id (task_id),
+  KEY ix_ai_invocation_logs_stage (stage),
+  KEY ix_ai_invocation_logs_status (status),
   KEY ix_ai_invocation_logs_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='AI 基座调用可观测性台账';
@@ -240,7 +244,8 @@ CREATE TABLE IF NOT EXISTS legal_holds (
   created_at   DATETIME(6)   NOT NULL,
   released_at  DATETIME(6)   NULL,
   PRIMARY KEY (id),
-  KEY ix_legal_holds_target_active (target_type, target_id, active)
+  KEY ix_legal_holds_target_active (target_type, target_id, active),
+  KEY ix_legal_holds_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='文件与台账法律保全锁';
 
@@ -342,6 +347,16 @@ SET schedule_time = '11:30,16:30',
 WHERE id = 'default'
   AND schedule_time = '08:00'
   AND schedule_interval_minutes = 60;
+
+-- 6c. 2026-12-23 数据库审查：补齐高频排序/清理/过滤索引（幂等，无破坏性操作）
+CALL pp_v3_add_index_if_missing('sessions', 'ix_sessions_expires_at', 'expires_at');
+CALL pp_v3_add_index_if_missing('pdf_compare_tasks', 'ix_pdf_compare_tasks_created_at', 'created_at');
+CALL pp_v3_add_index_if_missing('qingcloud_pdf_downloads', 'ix_qingcloud_pdf_downloads_created_at', 'created_at');
+CALL pp_v3_add_index_if_missing('notification_outbox', 'ix_notification_outbox_event_type', 'event_type');
+CALL pp_v3_add_index_if_missing('notification_outbox', 'ix_notification_outbox_created_at', 'created_at');
+CALL pp_v3_add_index_if_missing('ai_invocation_logs', 'ix_ai_invocation_logs_stage', 'stage');
+CALL pp_v3_add_index_if_missing('ai_invocation_logs', 'ix_ai_invocation_logs_status', 'status');
+CALL pp_v3_add_index_if_missing('legal_holds', 'ix_legal_holds_created_at', 'created_at');
 
 -- 7. 同步 alembic_version（仅在表为空或处于 20261217_0009 之前时更新，避免覆盖 20261222_0010 / 20261222_0011）
 CREATE TABLE IF NOT EXISTS alembic_version (
