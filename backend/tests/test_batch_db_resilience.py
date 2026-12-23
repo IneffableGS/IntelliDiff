@@ -125,3 +125,45 @@ def test_batch_two_phase_pagination_and_classified_503_diagnostics(tmp_path, mon
         assert err_body["code"] == "database_unavailable"
         assert "1038" in err_body["message"]
         assert err_body["details"][0]["category"] == "mysql_sort_memory"
+
+        # Verify errno 1406 surfaces the exact column name for instant root-cause triage
+        def _raise_1406(*_args, **_kwargs):
+            raise OperationalError(
+                "UPDATE ...",
+                {},
+                Exception(1406, "Data too long for column 'schedule_time' at row 1"),
+            )
+
+        monkeypatch.setattr(batch_api, "_clamp_limit", _raise_1406)
+        err1406 = client.get("/api/v1/batch/jobs")
+        assert err1406.status_code == 503
+        e1406_body = err1406.json()["error"]
+        assert e1406_body["code"] == "database_unavailable"
+        assert "schedule_time" in e1406_body["message"]
+        assert e1406_body["details"][0]["column"] == "schedule_time"
+
+
+def test_ensure_settings_skips_auto_upgrade_when_mysql_column_too_short(tmp_path, monkeypatch):
+    from app.services import workbench_settings as ws_svc
+
+    app = create_app(
+        Settings(
+            database_url=f"sqlite+pysqlite:///{tmp_path / 'short_col.db'}",
+            static_dir=str(tmp_path / "missing-dist"),
+            batch_schedule_enabled=False,
+        )
+    )
+    with TestClient(app) as client:
+        with app.state.session_factory() as s:
+            row = s.get(WorkbenchSettingsRow, SETTINGS_ID)
+            assert row is not None
+            row.schedule_time = "08:00"
+            row.schedule_interval_minutes = 60
+            s.commit()
+
+        monkeypatch.setattr(ws_svc, "_get_schedule_time_column_length", lambda _s: 5)
+        with app.state.session_factory() as s:
+            row = ensure_settings(s, app.state.settings)
+            assert row.schedule_time == "08:00"
+            assert row.schedule_interval_minutes == 60
+        assert client.get("/api/v1/batch/health").status_code == 200

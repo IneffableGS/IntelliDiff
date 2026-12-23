@@ -478,6 +478,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return "数据库排序缓冲区不足（MySQL errno 1038），请联系管理员检查索引或调大 sort_buffer_size", [detail]
         if errno == 1406 or "data too long for column" in raw_text:
             detail["category"] = "mysql_column_too_short"
+            import re as _re
+
+            col_m = _re.search(r"data too long for column ['`\"]?([a-zA-Z0-9_.]+)['`\"]?", raw_text)
+            col_name = col_m.group(1) if col_m else ""
+            if col_name:
+                detail["column"] = col_name
+                return (
+                    f"数据库字段长度不足（MySQL errno 1406，字段：{col_name}），"
+                    "请 DBA 执行最新迁移脚本（如 docs/mysql-migration-v3.sql 6b 段）扩展列宽",
+                    [detail],
+                )
             return "数据库字段长度不足（MySQL errno 1406），请 DBA 执行最新迁移脚本（如 docs/mysql-migration-v3.sql 6b 段扩列）", [detail]
         if errno in {1146, 1054} or "unknown column" in raw_text or "doesn't exist" in raw_text or "no such column" in raw_text or "no such table" in raw_text:
             detail["category"] = "schema_mismatch"

@@ -327,6 +327,33 @@ def _public(row: WorkbenchSettingsRow) -> dict:
     }
 
 
+_SCHEDULE_TIME_LEN_CACHE: dict[int, int | None] = {}
+
+
+def _get_schedule_time_column_length(session: Session) -> int | None:
+    """Return MySQL workbench_settings.schedule_time VARCHAR length (cached per engine), or None if unknown/non-MySQL."""
+    try:
+        bind = session.get_bind()
+        if bind is None or getattr(getattr(bind, "dialect", None), "name", "") != "mysql":
+            return None
+        cache_key = id(bind.engine if hasattr(bind, "engine") else bind)
+        if cache_key in _SCHEDULE_TIME_LEN_CACHE:
+            return _SCHEDULE_TIME_LEN_CACHE[cache_key]
+        from sqlalchemy import inspect as sa_inspect
+
+        insp = sa_inspect(bind)
+        cols = {c["name"]: c for c in insp.get_columns("workbench_settings")}
+        st_col = cols.get("schedule_time")
+        st_len = getattr(st_col["type"], "length", None) if st_col else None
+        resolved = int(st_len) if isinstance(st_len, int) else None
+        if resolved is not None and resolved >= 64:
+            # Only permanently cache upgraded length so DBA ALTER TABLE takes effect cleanly on next restart
+            _SCHEDULE_TIME_LEN_CACHE[cache_key] = resolved
+        return resolved
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRow:
     row = session.get(WorkbenchSettingsRow, SETTINGS_ID)
     if row is not None:
@@ -361,10 +388,19 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
             and (settings.batch_cron or "").strip() == DEFAULT_SCHEDULE_CRON
             and _default_interval_minutes(settings) == MAX_INTERVAL_MINUTES
         ):
-            row.schedule_time = DEFAULT_SCHEDULE_TIME
-            row.schedule_interval_minutes = MAX_INTERVAL_MINUTES
-            upgraded_schedule = True
-            dirty = True
+            st_col_len = _get_schedule_time_column_length(session)
+            if st_col_len is not None and st_col_len < len(DEFAULT_SCHEDULE_TIME):
+                logger.warning(
+                    "workbench_settings.schedule_time column length=%s < %s; skipping automatic "
+                    "multi-slot upgrade to avoid MySQL errno 1406. Run docs/mysql-migration-v3.sql section 6b.",
+                    st_col_len,
+                    len(DEFAULT_SCHEDULE_TIME),
+                )
+            else:
+                row.schedule_time = DEFAULT_SCHEDULE_TIME
+                row.schedule_interval_minutes = MAX_INTERVAL_MINUTES
+                upgraded_schedule = True
+                dirty = True
         if not getattr(row, "old_source_mode", None):
             row.old_source_mode = "LOCAL_DIR"
             dirty = True
@@ -397,12 +433,25 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
     now = datetime.now(timezone.utc)
     default_old_mode = "S3_PREFIX" if (getattr(settings, "old_s3_prefix", "") or "").strip() else "LOCAL_DIR"
     default_old_prefix = (getattr(settings, "old_s3_prefix", "") or "").strip()
+    initial_schedule_time = cron_to_time(settings.batch_cron)
+    st_col_len = _get_schedule_time_column_length(session)
+    if st_col_len is not None and st_col_len < len(initial_schedule_time):
+        first_slot = initial_schedule_time.split(",", 1)[0].strip()[:st_col_len]
+        logger.warning(
+            "workbench_settings.schedule_time column length=%s < %s; inserting first slot %r instead of %r. "
+            "Run docs/mysql-migration-v3.sql section 6b.",
+            st_col_len,
+            len(initial_schedule_time),
+            first_slot,
+            initial_schedule_time,
+        )
+        initial_schedule_time = first_slot
     row = WorkbenchSettingsRow(
         id=SETTINGS_ID,
         updated_at=now,
         focus_fields=_seed_focus(settings),
         schedule_enabled=bool(settings.batch_schedule_enabled),
-        schedule_time=cron_to_time(settings.batch_cron),
+        schedule_time=initial_schedule_time,
         schedule_interval_minutes=_default_interval_minutes(settings),
         scan_prefix="",
         old_source_mode=default_old_mode,
