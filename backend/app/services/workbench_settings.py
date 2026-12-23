@@ -267,6 +267,9 @@ def _normalize_alerts_update(existing: dict[str, Any], payload: dict) -> dict[st
     next_cfg["events"] = dict(DEFAULT_ALERTS["events"])
     if "alertState" not in next_cfg or not isinstance(next_cfg.get("alertState"), dict):
         next_cfg["alertState"] = existing.get("alertState") if isinstance(existing.get("alertState"), dict) else {}
+    # 保留零 DDL 多时刻调度覆写（若存在）
+    if existing.get("scheduleTimeOverride") and "scheduleTimeOverride" not in next_cfg:
+        next_cfg["scheduleTimeOverride"] = existing["scheduleTimeOverride"]
     return next_cfg
 
 
@@ -308,15 +311,52 @@ def _interval_minutes(row: WorkbenchSettingsRow) -> int:
     return normalize_interval_minutes(raw, default=MAX_INTERVAL_MINUTES)
 
 
+def resolve_effective_schedule_time(row: WorkbenchSettingsRow) -> str:
+    """Resolve effective schedule_time, preferring zero-DDL alerts_json.scheduleTimeOverride when present."""
+    raw_alerts = row.alerts_json if isinstance(getattr(row, "alerts_json", None), dict) else {}
+    override = str(raw_alerts.get("scheduleTimeOverride") or "").strip()
+    if override:
+        normalized = normalize_schedule_time(override)
+        if normalized:
+            return normalized
+    return str(row.schedule_time or DEFAULT_SCHEDULE_TIME)
+
+
+def _write_schedule_time_compat(session: Session, row: WorkbenchSettingsRow, canonical: str) -> None:
+    """Persist multi-slot schedule_time without DDL when legacy MySQL column length < len(canonical)."""
+    normalized = normalize_schedule_time(canonical) or canonical
+    st_col_len = _get_schedule_time_column_length(session)
+    current_alerts = dict(row.alerts_json) if isinstance(getattr(row, "alerts_json", None), dict) else {}
+    if st_col_len is not None and st_col_len < len(normalized):
+        first_slot = normalized.split(",", 1)[0].strip()[:st_col_len]
+        row.schedule_time = first_slot
+        current_alerts["scheduleTimeOverride"] = normalized
+        row.alerts_json = current_alerts
+        logger.info(
+            "workbench_settings.schedule_time column length=%s < %s; persisted full schedule %r "
+            "via zero-DDL alerts_json.scheduleTimeOverride (column holds %r)",
+            st_col_len,
+            len(normalized),
+            normalized,
+            first_slot,
+        )
+    else:
+        row.schedule_time = normalized
+        if "scheduleTimeOverride" in current_alerts:
+            current_alerts.pop("scheduleTimeOverride", None)
+            row.alerts_json = current_alerts
+
+
 def _public(row: WorkbenchSettingsRow) -> dict:
     interval = _interval_minutes(row)
+    effective_time = resolve_effective_schedule_time(row)
     return {
         "focusFields": list(row.focus_fields or []),
         "scheduleEnabled": bool(row.schedule_enabled),
-        "scheduleTime": row.schedule_time,
+        "scheduleTime": effective_time,
         "scheduleIntervalMinutes": interval,
-        "scheduleSummary": format_schedule_summary(row.schedule_time, interval),
-        "scheduleCron": time_to_cron(row.schedule_time),
+        "scheduleSummary": format_schedule_summary(effective_time, interval),
+        "scheduleCron": time_to_cron(effective_time),
         "scanPrefix": row.scan_prefix or "",
         "oldSourceMode": _old_source_mode(row),
         "oldScanPrefix": getattr(row, "old_scan_prefix", None) or "",
@@ -381,26 +421,23 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
             dirty = True
         prev_schedule_time = row.schedule_time
         prev_interval = getattr(row, "schedule_interval_minutes", None)
+        prev_alerts = dict(row.alerts_json) if isinstance(getattr(row, "alerts_json", None), dict) else None
         upgraded_schedule = False
+        has_override = bool(
+            isinstance(getattr(row, "alerts_json", None), dict)
+            and str(row.alerts_json.get("scheduleTimeOverride") or "").strip()
+        )
         if (
             row.schedule_time == "08:00"
+            and not has_override
             and prev_interval == 60
             and (settings.batch_cron or "").strip() == DEFAULT_SCHEDULE_CRON
             and _default_interval_minutes(settings) == MAX_INTERVAL_MINUTES
         ):
-            st_col_len = _get_schedule_time_column_length(session)
-            if st_col_len is not None and st_col_len < len(DEFAULT_SCHEDULE_TIME):
-                logger.warning(
-                    "workbench_settings.schedule_time column length=%s < %s; skipping automatic "
-                    "multi-slot upgrade to avoid MySQL errno 1406. Run docs/mysql-migration-v3.sql section 6b.",
-                    st_col_len,
-                    len(DEFAULT_SCHEDULE_TIME),
-                )
-            else:
-                row.schedule_time = DEFAULT_SCHEDULE_TIME
-                row.schedule_interval_minutes = MAX_INTERVAL_MINUTES
-                upgraded_schedule = True
-                dirty = True
+            _write_schedule_time_compat(session, row, DEFAULT_SCHEDULE_TIME)
+            row.schedule_interval_minutes = MAX_INTERVAL_MINUTES
+            upgraded_schedule = True
+            dirty = True
         if not getattr(row, "old_source_mode", None):
             row.old_source_mode = "LOCAL_DIR"
             dirty = True
@@ -424,6 +461,8 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
                 if upgraded_schedule:
                     row.schedule_time = prev_schedule_time
                     row.schedule_interval_minutes = prev_interval
+                    if prev_alerts is not None:
+                        row.alerts_json = prev_alerts
                 row.updated_at = prev_updated_at
                 try:
                     session.expire(row)
@@ -434,16 +473,18 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
     default_old_mode = "S3_PREFIX" if (getattr(settings, "old_s3_prefix", "") or "").strip() else "LOCAL_DIR"
     default_old_prefix = (getattr(settings, "old_s3_prefix", "") or "").strip()
     initial_schedule_time = cron_to_time(settings.batch_cron)
+    initial_alerts = dict(DEFAULT_ALERTS)
     st_col_len = _get_schedule_time_column_length(session)
     if st_col_len is not None and st_col_len < len(initial_schedule_time):
         first_slot = initial_schedule_time.split(",", 1)[0].strip()[:st_col_len]
-        logger.warning(
-            "workbench_settings.schedule_time column length=%s < %s; inserting first slot %r instead of %r. "
-            "Run docs/mysql-migration-v3.sql section 6b.",
+        initial_alerts["scheduleTimeOverride"] = initial_schedule_time
+        logger.info(
+            "workbench_settings.schedule_time column length=%s < %s; persisting full schedule %r "
+            "via zero-DDL alerts_json.scheduleTimeOverride (column holds %r)",
             st_col_len,
             len(initial_schedule_time),
-            first_slot,
             initial_schedule_time,
+            first_slot,
         )
         initial_schedule_time = first_slot
     row = WorkbenchSettingsRow(
@@ -456,7 +497,7 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
         scan_prefix="",
         old_source_mode=default_old_mode,
         old_scan_prefix=default_old_prefix,
-        alerts_json=dict(DEFAULT_ALERTS),
+        alerts_json=initial_alerts,
         llm_assist_json=dict(DEFAULT_LLM_ASSIST_CONFIG),
         file_retention_days=_default_retention_days(settings),
     )
@@ -502,7 +543,7 @@ def update_settings(session: Session, settings: Settings, payload: dict) -> Work
     if "scheduleTime" in payload:
         value = str(payload.get("scheduleTime") or "")
         time_to_cron(value)
-        row.schedule_time = normalize_schedule_time(value) or value
+        _write_schedule_time_compat(session, row, normalize_schedule_time(value) or value)
     if "scheduleIntervalMinutes" in payload:
         raw_interval = payload.get("scheduleIntervalMinutes")
         if isinstance(raw_interval, bool):

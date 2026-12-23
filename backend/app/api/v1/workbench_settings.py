@@ -5,7 +5,12 @@ from app.api.deps import get_operator, get_session, require_admin_access
 from app.core.config import Settings
 from app.services.alert_notify import send_test_email
 from app.services.audit_logs import record_audit_log
-from app.services.workbench_settings import public_settings, time_to_cron, update_settings
+from app.services.workbench_settings import (
+    public_settings,
+    resolve_effective_schedule_time,
+    time_to_cron,
+    update_settings,
+)
 
 router = APIRouter(prefix="/workbench-settings")
 
@@ -58,6 +63,7 @@ def write_workbench_settings(
     payload = body if isinstance(body, dict) else {}
     operator = get_operator(request)
     row = update_settings(session, settings, payload)
+    effective_schedule_time = resolve_effective_schedule_time(row)
     record_audit_log(
         session,
         operator=operator,
@@ -67,7 +73,7 @@ def write_workbench_settings(
         detail={
             "updatedKeys": sorted(payload.keys()),
             "scheduleEnabled": bool(row.schedule_enabled),
-            "scheduleTime": row.schedule_time,
+            "scheduleTime": effective_schedule_time,
             "scheduleIntervalMinutes": int(getattr(row, "schedule_interval_minutes", 1440) or 1440),
             "fileRetentionDays": int(getattr(row, "file_retention_days", 7) or 0),
         },
@@ -77,9 +83,9 @@ def write_workbench_settings(
     if callable(apply_batch):
         apply_batch(
             bool(row.schedule_enabled),
-            time_to_cron(row.schedule_time),
+            time_to_cron(effective_schedule_time),
             int(getattr(row, "schedule_interval_minutes", 1440) or 1440),
-            row.schedule_time,
+            effective_schedule_time,
         )
     apply_cleanup = getattr(request.app.state, "apply_cleanup_schedule", None)
     if callable(apply_cleanup):

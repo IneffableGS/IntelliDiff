@@ -143,7 +143,7 @@ def test_batch_two_phase_pagination_and_classified_503_diagnostics(tmp_path, mon
         assert e1406_body["details"][0]["column"] == "schedule_time"
 
 
-def test_ensure_settings_skips_auto_upgrade_when_mysql_column_too_short(tmp_path, monkeypatch):
+def test_ensure_settings_zero_ddl_json_persistence_when_mysql_column_too_short(tmp_path, monkeypatch):
     from app.services import workbench_settings as ws_svc
 
     app = create_app(
@@ -162,8 +162,53 @@ def test_ensure_settings_skips_auto_upgrade_when_mysql_column_too_short(tmp_path
             s.commit()
 
         monkeypatch.setattr(ws_svc, "_get_schedule_time_column_length", lambda _s: 5)
+
+        # 1. GET /workbench-settings upgrades 08:00/60 -> 11:30 in VARCHAR(5) + 11:30,16:30 in alerts_json
+        res = client.get("/api/v1/workbench-settings")
+        assert res.status_code == 200
+        body = res.json()["data"]["settings"]
+        assert body["scheduleTime"] == "11:30,16:30"
+        assert body["scheduleCron"] == "30 11,16 * * *"
+        assert body["scheduleIntervalMinutes"] == 1440
+        assert "scheduleTimeOverride" not in body["alerts"]
+
         with app.state.session_factory() as s:
-            row = ensure_settings(s, app.state.settings)
-            assert row.schedule_time == "08:00"
-            assert row.schedule_interval_minutes == 60
-        assert client.get("/api/v1/batch/health").status_code == 200
+            row = s.get(WorkbenchSettingsRow, SETTINGS_ID)
+            assert row is not None
+            assert row.schedule_time == "11:30"  # fits VARCHAR(5)!
+            assert row.alerts_json["scheduleTimeOverride"] == "11:30,16:30"
+
+        # 2. Updating alerts.pushEmails preserves scheduleTimeOverride
+        put_alerts = client.put(
+            "/api/v1/workbench-settings",
+            json={"alerts": {"pushEmails": ["qa@ruiinsurance.com"]}},
+        )
+        assert put_alerts.status_code == 200
+        assert put_alerts.json()["data"]["settings"]["scheduleTime"] == "11:30,16:30"
+        assert put_alerts.json()["data"]["settings"]["alerts"]["pushEmails"] == ["qa@ruiinsurance.com"]
+
+        # 3. Updating scheduleTime to custom multi-slot succeeds with 200 on VARCHAR(5)
+        put_sched = client.put(
+            "/api/v1/workbench-settings",
+            json={"scheduleTime": "09:15,15:45", "scheduleIntervalMinutes": 1440},
+        )
+        assert put_sched.status_code == 200
+        assert put_sched.json()["data"]["settings"]["scheduleTime"] == "09:15,15:45"
+        with app.state.session_factory() as s:
+            row = s.get(WorkbenchSettingsRow, SETTINGS_ID)
+            assert row is not None
+            assert row.schedule_time == "09:15"
+            assert row.alerts_json["scheduleTimeOverride"] == "09:15,15:45"
+
+        # 4. Once DBA upgrades column to VARCHAR(64), saving clears override and writes column directly
+        monkeypatch.setattr(ws_svc, "_get_schedule_time_column_length", lambda _s: 64)
+        put_after_ddl = client.put(
+            "/api/v1/workbench-settings",
+            json={"scheduleTime": "11:30,16:30"},
+        )
+        assert put_after_ddl.status_code == 200
+        with app.state.session_factory() as s:
+            row = s.get(WorkbenchSettingsRow, SETTINGS_ID)
+            assert row is not None
+            assert row.schedule_time == "11:30,16:30"
+            assert "scheduleTimeOverride" not in (row.alerts_json or {})
