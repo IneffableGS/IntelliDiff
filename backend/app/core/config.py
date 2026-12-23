@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     database_io_timeout_seconds: int = 30
     database_pool_size: int = 10
     database_max_overflow: int = 20
-    database_pool_recycle_seconds: int = 1800
+    database_pool_recycle_seconds: int = 300
     # 构建后的前端目录。存在时由 API 进程直接托管页面。
     static_dir: str = str(_REPO_ROOT / "dist")
     # 双版本 PDF 比对的本地文件目录。任务与结果仍写入主库。

@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy.exc import DataError
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -374,24 +374,25 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
         if dirty:
             prev_updated_at = row.updated_at
             row.updated_at = datetime.now(timezone.utc)
-            if upgraded_schedule:
-                try:
-                    with session.begin_nested():
-                        session.flush()
-                except DataError as exc:
-                    # Defense-in-depth for legacy MySQL VARCHAR(5) schedule_time (errno 1406):
-                    # keep existing schedule values intact so read paths (e.g. Reports Center) stay up.
-                    logger.warning(
-                        "workbench_settings.schedule_time auto-upgrade skipped (likely legacy column length < 64); "
-                        "run docs/mysql-migration-v3.sql section 6b or ALTER TABLE MODIFY COLUMN schedule_time VARCHAR(64): %s",
-                        exc,
-                    )
+            try:
+                with session.begin_nested():
+                    session.flush()
+            except SQLAlchemyError as exc:
+                # Defense-in-depth: never let an opportunistic read-path auto-upgrade
+                # (e.g. legacy MySQL VARCHAR(5) schedule_time errno 1406, or concurrent
+                # InnoDB lock contention 1205/1213 right after redeploy) crash GET endpoints with 503.
+                logger.warning(
+                    "workbench_settings opportunistic auto-upgrade skipped due to DB error: %s",
+                    exc,
+                )
+                if upgraded_schedule:
                     row.schedule_time = prev_schedule_time
                     row.schedule_interval_minutes = prev_interval
-                    row.updated_at = prev_updated_at
-                    session.flush()
-            else:
-                session.flush()
+                row.updated_at = prev_updated_at
+                try:
+                    session.expire(row)
+                except Exception:  # noqa: BLE001
+                    pass
         return row
     now = datetime.now(timezone.utc)
     default_old_mode = "S3_PREFIX" if (getattr(settings, "old_s3_prefix", "") or "").strip() else "LOCAL_DIR"
@@ -410,8 +411,15 @@ def ensure_settings(session: Session, settings: Settings) -> WorkbenchSettingsRo
         llm_assist_json=dict(DEFAULT_LLM_ASSIST_CONFIG),
         file_retention_days=_default_retention_days(settings),
     )
-    session.add(row)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.add(row)
+            session.flush()
+    except IntegrityError:
+        existing = session.get(WorkbenchSettingsRow, SETTINGS_ID)
+        if existing is not None:
+            return existing
+        raise
     return row
 
 

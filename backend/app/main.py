@@ -465,6 +465,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         )
 
+    def _classify_db_error(exc: SQLAlchemyError) -> tuple[str, list[dict[str, object]]]:
+        orig = getattr(exc, "orig", None)
+        args = getattr(orig, "args", ()) if orig is not None else ()
+        errno: int | None = args[0] if (isinstance(args, tuple) and args and isinstance(args[0], int)) else None
+        raw_text = f"{exc} {orig or ''}".lower()
+        detail: dict[str, object] = {"exception": type(exc).__name__}
+        if errno is not None:
+            detail["errno"] = errno
+        if errno == 1038 or "out of sort memory" in raw_text:
+            detail["category"] = "mysql_sort_memory"
+            return "数据库排序缓冲区不足（MySQL errno 1038），请联系管理员检查索引或调大 sort_buffer_size", [detail]
+        if errno == 1406 or "data too long for column" in raw_text:
+            detail["category"] = "mysql_column_too_short"
+            return "数据库字段长度不足（MySQL errno 1406），请 DBA 执行最新迁移脚本（如 docs/mysql-migration-v3.sql 6b 段扩列）", [detail]
+        if errno in {1146, 1054} or "unknown column" in raw_text or "doesn't exist" in raw_text or "no such column" in raw_text or "no such table" in raw_text:
+            detail["category"] = "schema_mismatch"
+            return "数据库表结构与当前版本不一致（缺少表或列），请 DBA 执行离线升级包内的最新 SQL 迁移脚本后重试", [detail]
+        if errno in {1205, 1213} or "lock wait timeout" in raw_text or "deadlock" in raw_text or "database is locked" in raw_text:
+            detail["category"] = "lock_contention"
+            return "数据库并发锁等待超时，请稍后 2–3 秒重试（如频繁出现请检查是否有长事务阻塞）", [detail]
+        if errno in {2003, 2006, 2013, 1040, 1045} or "gone away" in raw_text or "lost connection" in raw_text or "can't connect" in raw_text:
+            detail["category"] = "connection_lost"
+            return "数据库连接暂时中断或不可达，请稍后重试并检查 MySQL 网络与账号状态", [detail]
+        detail["category"] = "database_error"
+        return "数据库暂不可用，请稍后重试或联系管理员（详见服务端 server.log）", [detail]
+
     @app.exception_handler(SQLAlchemyError)
     async def database_error(_request: Request, exc: SQLAlchemyError) -> JSONResponse:
         orig = getattr(exc, "orig", None)
@@ -474,8 +500,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             type(exc).__name__,
             f"{type(orig).__name__}{getattr(orig, 'args', '')}" if orig is not None else "-",
         )
+        message, details = _classify_db_error(exc)
         return await api_error(
-            _request, ApiError(503, "database_unavailable", "数据库暂不可用，请稍后重试或联系管理员")
+            _request, ApiError(503, "database_unavailable", message, details=details)
         )
 
     @app.exception_handler(Exception)

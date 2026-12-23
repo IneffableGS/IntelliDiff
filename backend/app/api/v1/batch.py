@@ -553,6 +553,12 @@ def _batch_run_admitted(
             end_time=end_time,
         )
     except SQLAlchemyError as exc:
+        orig = getattr(exc, "orig", None)
+        logger.error(
+            "run_batch persistence failed exception=%s orig=%s",
+            type(exc).__name__,
+            f"{type(orig).__name__}{getattr(orig, 'args', '')}" if orig is not None else "-",
+        )
         raise ApiError(503, "batch_persistence_failed", "数据库暂时无法保存跑批任务，请稍后重试") from exc
     cfg = job.config_json if isinstance(job.config_json, dict) else {}
     # run_batch() has already persisted the job and (when async) spawned the background worker.
@@ -704,11 +710,21 @@ def batch_jobs(
     total = int(session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     clamped = _clamp_limit(limit)
     safe_offset = max(0, offset)
-    rows = list(
-        session.scalars(
-            stmt.order_by(ordered, BatchJobRow.created_at.desc()).limit(clamped).offset(safe_offset)
-        ).all()
+    # Two-phase ID pagination: keep JSON/TEXT columns (config_json, error_summary)
+    # out of MySQL's sort buffer to prevent errno 1038 (Out of sort memory).
+    id_stmt = (
+        stmt.with_only_columns(BatchJobRow.id)
+        .order_by(ordered, BatchJobRow.created_at.desc(), BatchJobRow.id.desc())
+        .limit(clamped)
+        .offset(safe_offset)
     )
+    page_ids = list(session.scalars(id_stmt).all())
+    if page_ids:
+        fetched = list(session.scalars(select(BatchJobRow).where(BatchJobRow.id.in_(page_ids))).all())
+        by_id = {row.id: row for row in fetched}
+        rows = [by_id[jid] for jid in page_ids if jid in by_id]
+    else:
+        rows = []
     return {
         "data": {
             "jobs": [_job_to_api(row) for row in rows],
@@ -726,11 +742,10 @@ def batch_job_detail(job_id: str, session: Session = Depends(get_session)) -> di
         raise ApiError(404, "not_found", "未找到批量任务")
     items = list(
         session.scalars(
-            select(BatchJobItemRow)
-            .where(BatchJobItemRow.job_id == job_id)
-            .order_by(BatchJobItemRow.policy_no)
+            select(BatchJobItemRow).where(BatchJobItemRow.job_id == job_id)
         ).all()
     )
+    items.sort(key=lambda item: item.policy_no or "")
     return {"data": {"job": _job_to_api(job, items)}}
 
 
@@ -813,11 +828,19 @@ def batch_ledger_reports(
     total = int(session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     clamped = _clamp_limit(limit, 100)
     safe_offset = max(0, offset)
-    jobs = list(
-        session.scalars(
-            stmt.order_by(BatchJobRow.created_at.desc()).limit(clamped).offset(safe_offset)
-        ).all()
+    id_stmt = (
+        stmt.with_only_columns(BatchJobRow.id)
+        .order_by(BatchJobRow.created_at.desc(), BatchJobRow.id.desc())
+        .limit(clamped)
+        .offset(safe_offset)
     )
+    page_ids = list(session.scalars(id_stmt).all())
+    if page_ids:
+        fetched = list(session.scalars(select(BatchJobRow).where(BatchJobRow.id.in_(page_ids))).all())
+        by_id = {j.id: j for j in fetched}
+        jobs = [by_id[jid] for jid in page_ids if jid in by_id]
+    else:
+        jobs = []
 
     entries: list[dict] = []
     agg_policies = 0
@@ -1091,11 +1114,20 @@ def batch_job_items(
     total = int(session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     clamped = _clamp_limit(limit)
     safe_offset = max(0, offset)
-    rows = list(
-        session.scalars(
-            stmt.order_by(ordered, BatchJobItemRow.policy_no).limit(clamped).offset(safe_offset)
-        ).all()
+    # Two-phase ID pagination: avoid MySQL errno 1038 (Out of sort memory) on TEXT/URL columns.
+    id_stmt = (
+        stmt.with_only_columns(BatchJobItemRow.id)
+        .order_by(ordered, BatchJobItemRow.policy_no, BatchJobItemRow.id)
+        .limit(clamped)
+        .offset(safe_offset)
     )
+    page_ids = list(session.scalars(id_stmt).all())
+    if page_ids:
+        fetched = list(session.scalars(select(BatchJobItemRow).where(BatchJobItemRow.id.in_(page_ids))).all())
+        by_id = {item.id: item for item in fetched}
+        rows = [by_id[iid] for iid in page_ids if iid in by_id]
+    else:
+        rows = []
     return {
         "data": {
             "items": [_item_to_api(item) for item in rows],

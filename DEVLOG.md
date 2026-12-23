@@ -48,13 +48,19 @@
   - `src/App.tsx`、`src/components/RealPdfDualViewer.tsx`、`src/components/ComparisonJsonPanel.tsx`：PDF 工作台顶栏 KPI、通用 PDF 概览、底部状态栏、侧边执行进度头与进行中阶段步骤全部锚定后端时间戳实时每秒递增，任务完成/失败/取消立即停表并与后端 `durationMs`、`RecentCompareDrawer` 保持一致。
   - `src/components/BatchJobsPanel.tsx`、`src/components/BatchJobDetailWorkspace.tsx`、`src/components/BatchLedgerReportsSection.tsx`、`src/components/MultiFormatWorkbench.tsx`：全面接入 `<LiveTaskDuration>` / `useLiveNow`，彻底消除运行中任务静态显示 `—` 或计时停滞的问题。
 
-#### 5. 回归验证与离线部署包复核
+#### 5. 批量任务页 MySQL 503 根治与数据库抗并发加固（`1038` / `1205/1213` / 连接池 / 精准分类诊断）
+- `backend/app/api/v1/batch.py`：`GET /api/v1/batch/jobs`、`GET /api/v1/batch/jobs/{job_id}/items`、`GET /api/v1/batch/ledger-reports` 全面改造为两阶段 ID 分页，`batch_job_detail` 子项移至内存排序，彻底消除 MySQL `errno 1038 (Out of sort memory)`；`POST /api/v1/batch/jobs` 持久层异常补充底层 `errno` 日志。
+- `backend/app/services/workbench_settings.py`：`ensure_settings()` 全部自动升级写入纳入 `begin_nested()` 保存点并兜底全部 `SQLAlchemyError`，首行 `INSERT` 增补 `IntegrityError` 并发重读，杜绝重部署冷启动并行只读请求互相锁死报 503。
+- `backend/app/core/config.py` 与 `backend/app/main.py`：`database_pool_recycle_seconds` 默认值由 `1800` 调整为 `300` 秒降低死连接概率；全局 `SQLAlchemyError` 处理器新增 `_classify_db_error()` 按 `errno`（`1038` / `1406` / `1146` / `1054` / `1205` / `1213` / `2006` / `2013`）输出明确中文诊断与结构化 `details`。
+- 新增回归测试 `backend/tests/test_batch_db_resilience.py`。
+
+#### 6. 回归验证与离线部署包复核
 - 新增后端回归测试 `backend/tests/test_report_push.py` 与 `backend/tests/test_duration_consistency.py`，补充 `backend/tests/test_policy_contract_fields.py`、`src/utils/pageElements.test.ts` 与 `src/utils/taskDuration.test.ts` 边界用例。
 - 全链路质量门禁与离线部署包复核重建通过：
   - 前端 `npm run check`：`tsc --noEmit` 0 错误、**113/113** 单测通过、`vite build` 成功。
   - 后端发布契约门禁 `release_contract_gate`：**77 passed, 0 failed**；本轮新增/变更专项回归 **15 passed**。
-  - 全量离线包：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`1.0.0+8e9fa5907d40`，`533,495,944 B`，`1,894` 文件，SHA-256 `e9f5a92e1373b9e12fbec67681adb5c9c529b4108767e5f722dd1a701db37592`）。
-  - 增量升级包：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`1.0.0+cb7b76b5f3f0`，`65,896,212 B`，`1,784` 文件，SHA-256 `54b798365328c530a05bd6c07083e8431a712df42feca8cd2c7fb79963fa09ef`）。
+  - 全量离线包：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`1.0.0+32dd6d024558`，`533,494,828 B`，`1,894` 文件，SHA-256 `704b19bcf4bd4e29fb77e4907566a775d8de2f9cb926dc2cabf4e8cf83f91c37`）。
+  - 增量升级包：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`1.0.0+f23a34e2591e`，`65,898,865 B`，`1,784` 文件，SHA-256 `057976cdbd869d85feb42f75af742b04198651b9e087a1bc316506fc6651d443`）。
 
 ---
 
