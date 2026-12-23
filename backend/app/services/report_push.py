@@ -4,10 +4,15 @@ and deliver them via SMTP to chosen users and/or RBAC roles (using each user's m
 
 from __future__ import annotations
 
+import html as _html
 import json
 import re
 import secrets
+import smtplib
+import socket
+import ssl
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from typing import Any
 
 from sqlalchemy import select
@@ -18,7 +23,13 @@ from app.models.batch import BatchJobFindingRow, BatchJobItemRow, BatchJobRow
 from app.models.identity import UserRow
 from app.models.records import VerificationRecordRow
 from app.models.reliability import ReportPushLogRow
-from app.services.alert_notify import _smtp_from_row, resolve_mail_from, send_smtp_mail
+from app.services.alert_notify import (
+    _format_smtp_dns_error,
+    _smtp_from_row,
+    normalize_smtp_host,
+    resolve_mail_from,
+    send_smtp_mail,
+)
 from app.services.audit_logs import record_audit_log
 from app.services.auth import DEFAULT_ORG_NAME
 from app.services.batch_report import build_batch_report
@@ -29,6 +40,8 @@ from app.services.records import ApiError, assert_record_id, get_record
 from app.services.report_export import build_batch_ledger_html, build_export_html, build_export_markdown
 from app.services.workbench_settings import ensure_settings, public_alerts
 
+_DEFAULT_SEND_SMTP_MAIL = send_smtp_mail
+
 ROLE_LABELS_ZH: dict[str, str] = {
     "admin": "管理员 (Admin)",
     "reviewer": "复核员 (Reviewer)",
@@ -38,6 +51,13 @@ ROLE_LABELS_ZH: dict[str, str] = {
 
 ROLE_ORDER: tuple[str, ...] = ("admin", "reviewer", "auditor", "viewer")
 
+REPORT_FORMAT_LABELS_ZH: dict[str, str] = {
+    "html": "HTML 离线对比报告",
+    "json": "JSON 标准源数据报告",
+    "markdown": "Markdown 对比报告",
+    "none": "无附件（仅正文摘要）",
+}
+
 ALLOWED_EXTRA_EMAIL_DOMAIN = "@ruiinsurance.com"
 _EXTRA_CORP_EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@ruiinsurance\.com$")
 _EXTRA_EMAIL_SPLIT_RE = re.compile(r"[,;，；\s]+")
@@ -45,6 +65,7 @@ MAX_EXTRA_EMAILS = 50
 _BEIJING_TZ = timezone(timedelta(hours=8))
 _PAGE_SHORTAGE_TOLERANCE = 2
 _MISSING_PAGE_KEYWORDS = ("严重缺页", "缺失页面", "page_count_shortage")
+_PUSH_CONSISTENCY_RULE = "仅以核心矩阵字段为准（所有核心字段一致即判定一致，缺页除外）"
 
 
 def format_beijing_datetime(dt: datetime | None = None) -> str:
@@ -53,6 +74,259 @@ def format_beijing_datetime(dt: datetime | None = None) -> str:
     if target.tzinfo is None:
         target = target.replace(tzinfo=timezone.utc)
     return target.astimezone(_BEIJING_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def _esc(val: Any) -> str:
+    return _html.escape(str(val if val is not None else ""), quote=True)
+
+
+def _status_badge_html(label: str, tone: str) -> str:
+    palette = {
+        "pass": ("#166534", "#f0fdf4", "#bbf7d0"),
+        "fail": ("#991b1b", "#fef2f2", "#fecaca"),
+        "warn": ("#92400e", "#fffbeb", "#fde68a"),
+    }
+    fg, bg, bd = palette.get(tone, ("#334155", "#f8fafc", "#cbd5e1"))
+    return (
+        f'<span style="display:inline-block;padding:2px 8px;font-size:12px;line-height:18px;'
+        f'font-weight:600;color:{fg};background-color:{bg};border:1px solid {bd};'
+        f'white-space:nowrap;">{_esc(label)}</span>'
+    )
+
+
+def build_push_email_html(
+    *,
+    report_type: str,
+    title: str,
+    kpi_items: list[tuple[str, str, str]],
+    rows: list[dict[str, str]],
+    note: str,
+    report_format: str,
+    attachment_names: list[str],
+    target_scope: str,
+    recipient_count: int,
+    operator: str,
+    pushed_at_bj: str,
+) -> str:
+    """Render Layout A HTML email body (table-based, 640px centered, 100% inline CSS, offline-safe)."""
+    type_badge = "单份核验报告推送" if report_type == "verification_record" else "批量报告推送"
+    col2_header = "保单号 / 产品名称" if report_type == "verification_record" else "批次名称 / 编号"
+    col3_header = "核验结论" if report_type == "verification_record" else "状态 / 一致性"
+    section_heading = "包含核验报告明细" if report_type == "verification_record" else "包含批量任务明细"
+
+    kpi_cells: list[str] = []
+    col_width = f"{100 // max(1, len(kpi_items))}%"
+    for idx_k, (k_label, k_val, k_color) in enumerate(kpi_items):
+        border_left = "border-left:1px solid #e2e8f0;" if idx_k > 0 else ""
+        kpi_cells.append(
+            f'<td width="{col_width}" style="padding:14px 12px;text-align:center;{border_left}'
+            f'background-color:#f8fafc;vertical-align:top;">'
+            f'<div style="font-size:12px;line-height:18px;color:#64748b;margin-bottom:4px;">{_esc(k_label)}</div>'
+            f'<div style="font-size:20px;line-height:26px;font-weight:700;color:{k_color};'
+            f'font-variant-numeric:tabular-nums;">{_esc(k_val)}</div>'
+            f"</td>"
+        )
+
+    table_rows_html: list[str] = []
+    for idx_r, row in enumerate(rows, start=1):
+        bg = "#ffffff" if idx_r % 2 == 1 else "#f8fafc"
+        sub = row.get("sub") or ""
+        sub_html = (
+            f'<div style="font-size:12px;line-height:18px;color:#64748b;margin-top:2px;">{_esc(sub)}</div>'
+            if sub
+            else ""
+        )
+        badge_html = _status_badge_html(row.get("badge") or "—", row.get("tone") or "neutral")
+        table_rows_html.append(
+            f'<tr style="background-color:{bg};">'
+            f'<td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;'
+            f'color:#64748b;text-align:center;vertical-align:top;font-variant-numeric:tabular-nums;">{idx_r}</td>'
+            f'<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;font-size:13px;'
+            f'color:#0f172a;vertical-align:top;word-break:break-all;">'
+            f'<div style="font-weight:600;line-height:19px;">{_esc(row.get("name") or "—")}</div>{sub_html}'
+            f"</td>"
+            f'<td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;">{badge_html}</td>'
+            f'<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;font-size:12px;'
+            f'line-height:18px;color:#334155;vertical-align:top;">{_esc(row.get("detail") or "—")}</td>'
+            f"</tr>"
+        )
+
+    note_block = ""
+    if note:
+        safe_note = _esc(note).replace("\n", "<br/>")
+        note_block = (
+            '<tr><td style="padding:0 24px 16px 24px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            'style="border-collapse:collapse;background-color:#eff6ff;border:1px solid #bfdbfe;">'
+            '<tr><td style="padding:12px 14px;font-size:13px;line-height:20px;color:#1e3a8a;">'
+            f'<strong style="color:#1d4ed8;">推送附言：</strong>{safe_note}'
+            "</td></tr></table></td></tr>"
+        )
+
+    attachment_block = ""
+    if attachment_names:
+        fmt_label = REPORT_FORMAT_LABELS_ZH.get(report_format, report_format)
+        files_str = "、".join(attachment_names)
+        attachment_block = (
+            '<tr><td style="padding:0 24px 16px 24px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            'style="border-collapse:collapse;background-color:#f8fafc;border:1px solid #e2e8f0;">'
+            '<tr><td style="padding:10px 14px;font-size:12px;line-height:18px;color:#475569;">'
+            f'<strong style="color:#0f172a;">附件说明：</strong>已随信附带 {_esc(fmt_label)}（{_esc(files_str)}）'
+            "</td></tr></table></td></tr>"
+        )
+
+    font_stack = "Inter,'PingFang SC','Microsoft YaHei','Helvetica Neue',Arial,sans-serif"
+    return (
+        '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/>'
+        '<meta name="viewport" content="width=device-width,initial-scale=1.0"/>'
+        f"<title>{_esc(title)}</title></head>"
+        f'<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:{font_stack};color:#0f172a;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="border-collapse:collapse;background-color:#f1f5f9;">'
+        '<tr><td align="center" style="padding:24px 12px;">'
+        '<table role="presentation" width="640" cellpadding="0" cellspacing="0" '
+        'style="border-collapse:collapse;width:640px;max-width:100%;background-color:#ffffff;'
+        'border:1px solid #cbd5e1;">'
+        # Top 3px brand blue bar
+        '<tr><td style="height:3px;line-height:3px;font-size:0;background-color:#2563eb;">&nbsp;</td></tr>'
+        # Brand header
+        '<tr><td style="padding:18px 24px;border-bottom:1px solid #e2e8f0;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">'
+        "<tr>"
+        '<td style="vertical-align:middle;">'
+        '<span style="font-size:16px;font-weight:700;color:#0f172a;letter-spacing:0.02em;">瑞智核芯 • 智核比对</span>'
+        '<span style="font-size:12px;color:#64748b;margin-left:8px;">IntelliDiff</span>'
+        "</td>"
+        '<td align="right" style="vertical-align:middle;">'
+        '<span style="display:inline-block;padding:3px 10px;font-size:12px;line-height:18px;'
+        'font-weight:600;color:#1d4ed8;background-color:#eff6ff;border:1px solid #bfdbfe;">'
+        f"{_esc(type_badge)}</span>"
+        "</td>"
+        "</tr></table></td></tr>"
+        # Title & consistency rule
+        '<tr><td style="padding:20px 24px 14px 24px;">'
+        f'<div style="font-size:18px;line-height:26px;font-weight:700;color:#0f172a;">{_esc(title)}</div>'
+        f'<div style="font-size:12px;line-height:18px;color:#64748b;margin-top:6px;">判定口径：{_esc(_PUSH_CONSISTENCY_RULE)}</div>'
+        "</td></tr>"
+        # 4-col KPI strip
+        '<tr><td style="padding:0 24px 20px 24px;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="border-collapse:collapse;border:1px solid #cbd5e1;">'
+        f"<tr>{''.join(kpi_cells)}</tr>"
+        "</table></td></tr>"
+        # Detail table
+        '<tr><td style="padding:0 24px 18px 24px;">'
+        f'<div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">{_esc(section_heading)}</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="border-collapse:collapse;border:1px solid #cbd5e1;">'
+        '<thead><tr style="background-color:#f1f5f9;">'
+        '<th width="36" style="padding:8px;border-bottom:1px solid #cbd5e1;font-size:12px;font-weight:600;color:#475569;text-align:center;">#</th>'
+        f'<th style="padding:8px 10px;border-bottom:1px solid #cbd5e1;font-size:12px;font-weight:600;color:#475569;text-align:left;">{_esc(col2_header)}</th>'
+        f'<th width="120" style="padding:8px;border-bottom:1px solid #cbd5e1;font-size:12px;font-weight:600;color:#475569;text-align:left;">{_esc(col3_header)}</th>'
+        '<th width="180" style="padding:8px 10px;border-bottom:1px solid #cbd5e1;font-size:12px;font-weight:600;color:#475569;text-align:left;">差异与说明</th>'
+        "</tr></thead>"
+        f"<tbody>{''.join(table_rows_html)}</tbody>"
+        "</table></td></tr>"
+        f"{note_block}"
+        f"{attachment_block}"
+        # Footer
+        '<tr><td style="padding:14px 24px 18px 24px;background-color:#f8fafc;border-top:1px solid #e2e8f0;'
+        'font-size:12px;line-height:20px;color:#64748b;">'
+        f'<div>推送范围：{_esc(target_scope)}（共 {recipient_count} 人）</div>'
+        f'<div>推送操作人：{_esc(operator)} &nbsp;·&nbsp; 推送时间：{_esc(pushed_at_bj)}（北京时间）</div>'
+        "</td></tr>"
+        "</table></td></tr></table></body></html>"
+    )
+
+
+def _send_report_push_smtp(
+    *,
+    host: str,
+    port: int,
+    use_tls: bool,
+    username: str,
+    password: str,
+    mail_from: str,
+    recipients: list[str],
+    subject: str,
+    body: str,
+    html_body: str | None = None,
+    attachments: list[dict[str, Any]] | None = None,
+    message_id: str | None = None,
+) -> None:
+    """Send multipart/alternative (text + HTML) report push email; delegates if send_smtp_mail is monkeypatched."""
+    if send_smtp_mail is not _DEFAULT_SEND_SMTP_MAIL:
+        kwargs: dict[str, Any] = {
+            "host": host,
+            "port": port,
+            "use_tls": use_tls,
+            "username": username,
+            "password": password,
+            "mail_from": mail_from,
+            "recipients": recipients,
+            "subject": subject,
+            "body": body,
+        }
+        if html_body:
+            kwargs["html_body"] = html_body
+        if message_id:
+            kwargs["message_id"] = message_id
+        if attachments:
+            kwargs["attachments"] = attachments
+        send_smtp_mail(**kwargs)
+        return
+
+    cleaned_host = normalize_smtp_host(host)
+    if not cleaned_host:
+        raise ApiError(400, "validation_error", "请填写 SMTP 主机")
+    if not recipients:
+        raise ApiError(400, "validation_error", "请至少添加一个收件人")
+    resolved_from = resolve_mail_from(username=username, mail_from=mail_from)
+
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = resolved_from
+    message["To"] = ", ".join(recipients)
+    if message_id:
+        message["Message-ID"] = message_id
+    message.set_content(body)
+    if html_body:
+        message.add_alternative(html_body, subtype="html")
+
+    for att in attachments or []:
+        content = att.get("content")
+        if content is None:
+            continue
+        if isinstance(content, str):
+            content_bytes = content.encode(str(att.get("charset") or "utf-8"))
+        else:
+            content_bytes = bytes(content)
+        message.add_attachment(
+            content_bytes,
+            maintype=str(att.get("maintype") or "application"),
+            subtype=str(att.get("subtype") or "octet-stream"),
+            filename=str(att.get("filename") or "attachment.bin"),
+        )
+
+    raw = message.as_bytes()
+    context = ssl.create_default_context()
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(cleaned_host, port, context=context, timeout=30) as server:
+                if username:
+                    server.login(username, password)
+                server.sendmail(resolved_from, recipients, raw)
+            return
+
+        with smtplib.SMTP(cleaned_host, port, timeout=30) as server:
+            if use_tls:
+                server.starttls(context=context)
+            if username:
+                server.login(username, password)
+            server.sendmail(resolved_from, recipients, raw)
+    except socket.gaierror as exc:
+        raise _format_smtp_dns_error(cleaned_host, port, exc) from exc
 
 
 def _has_page_count_shortage(old_page_count: Any, new_page_count: Any) -> bool:
@@ -468,7 +742,7 @@ def _build_verification_reports_payload(
     *,
     report_ids: list[str],
     report_format: str,
-) -> tuple[list[str], list[str], str, str, list[dict[str, Any]]]:
+) -> tuple[list[str], list[str], str, str, list[dict[str, Any]], dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for raw_id in report_ids[:50]:
         rid = str(raw_id or "").strip()
@@ -492,23 +766,61 @@ def _build_verification_reports_payload(
         if len(records) == 1
         else f"[IntelliDiff] 对比报告汇总推送（共 {len(records)} 份核验报告）"
     )
+    html_title = (
+        f"核验对比报告：{records[0].get('policyNo') or records[0].get('documentKey') or records[0]['id']}"
+        if len(records) == 1
+        else f"核验对比报告汇总（共 {len(records)} 份）"
+    )
 
     lines = [
         "【系统】瑞智核芯 • 智核比对（IntelliDiff）",
         f"【类型】单份核验对比报告推送（共 {len(records)} 份）",
-        "【口径】仅以核心矩阵字段为准（所有核心字段一致即判定一致，缺页除外）",
+        f"【口径】{_PUSH_CONSISTENCY_RULE}",
         "",
         "包含报告清单：",
     ]
+    html_rows: list[dict[str, str]] = []
+    consistent_cnt = 0
+    inconsistent_cnt = 0
+
     for idx, (rec, ev) in enumerate(zip(records, evaluated), start=1):
-        key_label = rec.get("policyNo") or rec.get("documentKey") or rec["id"]
-        prod = rec.get("productName") or ""
+        key_label = str(rec.get("policyNo") or rec.get("documentKey") or rec["id"])
+        prod = str(rec.get("productName") or "")
         missing_note = " | 存在缺页" if ev["hasMissingPage"] else ""
+        if ev["consistent"]:
+            consistent_cnt += 1
+        else:
+            inconsistent_cnt += 1
         lines.append(
             f"{idx}. {key_label}"
             + (f" | {prod}" if prod else "")
             + f" | 结论：{ev['label']} | 核心字段差异：{ev['coreDiffCount']}{missing_note}"
         )
+        detail_bits = [f"核心字段差异 {ev['coreDiffCount']}"]
+        if ev["hasMissingPage"]:
+            detail_bits.append("存在缺页")
+        html_rows.append(
+            {
+                "name": key_label,
+                "sub": prod,
+                "badge": ev["label"],
+                "tone": "pass" if ev["consistent"] else "fail",
+                "detail": " · ".join(detail_bits),
+            }
+        )
+
+    total_cnt = len(records)
+    pass_rate = (consistent_cnt / total_cnt * 100.0) if total_cnt > 0 else 0.0
+    html_meta: dict[str, Any] = {
+        "title": html_title,
+        "kpiItems": [
+            ("报告总数", str(total_cnt), "#0f172a"),
+            ("一致", str(consistent_cnt), "#166534"),
+            ("不一致", str(inconsistent_cnt), "#991b1b" if inconsistent_cnt > 0 else "#0f172a"),
+            ("一致率", f"{pass_rate:.1f}%", "#1d4ed8"),
+        ],
+        "rows": html_rows,
+    }
 
     attachments: list[dict[str, Any]] = []
     if report_format == "html":
@@ -550,7 +862,7 @@ def _build_verification_reports_payload(
             }
         )
 
-    return resolved_ids, titles, default_subject, "\n".join(lines), attachments
+    return resolved_ids, titles, default_subject, "\n".join(lines), attachments, html_meta
 
 
 def _build_batch_reports_payload(
@@ -559,7 +871,7 @@ def _build_batch_reports_payload(
     *,
     report_ids: list[str],
     report_format: str,
-) -> tuple[list[str], list[str], str, str, list[dict[str, Any]]]:
+) -> tuple[list[str], list[str], str, str, list[dict[str, Any]], dict[str, Any]]:
     jobs: list[BatchJobRow] = []
     for raw_id in report_ids[:20]:
         jid = str(raw_id or "").strip()
@@ -576,11 +888,15 @@ def _build_batch_reports_payload(
     lines = [
         "【系统】瑞智核芯 • 智核比对（IntelliDiff）",
         f"【类型】批量任务对比报告推送（共 {len(jobs)} 个批次）",
-        "【口径】仅以核心矩阵字段为准（所有核心字段一致即判定一致，缺页除外）",
+        f"【口径】{_PUSH_CONSISTENCY_RULE}",
         "",
         "包含批次清单：",
     ]
     attachments: list[dict[str, Any]] = []
+    html_rows: list[dict[str, str]] = []
+    agg_compared = 0
+    agg_consistent = 0
+    agg_inconsistent = 0
 
     for idx, job in enumerate(jobs, start=1):
         items = list(
@@ -618,6 +934,7 @@ def _build_batch_reports_payload(
         compared_pol = 0
         consistent_pol = 0
         inconsistent_pol = 0
+        missing_page_pol = 0
         for pol in policies:
             if str(pol.get("executionStatus") or "").strip().upper() != "SUCCESS":
                 continue
@@ -630,10 +947,16 @@ def _build_batch_reports_payload(
                 findings=findings_by_item.get(str(pol.get("itemId") or ""), []),
                 record_row=rec_rows_by_id.get(str(pol.get("verificationRecordId") or "")),
             )
+            if missing_page:
+                missing_page_pol += 1
             if core_consistent and not missing_page:
                 consistent_pol += 1
             else:
                 inconsistent_pol += 1
+
+        agg_compared += compared_pol
+        agg_consistent += consistent_pol
+        agg_inconsistent += inconsistent_pol
 
         pass_rate = (consistent_pol / compared_pol * 100.0) if compared_pol > 0 else 0.0
         label = (job.name or job.id).strip()
@@ -642,6 +965,25 @@ def _build_batch_reports_payload(
             f"{idx}. {label} ({job.id}) | 状态：{job.status} | "
             f"保单 {total_pol} 份（已比对 {compared_pol} / 一致 {consistent_pol} / 非一致 {inconsistent_pol}，通过率 {pass_rate:.1f}%）"
         )
+        if compared_pol == 0:
+            row_badge, row_tone = str(job.status or "待处理"), "warn"
+        elif inconsistent_pol == 0:
+            row_badge, row_tone = "全部一致", "pass"
+        else:
+            row_badge, row_tone = f"非一致 {inconsistent_pol} 份", "fail"
+        detail_text = f"共 {total_pol} 份 · 已比对 {compared_pol} / 一致 {consistent_pol}（{pass_rate:.1f}%）"
+        if missing_page_pol > 0:
+            detail_text += f" · 缺页 {missing_page_pol} 份"
+        html_rows.append(
+            {
+                "name": label,
+                "sub": f"{job.id} · 状态：{job.status}",
+                "badge": row_badge,
+                "tone": row_tone,
+                "detail": detail_text,
+            }
+        )
+
         if report_format == "json":
             safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
             attachments.append(
@@ -711,7 +1053,23 @@ def _build_batch_reports_payload(
         if len(jobs) == 1
         else f"[IntelliDiff] 批量对比报告汇总推送（共 {len(jobs)} 个批次）"
     )
-    return resolved_ids, titles, default_subject, "\n".join(lines), attachments
+    html_title = (
+        (jobs[0].name or jobs[0].id).strip()
+        if len(jobs) == 1
+        else f"批量对比报告汇总（共 {len(jobs)} 个批次）"
+    )
+    agg_rate = (agg_consistent / agg_compared * 100.0) if agg_compared > 0 else 0.0
+    html_meta: dict[str, Any] = {
+        "title": html_title,
+        "kpiItems": [
+            ("已比对", str(agg_compared), "#0f172a"),
+            ("一致", str(agg_consistent), "#166534"),
+            ("非一致", str(agg_inconsistent), "#991b1b" if agg_inconsistent > 0 else "#0f172a"),
+            ("一致率", f"{agg_rate:.1f}%", "#1d4ed8"),
+        ],
+        "rows": html_rows,
+    }
+    return resolved_ids, titles, default_subject, "\n".join(lines), attachments, html_meta
 
 
 def push_comparison_reports(
@@ -761,14 +1119,14 @@ def push_comparison_reports(
     )
 
     if rtype == "verification_record":
-        resolved_ids, titles, default_subject, body_core, attachments = _build_verification_reports_payload(
+        resolved_ids, titles, default_subject, body_core, attachments, html_meta = _build_verification_reports_payload(
             session,
             settings,
             report_ids=report_ids,
             report_format=fmt,
         )
     else:
-        resolved_ids, titles, default_subject, body_core, attachments = _build_batch_reports_payload(
+        resolved_ids, titles, default_subject, body_core, attachments, html_meta = _build_batch_reports_payload(
             session,
             settings,
             report_ids=report_ids,
@@ -779,6 +1137,7 @@ def push_comparison_reports(
     clean_note = (note or "").strip()[:1000]
     recipient_emails = [r["email"] for r in resolved_recipients]
     now = datetime.now(timezone.utc)
+    pushed_at_bj = format_beijing_datetime(now)
 
     body_parts = [body_core]
     if clean_note:
@@ -791,15 +1150,29 @@ def push_comparison_reports(
         target_desc_bits.append("指定账号：" + "、".join(clean_usernames))
     if clean_push_emails:
         target_desc_bits.append("推送邮箱：" + "、".join(clean_push_emails))
+    target_scope_str = "；".join(target_desc_bits)
     body_parts.extend(
         [
             "",
-            f"推送范围：{'；'.join(target_desc_bits)}（共 {len(recipient_emails)} 人）",
+            f"推送范围：{target_scope_str}（共 {len(recipient_emails)} 人）",
             f"推送操作人：{operator}",
-            f"推送时间：{format_beijing_datetime(now)}（北京时间）",
+            f"推送时间：{pushed_at_bj}（北京时间）",
         ]
     )
     body = "\n".join(body_parts)
+    html_body = build_push_email_html(
+        report_type=rtype,
+        title=str(html_meta.get("title") or subject),
+        kpi_items=list(html_meta.get("kpiItems") or []),
+        rows=list(html_meta.get("rows") or []),
+        note=clean_note,
+        report_format=fmt,
+        attachment_names=[str(a.get("filename") or "") for a in attachments if a.get("filename")],
+        target_scope=target_scope_str,
+        recipient_count=len(recipient_emails),
+        operator=operator,
+        pushed_at_bj=pushed_at_bj,
+    )
 
     row = ensure_settings(session, settings)
     cfg = _smtp_from_row(row)
@@ -855,6 +1228,7 @@ def push_comparison_reports(
             "recipients": recipient_emails,
             "subject": subject,
             "body": body,
+            "html_body": html_body,
         }
         if stable_message_id:
             mail_kwargs["message_id"] = stable_message_id
@@ -870,7 +1244,7 @@ def push_comparison_reports(
 
             def _send_once(_r: Any) -> None:
                 try:
-                    send_smtp_mail(**mail_kwargs)
+                    _send_report_push_smtp(**mail_kwargs)
                 except BaseException as exc:
                     captured_error.append(exc)
                     raise
@@ -886,7 +1260,7 @@ def push_comparison_reports(
                     raise captured_error[0]
                 raise RuntimeError(str(res.get("error") or "SMTP 推送失败"))
         else:
-            send_smtp_mail(**mail_kwargs)
+            _send_report_push_smtp(**mail_kwargs)
     except ApiError as exc:
         log_row.status = "FAILED"
         log_row.error_message = str(exc.message)[:500]

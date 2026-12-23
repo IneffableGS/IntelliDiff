@@ -1,5 +1,5 @@
 """Tests for report push: configured pushEmails, no '临时邮箱' wording, HTML/JSON/none formats,
-Beijing Time formatting, and core-matrix-only consistency (except missing pages).
+Beijing Time formatting, Layout A rich HTML email body, and core-matrix-only consistency (except missing pages).
 """
 
 from __future__ import annotations
@@ -135,6 +135,7 @@ def test_configured_push_emails_and_formats_for_verification_and_batch(tmp_path,
                     "reportIds": [rec_id],
                     "pushEmails": ["qa.team@ruiinsurance.com"],
                     "reportFormat": fmt,
+                    "note": "请优先复核<核心>字段",
                 },
             )
             assert res.status_code == 201, res.text
@@ -144,16 +145,26 @@ def test_configured_push_emails_and_formats_for_verification_and_batch(tmp_path,
             assert "临时" not in json.dumps(data, ensure_ascii=False)
             assert len(sent_mails) == 1
             body = sent_mails[0]["body"]
+            html_body = sent_mails[0].get("html_body") or ""
             assert "临时" not in body
+            assert "<!DOCTYPE html>" in html_body
+            assert "瑞智核芯 • 智核比对" in html_body
+            assert "单份核验报告推送" in html_body
+            assert "请优先复核&lt;核心&gt;字段" in html_body
+            assert "<script" not in html_body.lower()
             # Beijing Time YYYY-MM-DD HH:mm (24h), no raw ISO-8601 timestamp
             assert re.search(r"推送时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}（北京时间）", body)
+            assert re.search(r"推送时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}（北京时间）", html_body)
             assert not re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", body)
+            assert not re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", html_body)
             atts = sent_mails[0].get("attachments") or []
             if expected_ext is None:
                 assert atts == []
+                assert "附件说明" not in html_body
             else:
                 assert len(atts) == 1
                 assert atts[0]["filename"].endswith(expected_ext)
+                assert "附件说明" in html_body
                 if expected_ext == ".json":
                     parsed = json.loads(atts[0]["content"].decode("utf-8"))
                     assert parsed["count"] == 1
@@ -175,6 +186,9 @@ def test_configured_push_emails_and_formats_for_verification_and_batch(tmp_path,
             )
             assert res.status_code == 201, res.text
             assert len(sent_mails) == 1
+            html_body = sent_mails[0].get("html_body") or ""
+            assert "批量报告推送" in html_body
+            assert "2026-12-23 午间核验批次" in html_body
             atts = sent_mails[0].get("attachments") or []
             if expected_ext is None:
                 assert atts == []
@@ -350,8 +364,11 @@ def test_push_email_consistency_core_matrix_only_except_missing_pages(tmp_path, 
         )
         assert res_rec.status_code == 201, res_rec.text
         rec_body = sent_mails[-1]["body"]
+        rec_html = sent_mails[-1]["html_body"]
         assert "P-NONCORE-OK | 瑞众福临门年金保险 | 结论：一致 | 核心字段差异：0" in rec_body
         assert "P-MISSING-PAGE | 瑞众福临门年金保险 | 结论：不一致（缺页） | 核心字段差异：0 | 存在缺页" in rec_body
+        assert "不一致（缺页）" in rec_html
+        assert "50.0%" in rec_html
 
         # Batch job push
         res_batch = client.post(
@@ -365,4 +382,7 @@ def test_push_email_consistency_core_matrix_only_except_missing_pages(tmp_path, 
         )
         assert res_batch.status_code == 201, res_batch.text
         batch_body = sent_mails[-1]["body"]
+        batch_html = sent_mails[-1]["html_body"]
         assert "保单 2 份（已比对 2 / 一致 1 / 非一致 1，通过率 50.0%）" in batch_body
+        assert "非一致 1 份" in batch_html
+        assert "缺页 1 份" in batch_html
