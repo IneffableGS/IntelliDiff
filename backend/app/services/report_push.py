@@ -7,20 +7,22 @@ from __future__ import annotations
 import json
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.batch import BatchJobItemRow, BatchJobRow
+from app.models.batch import BatchJobFindingRow, BatchJobItemRow, BatchJobRow
 from app.models.identity import UserRow
+from app.models.records import VerificationRecordRow
 from app.models.reliability import ReportPushLogRow
 from app.services.alert_notify import _smtp_from_row, resolve_mail_from, send_smtp_mail
 from app.services.audit_logs import record_audit_log
 from app.services.auth import DEFAULT_ORG_NAME
 from app.services.batch_report import build_batch_report
+from app.services.final_verdict import evaluate_core_field_verdict
 from app.services.notification_outbox import deliver_outbox_item, enqueue_notification
 from app.services.rbac_policy import VALID_ROLES
 from app.services.records import ApiError, assert_record_id, get_record
@@ -40,6 +42,140 @@ ALLOWED_EXTRA_EMAIL_DOMAIN = "@ruiinsurance.com"
 _EXTRA_CORP_EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@ruiinsurance\.com$")
 _EXTRA_EMAIL_SPLIT_RE = re.compile(r"[,;，；\s]+")
 MAX_EXTRA_EMAILS = 50
+_BEIJING_TZ = timezone(timedelta(hours=8))
+_PAGE_SHORTAGE_TOLERANCE = 2
+_MISSING_PAGE_KEYWORDS = ("严重缺页", "缺失页面", "page_count_shortage")
+
+
+def format_beijing_datetime(dt: datetime | None = None) -> str:
+    """Format a datetime in Beijing Time (Asia/Shanghai, UTC+8) as YYYY-MM-DD HH:mm (24-hour)."""
+    target = dt if dt is not None else datetime.now(timezone.utc)
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=timezone.utc)
+    return target.astimezone(_BEIJING_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def _has_page_count_shortage(old_page_count: Any, new_page_count: Any) -> bool:
+    try:
+        old_n = int(old_page_count or 0)
+        new_n = int(new_page_count or 0)
+    except (TypeError, ValueError):
+        return False
+    return old_n > 0 and new_n > 0 and (old_n - new_n) > _PAGE_SHORTAGE_TOLERANCE
+
+
+def _is_missing_page_diff(item: dict[str, Any]) -> bool:
+    if not isinstance(item, dict) or bool(item.get("exempted")):
+        return False
+    status = str(item.get("status") or "").strip().lower()
+    if status == "exempted":
+        return False
+
+    dtype = str(item.get("diffType") or item.get("diff_type") or "").strip().lower()
+    ev = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
+    kind = str(ev.get("kind") or "").strip().lower()
+    if dtype == "page_structure" and kind in {"page_count_shortage", "missing"}:
+        return True
+
+    pos = (
+        item.get("positionJson")
+        if isinstance(item.get("positionJson"), dict)
+        else (item.get("position_json") if isinstance(item.get("position_json"), dict) else {})
+    )
+    pos_dtype = str(pos.get("engineDiffType") or pos.get("diffType") or "").strip().lower()
+    pos_ev = pos.get("evidence") if isinstance(pos.get("evidence"), dict) else {}
+    pos_kind = str(pos_ev.get("kind") or pos.get("kind") or "").strip().lower()
+    if pos_dtype == "page_structure" and pos_kind in {"page_count_shortage", "missing"}:
+        return True
+
+    text_blob = " ".join(
+        str(item.get(k) or "")
+        for k in ("fieldLabel", "field_label", "label", "summary", "title", "reason", "basis")
+    )
+    return any(kw in text_blob for kw in _MISSING_PAGE_KEYWORDS)
+
+
+def _record_has_missing_page(rec: dict[str, Any]) -> bool:
+    if _has_page_count_shortage(rec.get("oldPdfPageCount"), rec.get("newPdfPageCount")):
+        return True
+    for key in ("compareDiffsSnapshot", "compareDiffs", "topDiffsSummary"):
+        diffs = rec.get(key)
+        if isinstance(diffs, list) and any(
+            _is_missing_page_diff(d) for d in diffs if isinstance(d, dict)
+        ):
+            return True
+    return False
+
+
+def evaluate_push_record_consistency(rec: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate consistency for report push emails: core matrix fields only, except missing pages."""
+    checks = rec.get("checksSnapshot") if isinstance(rec.get("checksSnapshot"), list) else []
+    has_missing_page = _record_has_missing_page(rec)
+
+    if checks:
+        core_eval = evaluate_core_field_verdict(checks)
+        core_consistent = bool(core_eval["consistent"])
+        core_summary = core_eval.get("coreFieldSummary") or {}
+        core_diff_count = int(core_summary.get("diff") or 0)
+        core_total = int(core_summary.get("total") or 0)
+    else:
+        raw_verdict = str(rec.get("verdict") or "").strip().upper()
+        core_consistent = raw_verdict in {"PASS", "CONSISTENT"}
+        stats = rec.get("stats") if isinstance(rec.get("stats"), dict) else {}
+        core_diff_count = 0 if core_consistent else int(stats.get("diffCount") or 0)
+        core_total = 0
+
+    is_consistent = bool(core_consistent and not has_missing_page)
+    if is_consistent:
+        label = "一致"
+    elif core_consistent and has_missing_page:
+        label = "不一致（缺页）"
+    else:
+        label = "不一致"
+
+    return {
+        "consistent": is_consistent,
+        "label": label,
+        "coreConsistent": core_consistent,
+        "hasMissingPage": has_missing_page,
+        "coreDiffCount": core_diff_count,
+        "coreTotal": core_total,
+    }
+
+
+def _policy_has_missing_page(
+    policy: dict[str, Any],
+    *,
+    findings: list[BatchJobFindingRow] | None = None,
+    record_row: VerificationRecordRow | None = None,
+) -> bool:
+    if _has_page_count_shortage(policy.get("oldPageCount"), policy.get("newPageCount")):
+        return True
+    for reason in policy.get("verdictReasons") or []:
+        r_txt = str(reason or "")
+        if any(kw in r_txt for kw in _MISSING_PAGE_KEYWORDS) or "缺页" in r_txt:
+            return True
+    for f in findings or []:
+        f_dict = {
+            "status": getattr(f, "status", "open"),
+            "fieldLabel": getattr(f, "field_label", ""),
+            "basis": getattr(f, "basis", ""),
+            "positionJson": getattr(f, "position_json", None),
+        }
+        if _is_missing_page_diff(f_dict):
+            return True
+    if record_row is not None:
+        if _has_page_count_shortage(
+            getattr(record_row, "old_pdf_page_count", 0),
+            getattr(record_row, "new_pdf_page_count", 0),
+        ):
+            return True
+        diffs = getattr(record_row, "compare_diffs_snapshot", None)
+        if isinstance(diffs, list) and any(
+            _is_missing_page_diff(d) for d in diffs if isinstance(d, dict)
+        ):
+            return True
+    return False
 
 
 def validate_extra_emails(raw_emails: list[str] | str | None) -> list[str]:
@@ -346,9 +482,10 @@ def _build_verification_reports_payload(
         raise ApiError(404, "not_found", "未找到可推送的核验对比报告")
 
     resolved_ids = [str(r["id"]) for r in records]
+    evaluated = [evaluate_push_record_consistency(r) for r in records]
     titles = [
-        f"{r.get('policyNo') or r.get('documentKey') or r['id']}（{VERDICT_LABELS_ZH.get(str(r.get('verdict') or ''), str(r.get('verdict') or '—'))}）"
-        for r in records
+        f"{r.get('policyNo') or r.get('documentKey') or r['id']}（{ev['label']}）"
+        for r, ev in zip(records, evaluated)
     ]
     default_subject = (
         f"[IntelliDiff] 对比报告推送：{records[0].get('policyNo') or records[0].get('documentKey') or records[0]['id']}"
@@ -359,21 +496,18 @@ def _build_verification_reports_payload(
     lines = [
         "【系统】瑞智核芯 • 智核比对（IntelliDiff）",
         f"【类型】单份核验对比报告推送（共 {len(records)} 份）",
+        "【口径】仅以核心矩阵字段为准（所有核心字段一致即判定一致，缺页除外）",
         "",
         "包含报告清单：",
     ]
-    for idx, rec in enumerate(records, start=1):
-        stats = rec.get("stats") if isinstance(rec.get("stats"), dict) else {}
-        verdict = str(rec.get("verdict") or "—")
-        verdict_zh = VERDICT_LABELS_ZH.get(verdict, verdict)
+    for idx, (rec, ev) in enumerate(zip(records, evaluated), start=1):
         key_label = rec.get("policyNo") or rec.get("documentKey") or rec["id"]
         prod = rec.get("productName") or ""
-        diff_cnt = int(stats.get("diffCount") or 0)
-        blocker_cnt = int(stats.get("blockerCount") or 0)
+        missing_note = " | 存在缺页" if ev["hasMissingPage"] else ""
         lines.append(
             f"{idx}. {key_label}"
             + (f" | {prod}" if prod else "")
-            + f" | 结论：{verdict_zh} ({verdict}) | 差异：{diff_cnt}（致命 {blocker_cnt}）"
+            + f" | 结论：{ev['label']} | 核心字段差异：{ev['coreDiffCount']}{missing_note}"
         )
 
     attachments: list[dict[str, Any]] = []
@@ -442,6 +576,7 @@ def _build_batch_reports_payload(
     lines = [
         "【系统】瑞智核芯 • 智核比对（IntelliDiff）",
         f"【类型】批量任务对比报告推送（共 {len(jobs)} 个批次）",
+        "【口径】仅以核心矩阵字段为准（所有核心字段一致即判定一致，缺页除外）",
         "",
         "包含批次清单：",
     ]
@@ -457,10 +592,49 @@ def _build_batch_reports_payload(
         )
         report = build_batch_report(session, job, items=items, settings=settings)
         summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+        policies = [p for p in (report.get("policies") or []) if isinstance(p, dict)]
+
+        item_ids = [item.id for item in items if item.status == "SUCCESS"]
+        findings_by_item: dict[str, list[BatchJobFindingRow]] = {}
+        if item_ids:
+            for frow in session.scalars(
+                select(BatchJobFindingRow).where(BatchJobFindingRow.item_id.in_(item_ids))
+            ).all():
+                findings_by_item.setdefault(frow.item_id, []).append(frow)
+
+        rec_ids = [
+            str(p.get("verificationRecordId") or "")
+            for p in policies
+            if p.get("verificationRecordId")
+        ]
+        rec_rows_by_id: dict[str, VerificationRecordRow] = {}
+        if rec_ids:
+            for rrow in session.scalars(
+                select(VerificationRecordRow).where(VerificationRecordRow.id.in_(rec_ids))
+            ).all():
+                rec_rows_by_id[rrow.id] = rrow
+
         total_pol = int(summary.get("totalPolicies") or len(items))
-        compared_pol = int(summary.get("comparedPolicies") or 0)
-        consistent_pol = int(summary.get("consistentPolicies") or 0)
-        inconsistent_pol = int(summary.get("inconsistentPolicies") or 0)
+        compared_pol = 0
+        consistent_pol = 0
+        inconsistent_pol = 0
+        for pol in policies:
+            if str(pol.get("executionStatus") or "").strip().upper() != "SUCCESS":
+                continue
+            compared_pol += 1
+            core_v = str(pol.get("coreFieldVerdict") or "").strip().upper()
+            core_diff = int((pol.get("coreFieldSummary") or {}).get("diff") or 0)
+            core_consistent = (core_v == "PASS") if core_v else (core_diff == 0)
+            missing_page = _policy_has_missing_page(
+                pol,
+                findings=findings_by_item.get(str(pol.get("itemId") or ""), []),
+                record_row=rec_rows_by_id.get(str(pol.get("verificationRecordId") or "")),
+            )
+            if core_consistent and not missing_page:
+                consistent_pol += 1
+            else:
+                inconsistent_pol += 1
+
         pass_rate = (consistent_pol / compared_pol * 100.0) if compared_pol > 0 else 0.0
         label = (job.name or job.id).strip()
         titles.append(f"{label}（{job.id}）")
@@ -482,7 +656,6 @@ def _build_batch_reports_payload(
         elif report_format == "html":
             from sqlalchemy.orm import defer
 
-            from app.models.records import VerificationRecordRow
             from app.services.records import _resolved_verify_engine
 
             safe_id = "".join(ch for ch in job.id if ch.isalnum() or ch in {"-", "_"}) or "batch"
@@ -493,17 +666,17 @@ def _build_batch_reports_payload(
                 settings=settings,
                 core_matrix_only=True,
             )
-            rec_ids = [
+            ledger_rec_ids = [
                 str(p.get("verificationRecordId") or "")
                 for p in (ledger_report.get("policies") or [])
                 if isinstance(p, dict) and p.get("verificationRecordId")
             ]
             records_by_id: dict[str, dict[str, Any]] = {}
-            if rec_ids:
+            if ledger_rec_ids:
                 rec_rows = list(
                     session.scalars(
                         select(VerificationRecordRow)
-                        .where(VerificationRecordRow.id.in_(rec_ids))
+                        .where(VerificationRecordRow.id.in_(ledger_rec_ids))
                         .options(
                             defer(VerificationRecordRow.compare_diffs_snapshot),
                             defer(VerificationRecordRow.v31_contract_json),
@@ -605,6 +778,7 @@ def push_comparison_reports(
     subject = (custom_subject or "").strip()[:300] or default_subject[:300]
     clean_note = (note or "").strip()[:1000]
     recipient_emails = [r["email"] for r in resolved_recipients]
+    now = datetime.now(timezone.utc)
 
     body_parts = [body_core]
     if clean_note:
@@ -622,7 +796,7 @@ def push_comparison_reports(
             "",
             f"推送范围：{'；'.join(target_desc_bits)}（共 {len(recipient_emails)} 人）",
             f"推送操作人：{operator}",
-            f"推送时间：{datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')}",
+            f"推送时间：{format_beijing_datetime(now)}（北京时间）",
         ]
     )
     body = "\n".join(body_parts)
@@ -631,7 +805,6 @@ def push_comparison_reports(
     cfg = _smtp_from_row(row)
 
     push_id = f"PUSH-{secrets.token_hex(6).upper()}"
-    now = datetime.now(timezone.utc)
     log_row = ReportPushLogRow(
         id=push_id,
         report_type=rtype,

@@ -4,6 +4,7 @@ import {
   computeTaskElapsedMs,
   formatTaskDuration,
   isTaskRunningStatus,
+  isTaskWaitingStatus,
   parseUtcTimestampMs,
 } from './taskDuration';
 
@@ -21,16 +22,56 @@ test('parseUtcTimestampMs handles Z, explicit offsets, and naive UTC timestamps'
   assert.equal(parseUtcTimestampMs(''), null);
 });
 
-test('isTaskRunningStatus detects both uppercase batch and lowercase unified active states', () => {
+test('isTaskRunningStatus only treats actively executing states as running and separates waiting states', () => {
   assert.equal(isTaskRunningStatus('RUNNING'), true);
-  assert.equal(isTaskRunningStatus('QUEUED'), true);
   assert.equal(isTaskRunningStatus('running'), true);
-  assert.equal(isTaskRunningStatus('queued'), true);
-  assert.equal(isTaskRunningStatus('PENDING'), true);
+  assert.equal(isTaskRunningStatus('in_progress'), true);
+  assert.equal(isTaskRunningStatus('CANCELLING'), true);
+
+  // Queued/pending tasks must NOT tick before execution starts
+  assert.equal(isTaskRunningStatus('QUEUED'), false);
+  assert.equal(isTaskRunningStatus('queued'), false);
+  assert.equal(isTaskRunningStatus('PENDING'), false);
+  assert.equal(isTaskWaitingStatus('QUEUED'), true);
+  assert.equal(isTaskWaitingStatus('queued'), true);
+  assert.equal(isTaskWaitingStatus('PENDING'), true);
+  assert.equal(isTaskWaitingStatus('RUNNING'), false);
+
   assert.equal(isTaskRunningStatus('COMPLETED'), false);
   assert.equal(isTaskRunningStatus('succeeded'), false);
   assert.equal(isTaskRunningStatus('FAILED'), false);
   assert.equal(isTaskRunningStatus('CANCELLED'), false);
+});
+
+test('computeTaskElapsedMs does not tick waiting batch items and starts timing only once RUNNING', () => {
+  const batchCreated = '2026-12-23T03:00:00Z';
+  const itemStarted = '2026-12-23T03:01:10Z';
+  const nowAfter = Date.parse('2026-12-23T03:01:25Z');
+
+  // Pending item in a batch must stay idle even though createdAt is in the past
+  assert.equal(
+    computeTaskElapsedMs({
+      status: 'PENDING',
+      startedAt: null,
+      createdAt: batchCreated,
+      durationMs: 0,
+      nowMs: nowAfter,
+    }),
+    null
+  );
+  assert.equal(formatTaskDuration(null), '—');
+
+  // Once the item transitions to RUNNING with its own startedAt, it counts from 0s
+  assert.equal(
+    computeTaskElapsedMs({
+      status: 'RUNNING',
+      startedAt: itemStarted,
+      createdAt: batchCreated,
+      durationMs: 0,
+      nowMs: nowAfter,
+    }),
+    15_000
+  );
 });
 
 test('computeTaskElapsedMs anchors running tasks to backend start time and clamps negative skew', () => {

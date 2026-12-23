@@ -2,8 +2,12 @@
  * Unified, backend-anchored task elapsed-time calculation and formatting utilities.
  *
  * Guarantees:
- * - Running tasks always anchor to backend `startedAt` (fallback `createdAt`) so
- *   page refresh, route navigation, or re-entering the app preserves exact continuity.
+ * - Only actively executing tasks (`running` / `in_progress` / `cancelling`) tick live;
+ *   waiting/queued tasks (`pending` / `queued`) return `null` (`—`) and never tick
+ *   using batch `createdAt` before execution actually begins.
+ * - Running tasks anchor to backend `startedAt` (fallback `createdAt` for single-task
+ *   records without a separate `startedAt`) so page refresh, route navigation, or
+ *   re-entering the app preserves exact continuity.
  * - Completed/terminal tasks stop ticking and display authoritative backend `durationMs`
  *   (fallback `finishedAt - startedAt`) so frontend and backend totals stay 100% consistent.
  * - Naive ISO timestamps lacking timezone designators are normalized as UTC to prevent
@@ -11,11 +15,14 @@
  */
 
 const RUNNING_STATUS_SET = new Set([
-  'queued',
   'running',
-  'pending',
   'in_progress',
   'cancelling',
+]);
+
+const WAITING_STATUS_SET = new Set([
+  'queued',
+  'pending',
 ]);
 
 export interface TaskTimingInput {
@@ -47,10 +54,19 @@ export function isTaskRunningStatus(status?: string | null): boolean {
   return RUNNING_STATUS_SET.has(status.trim().toLowerCase());
 }
 
+export function isTaskWaitingStatus(status?: string | null): boolean {
+  if (!status) return false;
+  return WAITING_STATUS_SET.has(status.trim().toLowerCase());
+}
+
 /**
  * Compute authoritative elapsed milliseconds for either an in-progress or completed task.
  */
 export function computeTaskElapsedMs(input: TaskTimingInput): number | null {
+  if (isTaskWaitingStatus(input.status)) {
+    return null;
+  }
+
   const running = isTaskRunningStatus(input.status);
   const startMs =
     parseUtcTimestampMs(input.startedAt) ?? parseUtcTimestampMs(input.createdAt);

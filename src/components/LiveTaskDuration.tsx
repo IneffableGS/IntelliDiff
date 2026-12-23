@@ -4,6 +4,7 @@ import {
   computeTaskElapsedMs,
   formatTaskDuration,
   isTaskRunningStatus,
+  isTaskWaitingStatus,
 } from '../utils/taskDuration';
 
 export interface LiveTaskDurationProps {
@@ -18,7 +19,8 @@ export interface LiveTaskDurationProps {
 
 /**
  * Unified backend-anchored task elapsed-time indicator.
- * - Ticks live every 1s while `status` is active (`queued` / `running` / `PENDING` / `RUNNING`).
+ * - Ticks live every 1s ONLY while `status` is actively executing (`running` / `RUNNING` / `in_progress` / `CANCELLING`).
+ * - Waiting/queued items (`PENDING` / `QUEUED`) stay idle (`—`) until execution actually starts.
  * - Stops immediately upon completion and renders the authoritative total duration.
  */
 export const LiveTaskDuration: React.FC<LiveTaskDurationProps> = ({
@@ -31,6 +33,7 @@ export const LiveTaskDuration: React.FC<LiveTaskDurationProps> = ({
   className = '',
 }) => {
   const running = isTaskRunningStatus(status);
+  const waiting = isTaskWaitingStatus(status);
   const nowMs = useLiveNow(running, 1000);
 
   const elapsedMs = computeTaskElapsedMs({
@@ -47,7 +50,13 @@ export const LiveTaskDuration: React.FC<LiveTaskDurationProps> = ({
   return (
     <span
       className={`wb-num inline-flex items-center gap-1 ${running ? 'text-brand-700 font-medium' : ''} ${className}`}
-      title={running ? '基于后端任务启动时间实时计时' : '任务实际总耗时'}
+      title={
+        running
+          ? '基于后端任务启动时间实时计时'
+          : waiting
+            ? '排队等待中，尚未开始计时'
+            : '任务实际总耗时'
+      }
     >
       {prefix && <span>{prefix}</span>}
       <span>{formatted}</span>
