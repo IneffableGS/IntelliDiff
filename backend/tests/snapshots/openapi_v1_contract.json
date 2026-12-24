@@ -1,5 +1,5 @@
 {
-  "routeCount": 109,
+  "routeCount": 110,
   "paths": {
     "/api/v1/analytics/overview": [
       "GET"
@@ -146,6 +146,9 @@
       "POST"
     ],
     "/api/v1/health": [
+      "GET"
+    ],
+    "/api/v1/home/summary": [
       "GET"
     ],
     "/api/v1/ignore-rules": [

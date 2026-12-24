@@ -86,8 +86,9 @@ def _p(
 
 # Exact 79-endpoint API v1 policy table aligned 1:1 with docs/audit/API_ROUTE_PERMISSION_MATRIX.md
 ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
-    # 2.1 Health, Auth & Sessions (6)
+    # 2.1 Health, Home, Auth & Sessions (7)
     _p("GET", "/api/v1/health", public=True),
+    _p("GET", "/api/v1/home/summary", roles=ALL_ROLES, scopes=frozenset({"report:read"})),
     _p("POST", "/api/v1/auth/login", public=True),
     _p("GET", "/api/v1/auth/me", roles=ALL_ROLES),
     _p("POST", "/api/v1/sessions", public=True),
