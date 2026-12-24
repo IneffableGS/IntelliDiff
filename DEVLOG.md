@@ -8,6 +8,29 @@
 
 ---
 
+## 2026-12-24（周四）
+
+### 品牌导航重构、LOGO 资产无损清晰度治理与统一工作门户「首页」建设（`已完成`）
+
+#### 1. 瑞众保险官方 LOGO 根因修复与侧边栏三行品牌区重构
+- **根因审计**：原 `public/assets/rui-insurance-logo.jpg` 实为 `1024×389` RGBA 透明 PNG（有效内容仅 `659×140`，垂直留白 `64%`、水平留白 `36%`，不透明像素占比仅 `14.14%`）；且 `.wb-sidebar-logo` 叠加 `mix-blend-mode: multiply` 与 `filter: contrast(1.04)` 导致蓝色徽标内白色 `RUI` 字母发暗，展开态悬停触发整区遮罩并淡化品牌。
+- **资产与渲染修复**：逐像素无损裁切（零重绘、零缩放、保留 `2px` 透明安全边）导出 `public/assets/rui-insurance-logo.png`（`663×145`，展开态渲染 `208×45.5px`）与 `public/assets/rui-insurance-mark.png`（`256×145`，`64px` 折叠态渲染 `42×23.8px`），保留原 `.jpg` 兼容既有 showcase 引用；移除混合模式、对比度滤镜与悬停透明淡化。
+- **三行交互重构（`SidebarNav.tsx`、`src/index.css`）**：保持 `240px` 展开宽度，第一行全宽公司官方 LOGO（点击返回首页 `/`），第二行单行 `瑞智核芯·智核比对`（实测 `129.5×18.6px` 零换行/零截断），第三行 `IntelliDiff`，右侧 `28×28px` 直角独立收起图标按钮与两行文字垂直居中对齐误差 `<0.01px`；移除展开态整区点击收起及悬停「收起边栏」胶囊浮层，折叠态保留悬停切换展开图标；同步更新移动抽屉（`248px`）。
+
+#### 2. 独立「首页」统一工作门户、路由治理与后端聚合 API
+- **路由与权限守卫（`workbenchRoutes.ts`、`navigationRegistry.ts`、`App.tsx`）**：新增 `首页` 位于 `＋ 新建对比` 下方、`内容对比` 上方并接入动态垂直光轨；`/` 迁移为首页，`/compare/pdf` 为 PDF 对比工作台，`/home` 与 `/overview` 自动重定向至 `/`；未登录访问受保护路径时安全暂存并在登录后恢复（严格校验内部相对路径防开放重定向）；合并原规划「工作总览」消除重复入口。
+- **后端聚合 API（`backend/app/api/v1/home.py`、`backend/app/services/home_summary.py`、`rbac_policy.py`）**：新增 `GET /api/v1/home/summary`（同步登记 OpenAPI 快照 `109 → 110` 路由），复用现有 ORM 与 `public_workbench_settings()`（兼容 zero-DDL `scheduleTimeOverride`），采用北京时间（`Asia/Shanghai`）半开区间、与 `analytics.py` 一致的文档去重口径，排除 `compare_tasks` 中委托给 `pdf_compare_tasks` 的重复计数，按 `(actorType, subject, role, scopes)` 隔离 5 秒缓存并支持 `?refresh=1` 绕过；局部异常通过 `sectionStatus` 隔离且不伪装为 `0`；严禁泄露服务器本地路径、DSN 或跨角色敏感信息，且不触发 OCR/PDF 初始化、S3 扫描、Oracle 查询或 AI 实时探针。
+- **首页前端与自适应刷新（`HomeWorkspace.tsx`、`useHomeSummary.ts`、`src/types/home.ts`）**：落实 6 区域 Cut-Glass 直角布局（4 格 KPI 与行动收件箱总数严格 1:1 对齐、按后端权限动态装配的快速入口、5 阶段真实作业进度与 `<LiveTaskDuration />` 后端锚定计时、轻量缓存系统健康及 AI 可选态隔离）；自适应轮询（活跃 `9s` / 空闲 `45s` / 后台暂停 / 聚焦即刷 / 错误指数退避 `10s–60s`）。
+- **关联收口**：`BatchJobsPanel` 支持 `initialJobId` 直达批次详情工作区；`OperatorIdentityBar` 桌面端用户名宽限放宽至 `sm:max-w-[10rem]`；新建 [ADR-0004](docs/adr/ADR-0004-unified-workspace-home-and-brand-refactor.md)，同步更新 `DESIGN.md`、`PRODUCT.md`。
+
+#### 3. 自动化测试与真实浏览器视觉验收
+- **前端**：`npm test` **116/116** 通过，`vite build` 生产构建成功（`2.20s`）。
+- **后端**：`test_home_summary.py`、`test_health.py`、`test_analytics_overview.py`、`test_track_s1_rbac_and_sessions.py`、`test_track_t1_openapi_and_e2e_contract.py`、`test_schema_migrate.py` 共 **24/24** 通过（修复了初始编写中 `AuditLogRow.created_at` 与 `ensure_settings(session, settings)` 调用签名及 `POST /api/v1/sessions` `201` 状态码问题）。
+- **真实浏览器验收（`http://127.0.0.1:8012` 临时隔离库）**：实测验证未登录 `/tasks/batch → /login` 重定向及登录后恢复、1440×900 / 1366×768 展开态、悬停无浮层无淡化、64px 折叠态 `RUI` 徽标、`/overview → /` 重定向、`/compare/pdf` 路由切换与 390×844 移动抽屉零横向溢出。
+- **已知非本次范围观察项**：登录页既有未提交壁纸资产更新存在 `/assets/RUI_wallpaper_clean_4k.webp` 404 回退至 `RUI_wallpaper_4k.webp` 及左上角壁纸构图贴边现象（未触碰用户已有未提交修改）。
+
+---
+
 ## 2026-12-23（周三）
 
 ### 远程/本地分支治理、主险名括号逗号修复、报告推送富文本邮件、数据库全面审查改造及离线部署包复核重建（`已完成` · 午后会话）

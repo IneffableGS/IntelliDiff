@@ -299,6 +299,16 @@
 
 ## Change Log
 
+### 2026-12-24 (Brand Navigation Refactor, Lossless Logo Assets & Unified Workspace Home)
+
+- **侧边栏三行品牌区与瑞众保险官方 LOGO 无损清晰度治理（`SidebarNav.tsx`、`src/index.css`、`public/assets/rui-insurance-{logo,mark}.png`）**：
+  - 根治原 `rui-insurance-logo.jpg`（实为 `1024×389` RGBA PNG、垂直留白 `64%` / 水平留白 `36%`）与 `mix-blend-mode: multiply` 导致的图标过小及白色 `RUI` 发暗问题；逐像素无损裁切导出 `rui-insurance-logo.png`（`663×145`，展开态 `208×45.5px`）与 `rui-insurance-mark.png`（`256×145`，折叠态 `42×23.8px`），移除混合模式、对比度滤镜与悬停透明淡化。
+  - 展开态（保持 `240px`）改为三行架构：第一行独立全宽公司 LOGO（点击返回首页 `/`）；第二行单行 `瑞智核芯·智核比对`（零换行/截断/省略号），第三行 `IntelliDiff`；右侧设置 `28×28px` 直角独立收起图标按钮并垂直居中对齐。移除展开态整区点击收起及悬停「收起边栏」遮罩浮层；折叠态保留悬停切换展开图标；同步更新移动抽屉（`248px`）。
+- **独立「首页」统一工作门户与路由重构（`HomeWorkspace.tsx`、`useHomeSummary.ts`、`navigationRegistry.ts`、`workbenchRoutes.ts`、`App.tsx`）**：
+  - 新增 `首页`（`/`，兼容 `/home` 与 `/overview` 重定向）位于 `＋ 新建对比` 下方、`内容对比` 分组上方并接入动态垂直光轨；PDF 对比工作台迁至 `/compare/pdf`；登录守卫安全保留并恢复原访问目标路由。
+  - 首页采用 6 区域建筑级 Cut-Glass 直角布局（无标题装饰图标、无重复「新建对比」主按钮、零圆形大屏图表）：页头、4 格发丝 KPI 条、待处理事项行动收件箱（KPI 与列表口径严格 1:1）、按后端权限动态装配的快速工作入口、含真实 5 阶段流转与 `LiveTaskDuration` 的作业动态及最近工作续作、轻量缓存系统运行状态。
+  - 顶栏 `OperatorIdentityBar` 桌面端账号展示宽限放宽至 `sm:max-w-[10rem]`，减少长账号名不必要截断。
+
 ### 2026-12-19 (Default AI Base Verification, Multi-Format Workbench Parity, Rules/Settings/Tasks/Quality Global Redesign)
 
 - **PDF 对比默认 AI 基座兜底核对与交互收口（`RealPdfDualViewer.tsx`、`PageElementsInspector.tsx`、`ThreeWayUploadPanel.tsx`、`pdfCompareHelpers.ts`、`engine.py`、`ai_matrix.py`）**：
