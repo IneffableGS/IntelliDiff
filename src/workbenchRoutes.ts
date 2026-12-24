@@ -184,15 +184,31 @@ export function isSafeInternalPath(rawPath?: string | null): boolean {
   return tabFromPath(clean) !== null;
 }
 
-export function savePostLoginRedirect(path: string): void {
+function sanitizeSafeQuery(rawSearch?: string | null): string {
+  if (!rawSearch) return '';
+  const s = rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch;
+  if (!s || s.length > 200) return '';
+  const params = new URLSearchParams(s);
+  const safe = new URLSearchParams();
+  for (const [k, v] of params.entries()) {
+    if (k === 'taskId' && /^[A-Za-z0-9_-]{3,64}$/.test(v)) {
+      safe.set('taskId', v);
+    }
+  }
+  const out = safe.toString();
+  return out ? `?${out}` : '';
+}
+
+export function savePostLoginRedirect(path: string, search?: string): void {
   if (typeof window === 'undefined') return;
   if (!isSafeInternalPath(path)) return;
   const clean = normalizePath(path);
+  const safeQuery = sanitizeSafeQuery(search ?? (path.includes('?') ? path.split('?')[1] : ''));
   try {
-    if (clean === HOME_PATH || isHomeAliasPath(clean)) {
+    if ((clean === HOME_PATH || isHomeAliasPath(clean)) && !safeQuery) {
       window.sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
     } else {
-      window.sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, clean);
+      window.sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, `${clean}${safeQuery}`);
     }
   } catch {
     // ignore storage errors
@@ -205,8 +221,10 @@ export function consumePostLoginRedirect(): string {
     const saved = window.sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY);
     window.sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
     if (saved && isSafeInternalPath(saved)) {
-      const clean = normalizePath(saved);
-      return isHomeAliasPath(clean) ? HOME_PATH : clean;
+      const [rawPathname, rawSearch] = saved.split('?');
+      const clean = normalizePath(rawPathname);
+      const safeQuery = sanitizeSafeQuery(rawSearch);
+      return isHomeAliasPath(clean) ? HOME_PATH : `${clean}${safeQuery}`;
     }
   } catch {
     // ignore storage errors
@@ -292,7 +310,7 @@ export function initialWorkbenchPath(hasSession: boolean): string {
     }
     if (path !== LOGIN_PATH) {
       if (isSafeInternalPath(path)) {
-        savePostLoginRedirect(path);
+        savePostLoginRedirect(path, window.location.search);
       }
       window.history.replaceState({ path: LOGIN_PATH }, '', LOGIN_PATH);
     }

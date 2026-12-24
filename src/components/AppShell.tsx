@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { History, Menu, Search } from 'lucide-react';
 import { OpticalDepthBackdrop } from './DirectoryPrimitives';
 import { RecentCompareDrawer } from './RecentCompareDrawer';
+import type { UnifiedTaskSummaryItem } from '../types/unifiedCompare';
 import { SidebarNav, type SidebarNavItem } from './SidebarNav';
 import type { WorkbenchTab } from '../workbenchRoutes';
 
@@ -35,6 +36,7 @@ interface AppShellProps {
   onToggleFocusMode?: () => void;
   onOpenCommandPalette?: () => void;
   onNavigate: (item: SidebarNavItem) => void;
+  onRestoreTask?: (task: UnifiedTaskSummaryItem) => void;
   topRightSlot: React.ReactNode;
   statusBar?: AppShellStatusBarInfo | null;
   children: React.ReactNode;
@@ -59,6 +61,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onToggleFocusMode,
   onOpenCommandPalette,
   onNavigate,
+  onRestoreTask,
   topRightSlot,
   statusBar,
   children,
@@ -230,6 +233,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         open={recentDrawerOpen}
         onClose={() => setRecentDrawerOpen(false)}
         onNavigate={onNavigate}
+        onRestoreTask={onRestoreTask}
       />
     </div>
   );

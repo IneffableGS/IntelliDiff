@@ -75,6 +75,7 @@ import {
   checkRouteAccess,
   getRouteBreadcrumb,
 } from './config/navigationRegistry';
+import { hasRoleAccess } from './utils/navPolicy';
 import {
   AiInvocationRecord,
   AiTimelineEvent,
@@ -175,12 +176,18 @@ export default function App() {
     initialWorkbenchPath(Boolean(getStoredAuthSession()))
   );
   const go = useCallback((path: string, mode: 'push' | 'replace' = 'push') => {
-    const next = normalizePath(path);
-    const changed = normalizePath(window.location.pathname) !== next;
-    if (changed) {
+    const qIdx = (path || '').indexOf('?');
+    const rawPathname = qIdx >= 0 ? path.slice(0, qIdx) : path;
+    const rawQuery = qIdx >= 0 ? path.slice(qIdx) : '';
+    const next = normalizePath(rawPathname);
+    const fullNext = `${next}${rawQuery}`;
+    const currentFull = `${normalizePath(window.location.pathname)}${window.location.search}`;
+    if (currentFull !== fullNext) {
       const method = mode === 'replace' ? 'replaceState' : 'pushState';
-      window.history[method]({ path: next }, '', next);
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      window.history[method]({ path: fullNext }, '', fullNext);
+      if (normalizePath(window.location.pathname) !== next) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
     }
     setRoutePath((prev) => (normalizePath(prev) === next ? prev : next));
   }, []);
@@ -206,7 +213,7 @@ export default function App() {
     const onExpired = () => {
       const current = normalizePath(window.location.pathname);
       if (isSafeInternalPath(current)) {
-        savePostLoginRedirect(current);
+        savePostLoginRedirect(current, window.location.search);
       }
       setAuthSession(null);
       go(LOGIN_PATH, 'replace');
@@ -220,7 +227,7 @@ export default function App() {
     if (!authSession) {
       if (path !== LOGIN_PATH) {
         if (isSafeInternalPath(path)) {
-          savePostLoginRedirect(path);
+          savePostLoginRedirect(path, window.location.search);
         }
         go(LOGIN_PATH, 'replace');
       }
@@ -347,6 +354,14 @@ export default function App() {
   const [activeComparePage, setActiveComparePage] = useState<number>(1);
   const [compareDurationMs, setCompareDurationMs] = useState<number | null>(null);
   const [verifySettled, setVerifySettled] = useState(false);
+  const [restoringPdfTaskId, setRestoringPdfTaskId] = useState<string | null>(null);
+  const [restoredPdfTaskNotice, setRestoredPdfTaskNotice] = useState<{
+    kind: 'info' | 'warning' | 'error';
+    message: string;
+    taskId?: string;
+  } | null>(null);
+  const lastRestoredUrlTaskRef = useRef<string | null>(null);
+  const restorePollTimerRef = useRef<number | null>(null);
   const [latestAuditLog, setLatestAuditLog] = useState<{
     action: string;
     actor: string;
@@ -358,6 +373,10 @@ export default function App() {
   const [refreshingAiInvocations, setRefreshingAiInvocations] = useState<boolean>(false);
 
   const fetchAiInvocations = useCallback(async () => {
+    if (!hasRoleAccess(authSession?.role, 'reviewer', ['reviewer', 'auditor', 'admin'])) {
+      setLiveAiInvocations([]);
+      return;
+    }
     setRefreshingAiInvocations(true);
     try {
       const { response, data } = await apiJson<{
@@ -388,7 +407,7 @@ export default function App() {
     } finally {
       setRefreshingAiInvocations(false);
     }
-  }, []);
+  }, [authSession?.role]);
 
   const oldPdfRef = useRef(oldPdf);
   const newPdfRef = useRef(newPdf);
@@ -409,6 +428,10 @@ export default function App() {
   };
 
   const fetchLatestAuditLog = useCallback(async () => {
+    if (!hasRoleAccess(authSession?.role, 'auditor', ['auditor', 'admin'])) {
+      setLatestAuditLog(null);
+      return;
+    }
     try {
       const { response, data } = await apiJson<{
         data?: {
@@ -441,7 +464,7 @@ export default function App() {
     } catch {
       // keep silent when offline
     }
-  }, []);
+  }, [authSession?.role]);
 
   const handleToggleCompareFocusField = useCallback((fieldKey: string) => {
     setDefaultFocusKeys((prev) =>
@@ -1857,6 +1880,145 @@ export default function App() {
     [effectiveEngineTask]
   );
 
+  const restorePdfTaskById = useCallback(
+    async (taskId: string, opts?: { updateUrl?: boolean }) => {
+      const cleaned = (taskId || '').trim();
+      if (!cleaned) return;
+      if (restorePollTimerRef.current !== null) {
+        window.clearTimeout(restorePollTimerRef.current);
+        restorePollTimerRef.current = null;
+      }
+      if (opts?.updateUrl) {
+        go(`${COMPARE_PDF_PATH}?taskId=${encodeURIComponent(cleaned)}`);
+      }
+      lastRestoredUrlTaskRef.current = cleaned;
+      setRestoringPdfTaskId(cleaned);
+      setRestoredPdfTaskNotice(null);
+      setEngineError(null);
+      try {
+        const { response, data } = await apiJson<{
+          data?: { task?: PdfCompareTask };
+          error?: { code?: string; message?: string };
+        }>(`/api/v1/pdf-compare/tasks/${encodeURIComponent(cleaned)}`, {
+          method: 'GET',
+        });
+        if (!response.ok || !data?.data?.task) {
+          const msg =
+            response.status === 404
+              ? `未找到历史 PDF 比对任务（${cleaned}），可能已被清理或编号不存在。`
+              : response.status === 403
+                ? `当前账号无权查看任务 ${cleaned}。`
+                : data?.error?.message || `无法恢复历史 PDF 任务（HTTP ${response.status}）。`;
+          setEngineTask(null);
+          setEnginePhase('idle');
+          setVerifySettled(false);
+          setRestoredPdfTaskNotice({ kind: 'error', message: msg, taskId: cleaned });
+          return;
+        }
+        const task = data.data.task;
+        const normStatus = String(task.status || '').toLowerCase();
+        setEngineTask(task);
+        if (normStatus === 'queued' || normStatus === 'running') {
+          setEnginePhase('running');
+          setEngineProgress(task.progress ?? null);
+          setEngineProgressText(task.progress?.message || '正在执行双版 PDF 比对…');
+          setVerifySettled(false);
+          setRestoredPdfTaskNotice({
+            kind: 'info',
+            taskId: task.id,
+            message: `已连接进行中的任务 ${task.id}（${task.oldFile?.name || '基准文档'} × ${task.newFile?.name || '目标文档'}），正在实时同步状态。`,
+          });
+          restorePollTimerRef.current = window.setTimeout(() => {
+            void restorePdfTaskById(task.id);
+          }, 1500);
+          return;
+        }
+        const ok = normStatus === 'succeeded' || normStatus === 'completed';
+        setEnginePhase(ok ? 'succeeded' : 'failed');
+        setEngineProgress(null);
+        setEngineProgressText('');
+        setVerifySettled(true);
+        setCompareDurationMs(
+          computeTaskElapsedMs({
+            status: normStatus,
+            createdAt: task.createdAt,
+            finishedAt: task.finishedAt,
+            durationMs: task.durationMs,
+          })
+        );
+        if (!ok) {
+          setEngineError(task.statement || task.error || '历史比对任务未成功完成');
+          setRestoredPdfTaskNotice({
+            kind: 'warning',
+            taskId: task.id,
+            message: `已恢复历史任务 ${task.id}（${task.oldFile?.name || '基准文档'} × ${task.newFile?.name || '目标文档'}）：该任务终态为「${normStatus === 'cancelled' ? '已取消' : '执行失败'}」，不会自动重新发起比对。`,
+          });
+        } else {
+          setRestoredPdfTaskNotice({
+            kind: 'info',
+            taskId: task.id,
+            message: `已从服务端只读恢复历史任务 ${task.id}（${task.oldFile?.name || '基准文档'} × ${task.newFile?.name || '目标文档'}），未自动重跑对比。如需双屏预览原件页面，请在上方重新载入对应 PDF 文件。`,
+          });
+        }
+        void fetchAiInvocations();
+      } catch (err) {
+        setRestoredPdfTaskNotice({
+          kind: 'error',
+          taskId: cleaned,
+          message: err instanceof Error ? err.message : '恢复历史 PDF 任务时发生网络异常',
+        });
+      } finally {
+        setRestoringPdfTaskId(null);
+      }
+    },
+    [go, fetchAiInvocations]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (restorePollTimerRef.current !== null) {
+        window.clearTimeout(restorePollTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Auto-restore PDF historical task when visiting `/compare/pdf?taskId=PC-...` (refresh / deep-link / post-login)
+  useEffect(() => {
+    if (!authSession) return;
+    if (normalizePath(routePath) !== COMPARE_PDF_PATH) return;
+    const params = new URLSearchParams(window.location.search);
+    const tid = (params.get('taskId') || '').trim();
+    if (!tid) {
+      lastRestoredUrlTaskRef.current = null;
+      return;
+    }
+    if (lastRestoredUrlTaskRef.current === tid) return;
+    if (engineTask?.id === tid) {
+      lastRestoredUrlTaskRef.current = tid;
+      return;
+    }
+    void restorePdfTaskById(tid);
+  }, [authSession, routePath, engineTask?.id, restorePdfTaskById]);
+
+  const handleClearRestoredPdfTask = useCallback(() => {
+    if (restorePollTimerRef.current !== null) {
+      window.clearTimeout(restorePollTimerRef.current);
+      restorePollTimerRef.current = null;
+    }
+    lastRestoredUrlTaskRef.current = null;
+    setRestoredPdfTaskNotice(null);
+    setEngineTask(null);
+    setEnginePhase('idle');
+    setEngineError(null);
+    setEngineProgress(null);
+    setEngineProgressText('');
+    setVerifySettled(false);
+    setCompareDurationMs(null);
+    if (window.location.search.includes('taskId=')) {
+      go(COMPARE_PDF_PATH, 'replace');
+    }
+  }, [go]);
+
   const handleHomeNavigate = useCallback(
     (path: string, options?: HomeNavigateOptions) => {
       if (options?.recordId) {
@@ -1879,12 +2041,12 @@ export default function App() {
           go(path);
           return;
         }
-        go(COMPARE_PDF_PATH);
+        void restorePdfTaskById(options.taskId, { updateUrl: true });
         return;
       }
       go(path);
     },
-    [recordsScope, fetchVerificationRecords, go]
+    [recordsScope, fetchVerificationRecords, go, restorePdfTaskById]
   );
 
   const routeBreadcrumb: { group: string; title: string } = (() => {
@@ -1990,6 +2152,14 @@ export default function App() {
         onToggleFocusMode={() => setFocusMode((v) => !v)}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onNavigate={handleSidebarNavigate}
+        onRestoreTask={(task) => {
+          if (task.formatFamily === 'pdf') {
+            void restorePdfTaskById(task.taskId, { updateUrl: true });
+            return;
+          }
+          setRestoreMultiTaskId(task.taskId);
+          go(routeForFormatFamily(task.formatFamily));
+        }}
         statusBar={shellStatusBar}
         topRightSlot={
           <OperatorIdentityBar
@@ -2034,6 +2204,7 @@ export default function App() {
 
         {routeAccess.allowed && activeTab === 'home' && (
           <HomeWorkspace
+            key={`${authSession?.username ?? 'anon'}:${authSession?.role ?? 'viewer'}`}
             userRole={authSession?.role}
             onNavigatePath={handleHomeNavigate}
           />
@@ -2229,6 +2400,110 @@ export default function App() {
                 </button>
               ) : null}
             </section>
+
+            {/* Historical PDF Task Read-Only Restore Banner & Summary */}
+            {(restoringPdfTaskId || restoredPdfTaskNotice) && (
+              <section
+                aria-label="历史 PDF 任务恢复状态"
+                className={`glass-panel px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-[13px] ${
+                  restoredPdfTaskNotice?.kind === 'error'
+                    ? 'border-danger/35 text-danger'
+                    : restoredPdfTaskNotice?.kind === 'warning'
+                      ? 'border-warning/35 text-warning'
+                      : 'border-brand-600/25 text-ink-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {restoringPdfTaskId && <Loader2 className="w-4 h-4 animate-spin text-brand-600 shrink-0" />}
+                  <span>
+                    {restoringPdfTaskId
+                      ? `正在读取历史 PDF 比对任务 ${restoringPdfTaskId}…`
+                      : restoredPdfTaskNotice?.message}
+                  </span>
+                </div>
+                {!restoringPdfTaskId && (
+                  <button
+                    type="button"
+                    onClick={handleClearRestoredPdfTask}
+                    className="wb-btn-secondary h-8 px-3 text-[12.5px] shrink-0"
+                  >
+                    退出历史查看
+                  </button>
+                )}
+              </section>
+            )}
+
+            {!hasUploadedPdf && effectiveEngineTask && !restoringPdfTaskId && (
+              <section aria-label="已恢复的历史 PDF 任务详情" className="glass-panel p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="wb-mono text-[12.5px] text-ink-500">{effectiveEngineTask.id}</span>
+                      <span
+                        className={`wb-badge ${
+                          effectiveEngineTask.verdict === '一致' || effectiveEngineTask.finalVerdict === 'PASS'
+                            ? 'wb-badge-success'
+                            : effectiveEngineTask.verdict === '存在异常' || effectiveEngineTask.finalVerdict === 'FAIL'
+                              ? 'wb-badge-danger'
+                              : 'wb-badge-brand'
+                        }`}
+                      >
+                        {effectiveEngineTask.verdict || effectiveEngineTask.status}
+                      </span>
+                    </div>
+                    <h3 className="wb-subtitle text-ink-900 break-all">
+                      {effectiveEngineTask.oldFile?.name || '基准文档'} × {effectiveEngineTask.newFile?.name || '目标文档'}
+                    </h3>
+                    <p className="wb-meta text-[12.5px] text-ink-500">
+                      共检出 {effectiveEngineTask.diffs?.length ?? 0} 条差异 · 耗时 {formatTaskDuration(effectiveCompareDurationMs, { live: enginePhase === 'running' })}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearRestoredPdfTask}
+                    className="wb-btn-secondary h-8 px-3 text-[12.5px] shrink-0"
+                  >
+                    新建空白对比
+                  </button>
+                </div>
+
+                {Array.isArray(effectiveEngineTask.diffs) && effectiveEngineTask.diffs.length > 0 ? (
+                  <div className="divide-y divide-border-subtle/80 max-h-[420px] overflow-y-auto">
+                    {effectiveEngineTask.diffs.slice(0, 100).map((d) => (
+                      <div key={d.id} className="py-3 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                          <span className={`wb-badge ${d.risk === 'high' ? 'wb-badge-danger' : 'wb-badge-brand'}`}>
+                            {d.risk === 'high' ? '严重' : d.risk === 'medium' ? '中风险' : '轻微'}
+                          </span>
+                          <span className="font-medium text-ink-900">
+                            {d.oldPage || d.newPage ? `第 ${d.oldPage || d.newPage} 页` : '全局'}
+                          </span>
+                          <span className="text-ink-500">{d.diffType || '差异'}</span>
+                        </div>
+                        {(d.oldText || d.newText) && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[12.5px] pt-1">
+                            <div className="px-2.5 py-1.5 bg-surface-2/70 text-ink-700 break-words">
+                              <span className="text-ink-400 mr-1.5">基准:</span>
+                              {d.oldText || '（空）'}
+                            </div>
+                            <div className="px-2.5 py-1.5 bg-surface-2/70 text-ink-800 break-words">
+                              <span className="text-ink-400 mr-1.5">目标:</span>
+                              {d.newText || '（空）'}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="py-6 text-center wb-meta text-ink-500">
+                    {String(effectiveEngineTask.status || '').toLowerCase() === 'succeeded'
+                      ? '该历史任务未记录差异项。'
+                      : effectiveEngineTask.error || '暂无可展示的差异详情。'}
+                  </div>
+                )}
+              </section>
+            )}
 
             {/* Module 2: Single-Layer Dual-Source Upload Panel */}
             <ScrollReveal>
@@ -2578,7 +2853,7 @@ export default function App() {
               onCreateNew={() => go(COMPARE_NEW_PATH)}
               onRestoreTask={(task) => {
                 if (task.formatFamily === 'pdf') {
-                  openLedger('records');
+                  void restorePdfTaskById(task.taskId, { updateUrl: true });
                   return;
                 }
                 setRestoreMultiTaskId(task.taskId);

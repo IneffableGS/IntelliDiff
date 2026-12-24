@@ -24,6 +24,7 @@ import {
   COMPARE_CODE_PATH,
   COMPARE_IMAGE_PATH,
   COMPARE_MARKDOWN_PATH,
+  COMPARE_PDF_PATH,
   COMPARE_STRUCTURED_PATH,
   COMPARE_TEXT_PATH,
 } from '../workbenchRoutes';
@@ -36,6 +37,7 @@ interface RecentCompareDrawerProps {
   open: boolean;
   onClose: () => void;
   onNavigate: (item: SidebarNavItem) => void;
+  onRestoreTask?: (task: UnifiedTaskSummaryItem) => void;
 }
 
 const FORMAT_LABELS: Record<FormatFamily, string> = {
@@ -48,7 +50,7 @@ const FORMAT_LABELS: Record<FormatFamily, string> = {
 };
 
 const FORMAT_ROUTE_MAP: Record<FormatFamily, string> = {
-  pdf: '/',
+  pdf: COMPARE_PDF_PATH,
   image: COMPARE_IMAGE_PATH,
   text: COMPARE_TEXT_PATH,
   markdown: COMPARE_MARKDOWN_PATH,
@@ -139,6 +141,7 @@ export const RecentCompareDrawer: React.FC<RecentCompareDrawerProps> = ({
   open,
   onClose,
   onNavigate,
+  onRestoreTask,
 }) => {
   const [tasks, setTasks] = useState<UnifiedTaskSummaryItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -423,15 +426,30 @@ export const RecentCompareDrawer: React.FC<RecentCompareDrawerProps> = ({
                           <span>取消</span>
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleRecompare(task.formatFamily)}
-                          className="wb-btn-subtle h-7 px-2 text-[12px] inline-flex items-center gap-1"
-                          title="跳转至对应工作台发起新对比"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>再次对比</span>
-                        </button>
+                        <>
+                          {onRestoreTask && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onRestoreTask(task);
+                                onClose();
+                              }}
+                              className="wb-btn-subtle h-7 px-2 text-[12px] text-brand-700 border-brand-600/25 inline-flex items-center gap-1"
+                              title="恢复查看该历史任务详情"
+                            >
+                              <span>查看结果</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRecompare(task.formatFamily)}
+                            className="wb-btn-subtle h-7 px-2 text-[12px] inline-flex items-center gap-1"
+                            title="跳转至对应工作台发起新对比"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>再次对比</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"

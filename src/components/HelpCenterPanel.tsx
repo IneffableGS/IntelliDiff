@@ -7,7 +7,7 @@ export interface HelpCenterPanelProps {
 const FORMAT_GUIDE_ROWS = [
   {
     name: 'PDF 对比',
-    path: '/',
+    path: '/compare/pdf',
     inputs: 'PDF 文件',
     highlights: '文本、表格、矢量图元/印章、二维码、图像与像素热力图全链路确定性比对',
   },

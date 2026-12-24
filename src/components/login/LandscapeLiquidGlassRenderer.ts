@@ -82,7 +82,6 @@ export interface RendererOptions {
 }
 
 const ASSET_CLEAN_BG_CANDIDATES = [
-  '/assets/RUI_wallpaper_clean_4k.webp',
   '/assets/RUI_wallpaper_4k.webp',
   '/assets/RUI_wallpaper_4k.jpg',
   '/assets/RUI_wallpaper_clean.jpg',
