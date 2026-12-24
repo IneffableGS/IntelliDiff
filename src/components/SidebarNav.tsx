@@ -689,11 +689,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 <PanelLeftOpen className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
               ) : (
                 <img
-                  src="/assets/rui-insurance-mark.png"
+                  src="/assets/rui-insurance-mark.svg"
                   width={256}
                   height={145}
                   alt="瑞众保险"
-                  className="wb-sidebar-logo w-[42px] h-auto object-contain shrink-0"
+                  className="wb-sidebar-logo w-[44px] h-auto object-contain shrink-0"
                 />
               )}
             </button>
@@ -708,11 +708,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 title="返回首页"
               >
                 <img
-                  src="/assets/rui-insurance-logo.png"
+                  src="/assets/rui-insurance-logo.svg"
                   width={663}
                   height={145}
                   alt="瑞众保险"
-                  className="wb-sidebar-logo block w-full h-auto max-w-[208px] object-contain"
+                  className="wb-sidebar-logo block w-full h-auto max-w-[212px] object-contain"
                 />
               </button>
 
@@ -794,11 +794,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 aria-label="瑞智核芯 • 智核比对 — 返回首页"
               >
                 <img
-                  src="/assets/rui-insurance-logo.png"
+                  src="/assets/rui-insurance-logo.svg"
                   width={663}
                   height={145}
                   alt="瑞众保险"
-                  className="wb-sidebar-logo block w-full h-auto max-w-[216px] object-contain"
+                  className="wb-sidebar-logo block w-full h-auto max-w-[220px] object-contain"
                 />
               </button>
               <div className="flex items-center justify-between gap-2 min-w-0">

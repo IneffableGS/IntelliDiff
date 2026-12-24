@@ -199,8 +199,8 @@
   );
   --glass-bg-modal: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.76) 0%,
-    rgba(240, 247, 255, 0.60) 100%
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(244, 249, 255, 0.90) 100%
   );
 
   /* Crisp hairline edges + directional top/left specular lips */
@@ -3916,10 +3916,12 @@ select.wb-input {
   box-shadow: 0 0 0 1px var(--color-brand-600), 0 0 0 3px rgba(37, 99, 235, 0.18);
 }
 
-/* Pure official RGBA PNG — no multiply blend, no CSS filter, no opacity dimming */
+/* Pure official SVG / RGBA PNG — zero multiply blend, zero CSS filter, zero opacity dimming */
 .wb-sidebar-logo {
+  display: block;
   border-radius: 0;
-  image-rendering: auto;
+  mix-blend-mode: normal;
+  filter: none;
   opacity: 1;
 }
 
@@ -3961,29 +3963,65 @@ select.wb-input {
 }
 
 .wb-sidebar-collapse-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
+  margin: -4px -4px -4px 0;
   padding: 0;
   border-radius: 0;
-  border: 1px solid rgba(37, 99, 235, 0.16);
-  background: rgba(255, 255, 255, 0.42);
+  border: 0;
+  background: transparent;
   color: var(--color-ink-600);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: color 140ms ease;
+}
+
+/* Visual 28x28 architectural box decoupled from the 36x36 (44x44 touch) hit area */
+.wb-sidebar-collapse-btn::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid rgba(37, 99, 235, 0.16);
+  background: rgba(255, 255, 255, 0.42);
+  pointer-events: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.wb-sidebar-collapse-btn > svg {
+  position: relative;
+  z-index: 1;
 }
 
 .wb-sidebar-collapse-btn:hover {
+  color: var(--color-brand-700);
+}
+
+.wb-sidebar-collapse-btn:hover::before {
   background: rgba(37, 99, 235, 0.08);
   border-color: rgba(37, 99, 235, 0.36);
-  color: var(--color-brand-700);
 }
 
 .wb-sidebar-collapse-btn:focus-visible {
   outline: none;
+}
+
+.wb-sidebar-collapse-btn:focus-visible::before {
   box-shadow: 0 0 0 1px var(--color-brand-600), 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+@media (pointer: coarse) {
+  .wb-sidebar-collapse-btn {
+    width: 44px;
+    height: 44px;
+    margin: -8px -8px -8px 0;
+  }
+
+  .wb-sidebar-collapse-btn::before {
+    inset: 8px;
+  }
 }
 
 .wb-sidebar-home-section {
