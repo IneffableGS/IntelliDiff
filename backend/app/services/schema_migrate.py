@@ -136,6 +136,8 @@ REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("ai_invocation_logs", "ix_ai_invocation_logs_stage", "stage"),
     ("legal_holds", "ix_legal_holds_target_active", "target_type, target_id, active"),
     ("legal_holds", "ix_legal_holds_created_at", "created_at"),
+    ("batch_jobs", "ix_batch_jobs_updated_at", "updated_at"),
+    ("compare_tasks", "ix_compare_tasks_source_created", "source_table, created_at"),
 )
 
 _JSON_BACKFILL_DEFAULTS: tuple[tuple[str, str, str], ...] = (

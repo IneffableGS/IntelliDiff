@@ -134,7 +134,7 @@ def _copy_snapshot(
                     rows = list(source.scalars(select(model_cls)))
                     pk_names = _primary_key_names(model_cls)
                     keys = [getattr(model_cls, name) for name in pk_names]
-                    existing_pks = set(destination.execute(select(*keys)).tuples())
+                    existing_pks = {tuple(r) for r in destination.execute(select(*keys)).all()}
                     values = {"source": len(rows), "inserted": 0, "updated": 0, "skipped": 0, "conflicts": 0}
                     for row in rows:
                         exists = _row_pk_values(row, pk_names) in existing_pks

@@ -358,6 +358,10 @@ CALL pp_v3_add_index_if_missing('ai_invocation_logs', 'ix_ai_invocation_logs_sta
 CALL pp_v3_add_index_if_missing('ai_invocation_logs', 'ix_ai_invocation_logs_status', 'status');
 CALL pp_v3_add_index_if_missing('legal_holds', 'ix_legal_holds_created_at', 'created_at');
 
+-- 6d. 2026-12-24 首页聚合查询索引（幂等，消除 batch_jobs/compare_tasks 最新列表排序 filesort）
+CALL pp_v3_add_index_if_missing('batch_jobs', 'ix_batch_jobs_updated_at', 'updated_at');
+CALL pp_v3_add_index_if_missing('compare_tasks', 'ix_compare_tasks_source_created', 'source_table, created_at');
+
 -- 7. 同步 alembic_version（仅在表为空或处于 20261217_0009 之前时更新，避免覆盖 20261222_0010 / 20261222_0011）
 CREATE TABLE IF NOT EXISTS alembic_version (
   version_num VARCHAR(32) NOT NULL,

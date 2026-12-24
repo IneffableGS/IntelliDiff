@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS batch_jobs (
   UNIQUE KEY ux_batch_jobs_idempotency (idempotency_key),
   KEY ix_batch_jobs_status (status),
   KEY ix_batch_jobs_created_at (created_at),
+  KEY ix_batch_jobs_updated_at (updated_at),
   KEY ix_batch_jobs_worker_instance_id (worker_instance_id),
   KEY ix_batch_jobs_lease_expires_at (lease_expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -343,6 +344,7 @@ CREATE TABLE IF NOT EXISTS compare_tasks (
   KEY ix_compare_tasks_format_family (format_family),
   KEY ix_compare_tasks_status (status),
   KEY ix_compare_tasks_source_ref (source_table, source_task_id),
+  KEY ix_compare_tasks_source_created (source_table, created_at),
   KEY ix_compare_tasks_format_status (format_family, status),
   KEY ix_compare_tasks_created_by_at (created_by, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci

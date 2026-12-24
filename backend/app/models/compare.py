@@ -25,6 +25,7 @@ class CompareTaskRow(Base):
     __tablename__ = "compare_tasks"
     __table_args__ = (
         Index("ix_compare_tasks_source_ref", "source_table", "source_task_id"),
+        Index("ix_compare_tasks_source_created", "source_table", "created_at"),
         Index("ix_compare_tasks_format_status", "format_family", "status"),
         Index("ix_compare_tasks_created_by_at", "created_by", "created_at"),
     )
