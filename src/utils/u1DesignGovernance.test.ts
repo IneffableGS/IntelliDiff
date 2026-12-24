@@ -91,8 +91,11 @@ test('Brand governance: IntelliDiff / 瑞智核芯 • 智核比对 naming is co
   assert.ok(sidebarSrc.includes('IntelliDiff'), 'SidebarNav must display IntelliDiff');
   assert.ok(sidebarSrc.includes('瑞智核芯 • 智核比对'), 'SidebarNav must keep 瑞智核芯 • 智核比对 in accessible label/title');
   assert.ok(!sidebarSrc.includes('收起边栏</span>'), 'Expanded SidebarNav must not show hover collapse overlay pill');
-  assert.ok(sidebarSrc.includes('rui-insurance-logo.png'), 'Expanded SidebarNav must use lossless trimmed PNG logo');
-  assert.ok(sidebarSrc.includes('rui-insurance-mark.png'), 'Collapsed SidebarNav must use lossless trimmed RUI mark');
+  assert.ok(sidebarSrc.includes('rui-insurance-logo.svg'), 'Expanded SidebarNav must use vector SVG corporate logo');
+  assert.ok(sidebarSrc.includes('rui-insurance-mark.svg'), 'Collapsed SidebarNav must use vector SVG brand mark');
+  assert.ok(indexHtml.includes('rui-insurance-mark.svg'), 'index.html favicon must reference vector SVG brand mark');
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/assets/rui-insurance-logo.svg')), 'SVG logo asset must exist');
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/assets/rui-insurance-mark.svg')), 'SVG mark asset must exist');
   assert.ok(footerSrc.includes('瑞智核芯 • 智核比对'), 'DirectoryFooter must display 瑞智核芯 • 智核比对');
   assert.ok(inspectorSrc.includes('IntelliDiff'), 'UnifiedDiffInspector export report must reference IntelliDiff');
 

@@ -286,3 +286,41 @@ def test_home_summary_anonymous_denied_and_seed_consistency(tmp_path: Path, monk
 
         # Verify CSRF header helper isn't needed on GET
         client.delete("/api/v1/sessions/current", headers={CSRF_HEADER_NAME: client.cookies.get(CSRF_COOKIE_NAME) or ""})
+
+
+def test_home_summary_cache_isolation_and_singleflight_counters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.services.home_summary import get_home_cache_stats
+
+    app = _make_app(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        _login(client, "admin_home", "StrongPassword!2026")
+        r1 = client.get("/api/v1/home/summary")
+        assert r1.status_code == 200
+        s1 = get_home_cache_stats()
+        assert s1["misses"] == 1
+        assert s1["hits"] == 0
+
+        # Second call hits isolated per-principal cache
+        r2 = client.get("/api/v1/home/summary")
+        assert r2.status_code == 200
+        s2 = get_home_cache_stats()
+        assert s2["hits"] == 1
+
+        # Manual refresh bypasses cache
+        r3 = client.get("/api/v1/home/summary?refresh=1")
+        assert r3.status_code == 200
+        s3 = get_home_cache_stats()
+        assert s3["misses"] == 2
+        assert s3["sharedHealthMisses"] >= 2
+
+        # Different role gets its own cache slot (still shares safe health raw signal)
+        with app.state.session_factory() as s:
+            create_user(s, username="viewer_c", password="Password!1234", role="viewer", email="viewer.c@ruiinsurance.com")
+            s.commit()
+        _login(client, "viewer_c", "Password!1234")
+        r4 = client.get("/api/v1/home/summary")
+        assert r4.status_code == 200
+        assert "auditActivityToday" not in r4.json()["data"]["metrics"]
+        s4 = get_home_cache_stats()
+        assert s4["sharedHealthHits"] >= 1
+

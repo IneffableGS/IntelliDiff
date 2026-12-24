@@ -46,3 +46,16 @@ test('Post-login redirect guard strictly permits only valid internal routes', ()
   assert.equal(isSafeInternalPath(''), false);
   assert.equal(isSafeInternalPath(null), false);
 });
+
+test('SVG brand assets exist, are pure offline-safe vectors without scripts or raster embeds', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  for (const name of ['rui-insurance-logo.svg', 'rui-insurance-mark.svg']) {
+    const content = fs.readFileSync(path.resolve(process.cwd(), 'public/assets', name), 'utf-8');
+    assert.ok(content.startsWith('<svg '), `${name} must be a valid SVG document`);
+    assert.ok(content.includes('viewBox='), `${name} must declare viewBox`);
+    assert.ok(!/<script|<foreignObject|<image\b|\bon[a-z]+=/i.test(content), `${name} must not contain active content or raster embeds`);
+    const noNs = content.replace(/xmlns(?::\w+)?="[^"]*"/g, '');
+    assert.ok(!/https?:\/\/|data:/i.test(noNs), `${name} must be fully offline-safe with zero external references`);
+  }
+});
