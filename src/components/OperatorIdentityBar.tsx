@@ -260,7 +260,7 @@ export const OperatorIdentityBar: React.FC<OperatorIdentityBarProps> = ({
         <span className="grid size-7 shrink-0 place-items-center rounded-[2px] bg-gradient-to-b from-brand-400 to-brand-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.42),0_2px_6px_-1px_rgba(37,99,235,0.38)]">
           <User className="size-3.5" strokeWidth={1.8} />
         </span>
-        <span className="max-w-[5.5rem] truncate">{accountLabel}</span>
+        <span className="max-w-[6.5rem] sm:max-w-[10rem] truncate">{accountLabel}</span>
         {(adminTokenRequired || hasAdminToken) && (
           <KeyRound
             className={`size-3 shrink-0 ${hasAdminToken ? 'text-brand-600' : 'text-warning'}`}

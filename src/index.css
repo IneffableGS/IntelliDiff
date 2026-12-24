@@ -3896,11 +3896,6 @@ select.wb-input {
 .wb-sidebar-brand-btn {
   border-radius: 0;
   cursor: pointer;
-  transition: opacity 150ms ease;
-}
-
-.wb-sidebar-brand-btn:hover {
-  opacity: 0.9;
 }
 
 .wb-sidebar-brand-btn:focus-visible {
@@ -3908,35 +3903,49 @@ select.wb-input {
   box-shadow: 0 0 0 1px var(--color-brand-600), 0 0 0 3px rgba(37, 99, 235, 0.18);
 }
 
+.wb-sidebar-logo-btn {
+  border-radius: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.wb-sidebar-logo-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--color-brand-600), 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+/* Pure official RGBA PNG — no multiply blend, no CSS filter, no opacity dimming */
 .wb-sidebar-logo {
   border-radius: 0;
-  mix-blend-mode: multiply;
-  filter: contrast(1.04);
+  image-rendering: auto;
+  opacity: 1;
 }
 
 .wb-sidebar-brand-stack {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 0.08rem;
-  line-height: 1.15;
+  gap: 0.14rem;
+  line-height: 1.18;
 }
 
 .wb-sidebar-brand-title {
   font-family: var(--font-display);
-  font-size: 0.98rem;
-  line-height: 1.15;
+  font-size: 0.96875rem;
+  line-height: 1.2;
   font-weight: 400;
   font-synthesis: none;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
   color: var(--color-ink-900);
   white-space: nowrap;
 }
 
 .wb-sidebar-brand-line {
   font-family: var(--font-display);
-  font-size: 0.78rem;
-  line-height: 1.15;
+  font-size: 0.78125rem;
+  line-height: 1.18;
   font-weight: 400;
   font-synthesis: none;
   letter-spacing: 0.03em;
@@ -3946,9 +3955,51 @@ select.wb-input {
 
 .wb-sidebar-brand-en {
   font-family: var(--font-serif-en);
-  font-size: 0.72rem;
-  letter-spacing: 0.05em;
-  color: rgba(29, 78, 216, 0.76);
+  font-size: 0.8125rem;
+  letter-spacing: 0.045em;
+  color: rgba(29, 78, 216, 0.84);
+}
+
+.wb-sidebar-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 0;
+  border: 1px solid rgba(37, 99, 235, 0.16);
+  background: rgba(255, 255, 255, 0.42);
+  color: var(--color-ink-600);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.wb-sidebar-collapse-btn:hover {
+  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(37, 99, 235, 0.36);
+  color: var(--color-brand-700);
+}
+
+.wb-sidebar-collapse-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--color-brand-600), 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+.wb-sidebar-home-section {
+  padding-bottom: 0.25rem;
+  margin-bottom: 0.1rem;
+  border-bottom: 1px solid rgba(37, 99, 235, 0.09);
+}
+
+.wb-sidebar-nav-inner.is-compact .wb-sidebar-home-section {
+  border-bottom-color: transparent;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
+.wb-sidebar-item-home {
+  height: 35px;
 }
 
 .wb-sidebar-close-btn {

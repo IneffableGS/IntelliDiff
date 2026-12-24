@@ -26,6 +26,7 @@ import {
   FileDiff,
   FileText,
   History,
+  Home,
   Image as ImageIcon,
   Info,
   Layers,
@@ -53,6 +54,7 @@ import {
   ACTIVE_MAIN_GROUPS,
   ACTIVE_NAVIGATION_ENTRIES,
   DEFAULT_SIDEBAR_GROUP_COLLAPSE,
+  HOME_ENTRY,
   PRIMARY_CTA_ENTRY,
   SIDEBAR_GROUP_LABELS,
   type NavIconKey,
@@ -85,6 +87,7 @@ export interface SidebarNavItem {
 
 const ICON_MAP: Record<NavIconKey, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
   plus: Plus,
+  home: Home,
   'layout-dashboard': BarChart3,
   'file-diff': FileDiff,
   image: ImageIcon,
@@ -154,6 +157,7 @@ function toSidebarItem(entry: NavigationRegistryEntry): SidebarNavItem {
 }
 
 export const SIDEBAR_PRIMARY_CTA: SidebarNavItem = toSidebarItem(PRIMARY_CTA_ENTRY);
+export const SIDEBAR_HOME_ITEM: SidebarNavItem = toSidebarItem(HOME_ENTRY);
 
 /**
  * Global IntelliDiff navigation inventory derived directly from the single
@@ -313,6 +317,10 @@ const SidebarNavRailBody: React.FC<SidebarNavRailBodyProps> = ({
     };
   }, [measureRail, isCompact]);
 
+  const homeItem = useMemo(
+    () => visibleItems.find((it) => it.id === SIDEBAR_HOME_ITEM.id) ?? null,
+    [visibleItems]
+  );
   const helpItems = useMemo(
     () => visibleItems.filter((it) => it.group === 'help'),
     [visibleItems]
@@ -461,6 +469,46 @@ const SidebarNavRailBody: React.FC<SidebarNavRailBodyProps> = ({
           </div>
 
           <div className="wb-sidebar-groups">
+            {/* Standalone top-level Home entry (directly below + 新建对比, above 内容对比) */}
+            {homeItem && (() => {
+              const HomeIcon = homeItem.icon;
+              const homeActive = isItemActive(homeItem);
+              return (
+                <div className="wb-sidebar-home-section">
+                  <button
+                    ref={registerNode(`item:${homeItem.id}`)}
+                    type="button"
+                    onClick={() => onSelectItem(homeItem)}
+                    onMouseEnter={(e) =>
+                      isCompact && onShowTooltip?.(e.currentTarget, homeItem.label, homeItem.shortHint)
+                    }
+                    onMouseLeave={() => isCompact && onHideTooltip?.()}
+                    onFocus={(e) =>
+                      isCompact && onShowTooltip?.(e.currentTarget, homeItem.label, homeItem.shortHint)
+                    }
+                    onBlur={() => isCompact && onHideTooltip?.()}
+                    aria-current={homeActive ? 'page' : undefined}
+                    title={isCompact ? homeItem.label : homeItem.shortHint}
+                    data-nav-id={homeItem.id}
+                    className={`wb-sidebar-item wb-sidebar-item-home ${homeActive ? 'is-active' : ''} ${
+                      isCompact ? 'wb-sidebar-item-compact' : ''
+                    }`}
+                  >
+                    <HomeIcon
+                      className="wb-sidebar-item-icon w-[16.5px] h-[16.5px] shrink-0"
+                      strokeWidth={homeActive ? 2.05 : 1.7}
+                    />
+                    {!isCompact && (
+                      <span className="wb-sidebar-item-label truncate whitespace-nowrap font-medium">
+                        {homeItem.label}
+                      </span>
+                    )}
+                  </button>
+                  {isCompact && <div className="wb-sidebar-compact-divider" aria-hidden="true" />}
+                </div>
+              );
+            })()}
+
             {ACTIVE_MAIN_GROUPS.map((group) => renderGroupSection(group))}
 
             {helpItems.length > 0 && (
@@ -603,12 +651,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           collapsed ? 'wb-sidebar-collapsed' : 'wb-sidebar-expanded'
         }`}
       >
-        {/* Top Brand Lockup — unified hover-to-toggle interaction */}
+        {/* Top Brand Lockup — Expanded 3-row architectural layout; Collapsed hover-to-expand */}
         <div
-          className={`wb-sidebar-brand relative z-10 flex items-center shrink-0 overflow-hidden ${
+          className={`wb-sidebar-brand relative z-10 shrink-0 ${
             collapsed
-              ? 'h-14 justify-center px-2'
-              : 'min-h-[4.75rem] py-2.5 justify-start px-3.5'
+              ? 'h-14 flex items-center justify-center px-1.5'
+              : 'px-3.5 pt-3.5 pb-3 flex flex-col gap-2.5'
           }`}
         >
           {collapsed ? (
@@ -631,7 +679,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               onBlur={() => {
                 setBrandHovered(false);
               }}
-              className={`wb-sidebar-brand-btn w-10 h-10 flex items-center justify-center text-ink-700 hover:text-brand-700 hover:bg-brand-600/8 transition-colors focus-visible:outline-none ${
+              className={`wb-sidebar-brand-btn w-11 h-10 flex items-center justify-center text-ink-700 hover:text-brand-700 hover:bg-brand-600/8 transition-colors focus-visible:outline-none ${
                 brandHovered ? 'bg-brand-600/8 text-brand-700' : ''
               }`}
               aria-label="打开边栏"
@@ -641,54 +689,51 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 <PanelLeftOpen className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
               ) : (
                 <img
-                  src="/assets/rui-insurance-logo.jpg"
-                  alt="瑞智核芯"
-                  className="wb-sidebar-logo w-auto object-contain shrink-0 h-10 max-w-[2.75rem]"
+                  src="/assets/rui-insurance-mark.png"
+                  width={256}
+                  height={145}
+                  alt="瑞众保险"
+                  className="wb-sidebar-logo w-[42px] h-auto object-contain shrink-0"
                 />
               )}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setBrandHovered(false);
-                onToggleCollapsed();
-              }}
-              onMouseEnter={() => setBrandHovered(true)}
-              onMouseLeave={() => setBrandHovered(false)}
-              onFocus={() => setBrandHovered(true)}
-              onBlur={() => setBrandHovered(false)}
-              className={`wb-sidebar-brand-btn relative w-full flex items-center gap-2.5 min-w-0 py-1 px-1 text-left transition-colors focus-visible:outline-none ${
-                brandHovered ? 'bg-brand-600/6' : ''
-              }`}
-              aria-label="收起边栏"
-              aria-expanded={true}
-            >
-              <img
-                src="/assets/rui-insurance-logo.jpg"
-                alt="瑞智核芯"
-                className={`wb-sidebar-logo w-auto object-contain shrink-0 h-12 transition-opacity duration-150 ${
-                  brandHovered ? 'opacity-65' : 'opacity-100'
-                }`}
-              />
-              <span
-                className={`wb-sidebar-brand-stack min-w-0 overflow-hidden transition-opacity duration-150 ${
-                  brandHovered ? 'opacity-35' : 'opacity-100'
-                }`}
+            <>
+              {/* Row 1: Official full-width horizontal company logo (click navigates to Home) */}
+              <button
+                type="button"
+                onClick={() => handleSelectItem(SIDEBAR_HOME_ITEM)}
+                className="wb-sidebar-logo-btn block w-full text-left focus-visible:outline-none"
+                aria-label="瑞智核芯 • 智核比对 — 返回首页"
+                title="返回首页"
               >
-                <span className="wb-sidebar-brand-title">瑞智核芯</span>
-                <span className="wb-sidebar-brand-line">智核比对</span>
-                <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
-              </span>
-              {brandHovered && (
-                <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-brand-700 bg-white/95 border border-brand-600/25 shadow-sm rounded-[3px]">
-                    <PanelLeftClose className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
-                    <span>收起边栏</span>
-                  </span>
-                </span>
-              )}
-            </button>
+                <img
+                  src="/assets/rui-insurance-logo.png"
+                  width={663}
+                  height={145}
+                  alt="瑞众保险"
+                  className="wb-sidebar-logo block w-full h-auto max-w-[208px] object-contain"
+                />
+              </button>
+
+              {/* Row 2 & 3: Brand wordmark stack on left + standalone collapse icon button vertically centered on right */}
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                <div className="wb-sidebar-brand-stack min-w-0">
+                  <span className="wb-sidebar-brand-title">瑞智核芯·智核比对</span>
+                  <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleCollapsed}
+                  aria-label="收起侧边栏"
+                  aria-expanded={true}
+                  title="收起侧边栏"
+                  className="wb-sidebar-collapse-btn shrink-0"
+                >
+                  <PanelLeftClose className="w-[15px] h-[15px] shrink-0" strokeWidth={1.75} />
+                </button>
+              </div>
+            </>
           )}
         </div>
 
@@ -741,28 +786,36 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             aria-hidden="true"
           />
           <div className="relative z-10 w-[248px] max-w-[85vw] h-full wb-sidebar wb-sidebar-drawer flex flex-col">
-            <div className="wb-sidebar-brand relative z-10 min-h-[4.5rem] py-2.5 px-3 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2 min-w-0" aria-label="瑞智核芯 • 智核比对">
-                <img
-                  src="/assets/rui-insurance-logo.jpg"
-                  alt="瑞智核芯"
-                  className="wb-sidebar-logo h-10 w-auto object-contain shrink-0"
-                />
-                <span className="wb-sidebar-brand-stack min-w-0 overflow-hidden">
-                  <span className="wb-sidebar-brand-title">瑞智核芯</span>
-                  <span className="wb-sidebar-brand-line">智核比对</span>
-                  <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
-                </span>
-              </div>
+            <div className="wb-sidebar-brand relative z-10 px-3.5 pt-3.5 pb-3 flex flex-col gap-2.5 shrink-0">
               <button
-                ref={closeBtnRef}
                 type="button"
-                onClick={onCloseMobile}
-                className="wb-sidebar-close-btn p-1.5 text-ink-600 hover:text-ink-900 shrink-0"
-                aria-label="关闭导航抽屉"
+                onClick={() => handleSelectItem(SIDEBAR_HOME_ITEM)}
+                className="wb-sidebar-logo-btn block w-full text-left focus-visible:outline-none"
+                aria-label="瑞智核芯 • 智核比对 — 返回首页"
               >
-                <X className="w-4 h-4" />
+                <img
+                  src="/assets/rui-insurance-logo.png"
+                  width={663}
+                  height={145}
+                  alt="瑞众保险"
+                  className="wb-sidebar-logo block w-full h-auto max-w-[216px] object-contain"
+                />
               </button>
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="wb-sidebar-brand-stack min-w-0">
+                  <span className="wb-sidebar-brand-title">瑞智核芯·智核比对</span>
+                  <span className="wb-sidebar-brand-line wb-sidebar-brand-en">IntelliDiff</span>
+                </div>
+                <button
+                  ref={closeBtnRef}
+                  type="button"
+                  onClick={onCloseMobile}
+                  className="wb-sidebar-close-btn w-7 h-7 flex items-center justify-center text-ink-600 hover:text-ink-900 shrink-0"
+                  aria-label="关闭导航抽屉"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <SidebarNavRailBody
               visibleItems={visibleItems}
