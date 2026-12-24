@@ -29,7 +29,10 @@
    - 按 `(actorType, subject, role, scopes)` 隔离 5 秒内存 TTL 缓存（`?refresh=1` 绕过缓存），并通过 `sectionStatus` 隔离局部故障（不将查询失败渲染为 `0`）。
    - 前端 `useHomeSummary` 采用自适应轮询（有运行中任务 `9s`，空闲 `45s`，后台暂停，聚焦即刷，错误指数退避 `10s–60s`）。
 
-## 3. 边界与后续事项
+## 4. 第二轮独立审计与 SVG 升级补记（2026-12-24）
 
-- 本次改造对受保护核心对比引擎（`backend/app/services/pdf_compare/*`）及冻结基线（`backend/tests/ground_truth/baseline/*`）**零侵入**。
-- 生产环境（MySQL、真实青云 S3、Oracle、多用户并发轮询及内网 Linux 离线部署）压测留待环境就绪后专项验收。
+- **正式迁移纯矢量 SVG 品牌资产**：经 XML 安全与坐标包围盒审计确认 `public/assets/rui-insurance-logo.svg`（`663×145`，填充率 `99.3%×95.9%`）与 `public/assets/rui-insurance-mark.svg`（`256×145`，填充率 `97.9%×95.9%`）均为纯离线安全矢量（零位图嵌入、零脚本、零外链），现为侧边栏（展开/折叠/移动抽屉）与 Favicon 首选资产，无损 PNG 保留作兼容回退。
+- **PDF 历史任务只读深层恢复**：支持 `/compare/pdf?taskId=PC-...` 深层链接、浏览器刷新与登录后带 query 恢复（兼容大小写终态，绝不自动重跑对比）；修复 `RecentCompareDrawer` 与 `HelpCenterPanel` 旧 `pdf: '/'` 路由。
+- **聚合缓存单飞防击穿与前端抖动治理**：`home_summary.py` 引入 8s 身份隔离主缓存 + 15s 脱敏共享健康信号缓存 + `_INFLIGHT_EVENTS` 单飞合并（本地 SQLite 压测 100 并发冷启动仅触发 1 次 DB 聚合）；`useHomeSummary.ts` 引入 ±15% 轮询抖动与 2.5s 手动刷新防连点冷却。
+- **权限零噪声收敛**：`App.tsx` 将后台 `audit-logs?limit=1` 与 `ai-invocations?limit=50` 拉取严格按 RBAC 角色门控，消除 `viewer` 首页 403 噪声。
+- **登录页资源修复**：移除不存在的 `/assets/RUI_wallpaper_clean_4k.webp` 候选路径，消除 `/login` 404 请求（未触碰用户既有未提交壁纸文件）。

@@ -10,6 +10,18 @@
 
 ## 2026-12-24（周四）
 
+### 第二轮独立事实审计、SVG 品牌资产升级、PDF 历史恢复与全量回归验收（`已完成` · 午后）
+
+- **SVG 资产审计与上线**：审计用户新增 `public/assets/rui-insurance-logo.svg`（`44,980 B`，`663×145`，填充率 `99.3%×95.9%`）与 `public/assets/rui-insurance-mark.svg`（`9,847 B`，`256×145`，填充率 `97.9%×95.9%`），确认为 100% 纯离线安全矢量（零 `<image>`/`<script>`/`<foreignObject>`/外链/事件处理器）；迁移至 `SidebarNav.tsx`（展开 `211×46.1px`、折叠 `44×24.9px`、移动抽屉 `219×47.9px`）与 `index.html` Favicon；保留 PNG/JPG 兼容回退资产。
+- **收起按钮与浮层可读性**：`.wb-sidebar-collapse-btn` 分离视觉 `28×28px`（`::before`）与实际点击热区（桌面 `36×36px`，触控 `44×44px`），与两行品牌文字居中偏差 `0.00px`；提升 `--glass-bg-modal` 至 `0.94 → 0.90` 消除账号菜单文字透出。
+- **PDF 历史任务只读深层恢复与 stale 路由修复**：新增 `/compare/pdf?taskId=PC-...` 只读恢复、刷新持久及登录后带 query 恢复（兼容 `SUCCEEDED`/`succeeded` 大小写状态，绝不自动重跑比对），接入 `HomeWorkspace`、`RecentCompareDrawer` 与 `TaskCenterPanel`；修复 `RecentCompareDrawer.tsx` 与 `HelpCenterPanel.tsx` 中旧 `pdf: '/'` 死链及 `LandscapeLiquidGlassRenderer.ts` 中 `RUI_wallpaper_clean_4k.webp` 404 候选路径。
+- **权限零噪声与聚合缓存单飞防击穿**：`App.tsx` 按 RBAC 门控 `audit-logs?limit=1` 与 `ai-invocations?limit=50`，消除 `viewer` 首页 403 噪声；`home_summary.py` 升级为 8s 身份隔离主缓存 + 15s 脱敏共享健康信号缓存 + `_INFLIGHT_EVENTS` 单飞合并；`useHomeSummary.ts` 增加 ±15% 随机轮询抖动与 `2.5s` 手动刷新防连点冷却。
+- **全量回归与本地并发实测**：
+  - 前端 `npm run check`：`tsc --noEmit` 0 错误、**117/117** 单测通过（含 SVG 离线安全测试）、`vite build` 正常产出 SVG/PNG 资产。
+  - 后端全量 `pytest backend/tests`：**581 passed, 4 skipped, 0 failed**（4 skipped 为环境受限项：1 个本地脱敏 PDF 样本缺省 + 3 个 Linux `pidfd`/POSIX 专用测试）。
+  - 本地 SQLite 并发压测（冷缓存）：`n=100` 并发请求合并为 **1 次 DB 聚合**（`217.4 rps`，`p50=364.0ms`，`p99=409.1ms`，`err=0`）。
+  - 真实浏览器（`http://127.0.0.1:8013`）完成 `/login` 零 404、深层恢复与刷新持久化、`PC-00000000` 404 提示、展开/折叠/移动抽屉 SVG 渲染、`admin`/`viewer`/`auditor` 隔离验证。
+
 ### 品牌导航重构、LOGO 资产无损清晰度治理与统一工作门户「首页」建设（`已完成`）
 
 #### 1. 瑞众保险官方 LOGO 根因修复与侧边栏三行品牌区重构

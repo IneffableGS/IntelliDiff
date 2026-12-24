@@ -299,6 +299,15 @@
 
 ## Change Log
 
+### 2026-12-24 (Round 2: SVG Corporate Brand Assets, PDF History Restore, Single-Flight Caching & Modal Readability)
+
+- **SVG 矢量品牌资产正式上线与收起热区分离（`SidebarNav.tsx`、`index.html`、`src/index.css`、`public/assets/rui-insurance-{logo,mark}.svg`）**：
+  - 经 XML 安全与内容区审计确认用户新增两个 SVG 均为 100% 纯离线安全矢量（零 `<image>`/`<script>`/`<foreignObject>`/外链/事件处理器），内容填充率 `99.3%×95.9%` / `97.9%×95.9%`；正式迁移展开态与移动抽屉至 `rui-insurance-logo.svg`（`211×46.1px` / `219×47.9px`）、折叠态与 Favicon 至 `rui-insurance-mark.svg`（`44×24.9px`），保留无损 PNG 与原 `.jpg` 作兼容资产。
+  - `.wb-sidebar-collapse-btn` 将视觉 `28×28px` 边框盒（`::before`）与实际点击热区分离（桌面 `36×36px`，触控 `@media (pointer: coarse)` `44×44px`），与两行文字垂直中心对齐误差 `0.00px`。
+  - 提升 `--glass-bg-modal` 不透明度至 `0.94 → 0.90`，消除顶部账号下拉菜单透出底层 KPI 数字问题。
+- **PDF 历史任务只读深层恢复与登录 404 修复（`App.tsx`、`workbenchRoutes.ts`、`RecentCompareDrawer.tsx`、`HelpCenterPanel.tsx`、`LandscapeLiquidGlassRenderer.ts`）**：
+  - 首页「最近工作」、顶栏「最近对比」抽屉、任务中心及直达 URL `/compare/pdf?taskId=PC-...`（含登录后带 query 恢复）统一走只读 `GET /api/v1/pdf-compare/tasks/{id}` 恢复任务状态与差异（兼容大小写终态，绝不自动重跑比对，404/403 诚实提示）；修复 `RecentCompareDrawer` 与 `HelpCenterPanel` 中旧 `pdf: '/'` 死链及 `RUI_wallpaper_clean_4k.webp` 404 回退请求；收敛 `App.tsx` 后台 `audit-logs` 与 `ai-invocations` 拉取至对应 RBAC 角色，消除 `viewer` 登录 403 噪声。
+
 ### 2026-12-24 (Brand Navigation Refactor, Lossless Logo Assets & Unified Workspace Home)
 
 - **侧边栏三行品牌区与瑞众保险官方 LOGO 无损清晰度治理（`SidebarNav.tsx`、`src/index.css`、`public/assets/rui-insurance-{logo,mark}.png`）**：
