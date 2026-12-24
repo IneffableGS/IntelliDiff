@@ -1,7 +1,7 @@
 export type NavRole = 'viewer' | 'reviewer' | 'auditor' | 'admin';
 
 /** Active sidebar navigation groups currently backed by real implemented capabilities. */
-export type SidebarNavGroupId = 'compare' | 'verify' | 'tasks' | 'quality' | 'system' | 'help';
+export type SidebarNavGroupId = 'home' | 'compare' | 'verify' | 'tasks' | 'quality' | 'system' | 'help';
 
 /** Full enterprise 7-domain + auxiliary Help taxonomy (ADR-0003). */
 export type TargetCapabilityDomainId =

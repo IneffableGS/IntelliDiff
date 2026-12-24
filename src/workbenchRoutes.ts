@@ -2,6 +2,11 @@ import type { FormatFamily } from './types/unifiedCompare';
 
 export const LOGIN_PATH = '/login';
 
+// 01 首页（统一工作门户）
+export const HOME_PATH = '/';
+export const HOME_ALIAS_PATH = '/home';
+export const OVERVIEW_ALIAS_PATH = '/overview';
+
 // 02 内容对比
 export const COMPARE_NEW_PATH = '/compare/new';
 export const COMPARE_PDF_PATH = '/compare/pdf';
@@ -47,6 +52,7 @@ export const HELP_GUIDE_PATH = '/help/guide';
 export const ROADMAP_PATH = '/roadmap';
 
 export type WorkbenchTab =
+  | 'home'
   | 'visual'
   | 'tasks'
   | 'reconciliation'
@@ -66,9 +72,10 @@ export type SettingsRouteSection =
   | 'diagnostics'
   | 'schedules';
 
-/** Canonical resource paths for workbench views. `/` remains the default PDF comparison workspace. */
+/** Canonical resource paths for workbench views. `/` is the Unified Workspace Home; PDF compare lives at `/compare/pdf`. */
 export const TAB_PATH: Record<WorkbenchTab, string> = {
-  visual: '/',
+  home: HOME_PATH,
+  visual: COMPARE_PDF_PATH,
   tasks: TASKS_PATH,
   reconciliation: VERIFICATION_RECORDS_PATH,
   report_preview: REPORTS_PATH,
@@ -84,6 +91,9 @@ const PATH_TAB = new Map<string, WorkbenchTab>([
   ...(Object.entries(TAB_PATH) as [WorkbenchTab, string][]).map(
     ([tab, path]): [string, WorkbenchTab] => [path, tab]
   ),
+  // 01 首页（含历史兼容重定向入口）
+  [HOME_ALIAS_PATH, 'home'],
+  [OVERVIEW_ALIAS_PATH, 'home'],
   // 02 内容对比
   [COMPARE_NEW_PATH, 'visual'],
   [COMPARE_PDF_PATH, 'visual'],
@@ -148,6 +158,60 @@ export function normalizePath(pathname: string): string {
 
 export function tabFromPath(pathname: string): WorkbenchTab | null {
   return PATH_TAB.get(normalizePath(pathname)) ?? null;
+}
+
+export function isHomePath(pathname: string): boolean {
+  const p = normalizePath(pathname);
+  return p === HOME_PATH || p === HOME_ALIAS_PATH || p === OVERVIEW_ALIAS_PATH;
+}
+
+export function isHomeAliasPath(pathname: string): boolean {
+  const p = normalizePath(pathname);
+  return p === HOME_ALIAS_PATH || p === OVERVIEW_ALIAS_PATH;
+}
+
+const POST_LOGIN_REDIRECT_KEY = 'intellidiff_post_login_redirect';
+
+/** Strict same-origin internal path guard preventing open redirects. */
+export function isSafeInternalPath(rawPath?: string | null): boolean {
+  if (!rawPath) return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return false;
+  }
+  const clean = normalizePath(trimmed);
+  if (clean === LOGIN_PATH) return false;
+  return tabFromPath(clean) !== null;
+}
+
+export function savePostLoginRedirect(path: string): void {
+  if (typeof window === 'undefined') return;
+  if (!isSafeInternalPath(path)) return;
+  const clean = normalizePath(path);
+  try {
+    if (clean === HOME_PATH || isHomeAliasPath(clean)) {
+      window.sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
+    } else {
+      window.sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumePostLoginRedirect(): string {
+  if (typeof window === 'undefined') return HOME_PATH;
+  try {
+    const saved = window.sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY);
+    window.sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
+    if (saved && isSafeInternalPath(saved)) {
+      const clean = normalizePath(saved);
+      return isHomeAliasPath(clean) ? HOME_PATH : clean;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return HOME_PATH;
 }
 
 export function isCompareNewPath(pathname: string): boolean {
@@ -215,22 +279,32 @@ export function routeForFormatFamily(formatFamily: FormatFamily): string {
   }
 }
 
-/** Unauthenticated entry is `/login` (with `/report-preview` & `/reports` allowed for client-side HTML report preview). */
+/**
+ * Unauthenticated entry is `/login` (with `/report-preview` & `/reports` allowed for client-side HTML report preview).
+ * Saves any protected target route in sessionStorage so login restores the user's original destination safely.
+ */
 export function initialWorkbenchPath(hasSession: boolean): string {
-  if (typeof window === 'undefined') return hasSession ? '/' : LOGIN_PATH;
+  if (typeof window === 'undefined') return hasSession ? HOME_PATH : LOGIN_PATH;
   const path = normalizePath(window.location.pathname);
   if (!hasSession) {
     if (path === REPORT_PREVIEW_PATH || path === REPORTS_PATH) {
       return path;
     }
     if (path !== LOGIN_PATH) {
+      if (isSafeInternalPath(path)) {
+        savePostLoginRedirect(path);
+      }
       window.history.replaceState({ path: LOGIN_PATH }, '', LOGIN_PATH);
     }
     return LOGIN_PATH;
   }
+  if (isHomeAliasPath(path)) {
+    window.history.replaceState({ path: HOME_PATH }, '', HOME_PATH);
+    return HOME_PATH;
+  }
   if (path === LOGIN_PATH || tabFromPath(path) === null) {
-    window.history.replaceState({ path: '/' }, '', '/');
-    return '/';
+    window.history.replaceState({ path: HOME_PATH }, '', HOME_PATH);
+    return HOME_PATH;
   }
   return path;
 }

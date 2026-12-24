@@ -20,6 +20,9 @@ import {
   CONTRACTS_ALIAS_PATH,
   EVIDENCE_PATH,
   HELP_GUIDE_PATH,
+  HOME_ALIAS_PATH,
+  HOME_PATH,
+  OVERVIEW_ALIAS_PATH,
   QUALITY_ANALYTICS_PATH,
   REPORT_PREVIEW_PATH,
   REPORTS_PATH,
@@ -53,6 +56,7 @@ export type DeliveryPhase = 'implemented' | 'P0' | 'P1' | 'P2' | 'P3';
 
 export type NavIconKey =
   | 'plus'
+  | 'home'
   | 'layout-dashboard'
   | 'file-diff'
   | 'image'
@@ -130,10 +134,10 @@ export const TARGET_CAPABILITY_DOMAINS: readonly CapabilityDomainDescriptor[] = 
   {
     id: 'overview',
     code: '01',
-    label: '工作总览',
-    description: '任务态势、待办事项、待复核/待配对/异常摘要与系统健康概览',
-    status: 'planned',
-    phase: 'P1',
+    label: '首页',
+    description: '统一工作门户与核验作业中枢：态势感知、待处理事项、快速启动与系统健康',
+    status: 'active',
+    phase: 'implemented',
     defaultCollapsed: false,
   },
   {
@@ -217,25 +221,28 @@ export const PRIMARY_CTA_ENTRY: NavigationRegistryEntry = {
   phase: 'implemented',
 };
 
+export const HOME_ENTRY: NavigationRegistryEntry = {
+  id: 'home',
+  domain: 'overview',
+  group: 'home',
+  tab: 'home',
+  path: HOME_PATH,
+  aliases: [HOME_ALIAS_PATH, OVERVIEW_ALIAS_PATH],
+  label: '首页',
+  shortHint: '统一工作门户与核验作业中枢',
+  iconKey: 'home',
+  minRole: 'viewer',
+  status: 'active',
+  phase: 'implemented',
+};
+
 /**
  * Complete enterprise navigation registry (active + planned modules).
  * Production sidebar & Command Palette filter strictly to `status === 'active'`.
  */
 export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
-  // 01 工作总览 (P1 Planned)
-  {
-    id: 'overview-dashboard',
-    domain: 'overview',
-    path: '/overview',
-    aliases: [],
-    label: '工作总览',
-    shortHint: '当前工作态势、待复核待办与系统健康摘要',
-    iconKey: 'layout-dashboard',
-    minRole: 'viewer',
-    status: 'planned',
-    phase: 'P1',
-    featureFlag: 'FEATURE_OVERVIEW_DASHBOARD',
-  },
+  // 01 首页（统一工作门户，合并原规划「工作总览」，兼容 /home 与 /overview 重定向）
+  HOME_ENTRY,
 
   // 02 内容对比
   {
@@ -243,8 +250,8 @@ export const NAVIGATION_REGISTRY: readonly NavigationRegistryEntry[] = [
     domain: 'compare',
     group: 'compare',
     tab: 'visual',
-    path: '/',
-    aliases: [COMPARE_PDF_PATH],
+    path: COMPARE_PDF_PATH,
+    aliases: [],
     label: 'PDF 对比',
     shortHint: '双版 PDF 文本、表格、印章与视觉坐标比对',
     iconKey: 'file-diff',
@@ -695,6 +702,7 @@ export const ACTIVE_MAIN_GROUPS: readonly SidebarNavGroupId[] = [
 ];
 
 export const SIDEBAR_GROUP_LABELS: Record<SidebarNavGroupId, string> = {
+  home: '工作门户',
   compare: '内容对比',
   verify: '业务核验',
   tasks: '任务中心',
@@ -704,6 +712,7 @@ export const SIDEBAR_GROUP_LABELS: Record<SidebarNavGroupId, string> = {
 };
 
 export const DEFAULT_SIDEBAR_GROUP_COLLAPSE: Record<SidebarNavGroupId, boolean> = {
+  home: false,
   compare: false,
   verify: false,
   tasks: false,
@@ -782,9 +791,16 @@ export function getRouteBreadcrumb(pathname: string): {
   const entry = resolveNavigationEntryByPath(normalized);
   if (!entry) {
     return {
-      domainLabel: '内容对比',
-      itemLabel: 'PDF 对比',
-      description: '双版 PDF 文本、表格、印章与视觉坐标比对',
+      domainLabel: '首页',
+      itemLabel: '首页',
+      description: '统一工作门户与核验作业中枢',
+    };
+  }
+  if (entry.id === 'home') {
+    return {
+      domainLabel: '工作门户',
+      itemLabel: '首页',
+      description: entry.shortHint,
     };
   }
   const domain = TARGET_CAPABILITY_DOMAINS.find((d) => d.id === entry.domain);

@@ -110,9 +110,13 @@ function isOpen(status: string | undefined): boolean {
 export function BatchJobsPanel({
   onOpenRecord,
   onGoToSettings,
+  initialJobId,
+  onClearInitialJobId,
 }: {
   onOpenRecord?: (recordId: string) => void;
   onGoToSettings?: () => void;
+  initialJobId?: string | null;
+  onClearInitialJobId?: () => void;
 }) {
   const [health, setHealth] = useState<BatchHealth | null>(null);
   const [jobs, setJobs] = useState<BatchJob[]>([]);
@@ -131,6 +135,13 @@ export function BatchJobsPanel({
 
   // Selected job & focused detail workspace
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!initialJobId) return;
+    setSelectedId(initialJobId);
+    setDetailTab('items');
+    onClearInitialJobId?.();
+  }, [initialJobId, onClearInitialJobId]);
   const [detailTab, setDetailTab] = useState<BatchDetailTab>('items');
   const [detail, setDetail] = useState<BatchJob | null>(null);
   const [items, setItems] = useState<BatchJobItem[]>([]);

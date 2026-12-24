@@ -45,23 +45,28 @@ import {
   COMPARE_PDF_PATH,
   CONTRACTS_ALIAS_PATH,
   EVIDENCE_PATH,
+  HOME_PATH,
   LOGIN_PATH,
   REPORTS_PATH,
   SETTINGS_AUDIT_PATH,
   TAB_PATH,
   TASKS_BATCH_PATH,
   WorkbenchTab,
+  consumePostLoginRedirect,
   initialWorkbenchPath,
   isCompareNewPath,
   isContractsAliasPath,
   isEvidencePath,
+  isHomeAliasPath,
   isManualVerifyPath,
   isPolicyVerifyPath,
   isQualityAnalyticsPath,
+  isSafeInternalPath,
   isTasksHistoryPath,
   multiFormatRouteFromPath,
   normalizePath,
   routeForFormatFamily,
+  savePostLoginRedirect,
   settingsSectionFromPath,
   tabFromPath,
   VERIFY_POLICY_PATH,
@@ -101,6 +106,7 @@ import {
   resolvePdfWorkspaceMode,
 } from './utils/pdfWorkspaceHelpers';
 import { MultiFormatWorkbench } from './components/MultiFormatWorkbench';
+import { HomeWorkspace, type HomeNavigateOptions } from './components/HomeWorkspace';
 import { TaskCenterPanel } from './components/TaskCenterPanel';
 import { HelpCenterPanel } from './components/HelpCenterPanel';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
@@ -183,7 +189,7 @@ export default function App() {
   );
   const [adminTokenRequired, setAdminTokenRequired] = useState<boolean>(false);
   const [auditModalOpen, setAuditModalOpen] = useState<boolean>(false);
-  const activeTab: WorkbenchTab = tabFromPath(routePath) ?? 'visual';
+  const activeTab: WorkbenchTab = tabFromPath(routePath) ?? 'home';
   const setActiveTab = (tab: WorkbenchTab) => go(TAB_PATH[tab]);
   const openLedger = (view: 'records' | 'files' = 'records') => {
     setLedgerView(view);
@@ -198,6 +204,10 @@ export default function App() {
 
   useEffect(() => {
     const onExpired = () => {
+      const current = normalizePath(window.location.pathname);
+      if (isSafeInternalPath(current)) {
+        savePostLoginRedirect(current);
+      }
       setAuthSession(null);
       go(LOGIN_PATH, 'replace');
     };
@@ -209,8 +219,15 @@ export default function App() {
     const path = normalizePath(routePath);
     if (!authSession) {
       if (path !== LOGIN_PATH) {
+        if (isSafeInternalPath(path)) {
+          savePostLoginRedirect(path);
+        }
         go(LOGIN_PATH, 'replace');
       }
+      return;
+    }
+    if (isHomeAliasPath(path)) {
+      go(HOME_PATH, 'replace');
       return;
     }
     if (path === CONTRACTS_ALIAS_PATH) {
@@ -223,9 +240,10 @@ export default function App() {
     } else if (path === TAB_PATH.reconciliation) {
       setLedgerView('records');
     }
-    if (path === LOGIN_PATH || tabFromPath(path) === null) go('/', 'replace');
+    if (path === LOGIN_PATH || tabFromPath(path) === null) go(HOME_PATH, 'replace');
   }, [authSession, routePath, go]);
   const [recordFocusId, setRecordFocusId] = useState<string | null>(null);
+  const [batchFocusJobId, setBatchFocusJobId] = useState<string | null>(null);
   const [ledgerView, setLedgerView] = useState<'records' | 'files'>(() =>
     isContractsAliasPath(
       typeof window !== 'undefined' ? window.location.pathname : '/'
@@ -1839,9 +1857,39 @@ export default function App() {
     [effectiveEngineTask]
   );
 
+  const handleHomeNavigate = useCallback(
+    (path: string, options?: HomeNavigateOptions) => {
+      if (options?.recordId) {
+        if (recordsScope !== 'exclude') {
+          setRecordsScope('exclude');
+        }
+        void fetchVerificationRecords('exclude');
+        setRecordFocusId(options.recordId);
+        openLedger('records');
+        return;
+      }
+      if (options?.jobId) {
+        setBatchFocusJobId(options.jobId);
+        go(TASKS_BATCH_PATH);
+        return;
+      }
+      if (options?.taskId) {
+        if (options.formatFamily && options.formatFamily !== 'pdf') {
+          setRestoreMultiTaskId(options.taskId);
+          go(path);
+          return;
+        }
+        go(COMPARE_PDF_PATH);
+        return;
+      }
+      go(path);
+    },
+    [recordsScope, fetchVerificationRecords, go]
+  );
+
   const routeBreadcrumb: { group: string; title: string } = (() => {
     const resolved = getRouteBreadcrumb(routePath);
-    if (normalizePath(routePath) === '/' && activePdfViewer?.displayName) {
+    if (normalizePath(routePath) === COMPARE_PDF_PATH && activePdfViewer?.displayName) {
       return { group: resolved.domainLabel, title: activePdfViewer.displayName };
     }
     return { group: resolved.domainLabel, title: resolved.itemLabel };
@@ -1921,7 +1969,8 @@ export default function App() {
             employeeId: session.username,
           });
           setOperatorIdentity(synced);
-          go('/', 'replace');
+          const target = consumePostLoginRedirect();
+          go(target, 'replace');
         }}
       />
     );
@@ -1981,6 +2030,13 @@ export default function App() {
               </button>
             </div>
           </section>
+        )}
+
+        {routeAccess.allowed && activeTab === 'home' && (
+          <HomeWorkspace
+            userRole={authSession?.role}
+            onNavigatePath={handleHomeNavigate}
+          />
         )}
 
         {routeAccess.allowed && activeTab === 'visual' && activeMultiFormatMode !== null && (
@@ -2599,6 +2655,8 @@ export default function App() {
         {routeAccess.allowed && activeTab === 'batch' && (
           <ScrollReveal key="batch">
             <BatchJobsPanel
+              initialJobId={batchFocusJobId}
+              onClearInitialJobId={() => setBatchFocusJobId(null)}
               onOpenRecord={(recordId) => {
                 if (recordsScope !== 'exclude') {
                   setRecordsScope('exclude');
