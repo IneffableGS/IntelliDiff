@@ -7,6 +7,7 @@ import {
 import type { SidebarNavGroupId } from './navPolicy';
 
 const ALL_OPEN: Record<SidebarNavGroupId, boolean> = {
+  home: false,
   compare: false,
   verify: false,
   tasks: false,

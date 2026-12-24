@@ -15,9 +15,13 @@ import {
   ANALYTICS_ALIAS_PATH,
   BATCH_JOBS_PATH,
   COMPARE_NEW_PATH,
+  COMPARE_PDF_PATH,
   CONTRACTS_ALIAS_PATH,
   EVIDENCE_PATH,
   HELP_GUIDE_PATH,
+  HOME_ALIAS_PATH,
+  HOME_PATH,
+  OVERVIEW_ALIAS_PATH,
   QUALITY_ANALYTICS_PATH,
   REPORT_PREVIEW_PATH,
   REPORTS_PATH,
@@ -67,15 +71,22 @@ test('Active navigation entries have unique IDs & paths and never leak planned P
     ids.add(entry.id);
     paths.add(entry.path);
   }
-  assert.ok(PLANNED_NAVIGATION_ENTRIES.length >= 8, 'Planned P0-P3 capabilities must remain registered');
+  assert.ok(PLANNED_NAVIGATION_ENTRIES.length >= 7, 'Planned P0-P3 capabilities must remain registered');
   for (const planned of PLANNED_NAVIGATION_ENTRIES) {
     assert.ok(planned.featureFlag, `Planned entry ${planned.id} must declare a featureFlag`);
     assert.equal(checkRouteAccess(planned.path, 'admin').allowed, false);
     assert.equal(checkRouteAccess(planned.path, 'admin').reason, 'planned_capability');
   }
+  const activeLabels = ACTIVE_NAVIGATION_ENTRIES.map((e) => e.label);
+  assert.ok(activeLabels.includes('首页'), 'Home entry must be active');
+  assert.ok(!activeLabels.includes('工作总览'), 'Must not duplicate 首页 and 工作总览');
 });
 
 test('Legacy route aliases resolve losslessly to canonical reorganized domains', () => {
+  assert.equal(resolveNavigationEntryByPath(HOME_PATH)?.id, 'home');
+  assert.equal(resolveNavigationEntryByPath(HOME_ALIAS_PATH)?.path, HOME_PATH);
+  assert.equal(resolveNavigationEntryByPath(OVERVIEW_ALIAS_PATH)?.path, HOME_PATH);
+  assert.equal(resolveNavigationEntryByPath(COMPARE_PDF_PATH)?.id, 'compare-workspace');
   assert.equal(resolveNavigationEntryByPath(BATCH_JOBS_PATH)?.path, TASKS_BATCH_PATH);
   assert.equal(resolveNavigationEntryByPath(TASKS_HISTORY_PATH)?.path, TASKS_PATH);
   assert.equal(resolveNavigationEntryByPath(ANALYTICS_ALIAS_PATH)?.path, QUALITY_ANALYTICS_PATH);
@@ -85,7 +96,10 @@ test('Legacy route aliases resolve losslessly to canonical reorganized domains',
 
   // All canonical & legacy paths resolve to valid tabs
   for (const p of [
-    '/',
+    HOME_PATH,
+    HOME_ALIAS_PATH,
+    OVERVIEW_ALIAS_PATH,
+    COMPARE_PDF_PATH,
     COMPARE_NEW_PATH,
     VERIFY_POLICY_PATH,
     VERIFY_MANUAL_PATH,
@@ -122,7 +136,8 @@ test('Legacy route aliases resolve losslessly to canonical reorganized domains',
 
 test('Direct-URL RBAC route guard blocks unauthorized roles across viewer / reviewer / admin', () => {
   // Viewer: can access read-only views (PDF workspace, tasks, batch, quality, help), blocked from create/verify & admin
-  assert.equal(checkRouteAccess('/', 'viewer').allowed, true);
+  assert.equal(checkRouteAccess(HOME_PATH, 'viewer').allowed, true);
+  assert.equal(checkRouteAccess(COMPARE_PDF_PATH, 'viewer').allowed, true);
   assert.equal(checkRouteAccess(TASKS_PATH, 'viewer').allowed, true);
   assert.equal(checkRouteAccess(TASKS_BATCH_PATH, 'viewer').allowed, true);
   assert.equal(checkRouteAccess(QUALITY_ANALYTICS_PATH, 'viewer').allowed, true);

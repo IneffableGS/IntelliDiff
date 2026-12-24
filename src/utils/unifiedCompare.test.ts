@@ -40,7 +40,7 @@ import {
 import type { PdfCompareTask } from '../types/pdfCompare';
 
 test('Multi-format routes: /compare/* routes map to visual workspace and correct format mode', () => {
-  assert.equal(tabFromPath('/'), 'visual');
+  assert.equal(tabFromPath('/'), 'home');
   assert.equal(tabFromPath(COMPARE_NEW_PATH), 'visual');
   assert.equal(tabFromPath(COMPARE_PDF_PATH), 'visual');
   assert.equal(tabFromPath(COMPARE_IMAGE_PATH), 'visual');
