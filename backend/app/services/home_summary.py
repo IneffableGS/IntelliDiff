@@ -43,10 +43,20 @@ from app.services.workbench_settings import _public as public_workbench_settings
 logger = logging.getLogger(__name__)
 
 _CST = timezone(timedelta(hours=8))
-_HOME_CACHE_TTL_SECONDS = 5.0
+_HOME_CACHE_TTL_SECONDS = 8.0
+_SHARED_HEALTH_TTL_SECONDS = 15.0
 _HOME_CACHE_MAX_ENTRIES = 64
 _HOME_CACHE_LOCK = threading.Lock()
 _HOME_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_INFLIGHT_EVENTS: dict[tuple[Any, ...], threading.Event] = {}
+_SHARED_HEALTH_CACHE: tuple[float, dict[str, Any]] | None = None
+_CACHE_STATS: dict[str, int] = {
+    "hits": 0,
+    "misses": 0,
+    "coalesced": 0,
+    "sharedHealthHits": 0,
+    "sharedHealthMisses": 0,
+}
 
 # Canonical backend statuses
 _RUNNING_BATCH_STATUSES = ("RUNNING", "PENDING", "CANCELLING")
@@ -94,9 +104,20 @@ _FORMAT_LABELS: dict[str, str] = {
 
 
 def reset_home_summary_cache() -> None:
-    """Clear in-memory Home summary cache (used in tests and settings updates)."""
+    """Clear in-memory Home summary & shared health caches (used in tests and settings updates)."""
+    global _SHARED_HEALTH_CACHE
     with _HOME_CACHE_LOCK:
         _HOME_CACHE.clear()
+        _INFLIGHT_EVENTS.clear()
+        _SHARED_HEALTH_CACHE = None
+        for k in list(_CACHE_STATS.keys()):
+            _CACHE_STATS[k] = 0
+
+
+def get_home_cache_stats() -> dict[str, int]:
+    """Return lightweight in-memory cache hit/miss/coalesced counters."""
+    with _HOME_CACHE_LOCK:
+        return dict(_CACHE_STATS)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -796,32 +817,88 @@ def _build_service_health(
     scheduled_ops: dict[str, Any],
     can_view_details: bool,
     now_utc: datetime,
+    bypass_cache: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Pure lightweight cached/env/SELECT-1 health check (ZERO OCR/PDF/S3/Oracle/AI network probes)."""
+    """Pure lightweight cached/env/SELECT-1 health check (ZERO OCR/PDF/S3/Oracle/AI network probes).
+
+    Uses a 15s shared cache for strictly public-safe raw signals (DB ok/dialect, engine count,
+    config booleans, AI circuit breaker), then applies role-scoped display redaction outside the cache.
+    """
+    global _SHARED_HEALTH_CACHE
     now_iso = _iso_utc(now_utc) or ""
-    services: list[dict[str, Any]] = []
+    now_mono = time.monotonic()
+    raw: dict[str, Any] | None = None
 
-    # 1. Database & Compare engine
-    db_ok = False
-    dialect_name = ""
-    try:
-        session.execute(text("SELECT 1"))
-        db_ok = True
-        bind = session.get_bind()
-        if bind is not None:
-            dialect_name = str(bind.dialect.name or "")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("home health SELECT 1 failed: %s", type(exc).__name__)
+    if not bypass_cache:
+        with _HOME_CACHE_LOCK:
+            if _SHARED_HEALTH_CACHE is not None and (now_mono - _SHARED_HEALTH_CACHE[0]) < _SHARED_HEALTH_TTL_SECONDS:
+                raw = _SHARED_HEALTH_CACHE[1]
+                _CACHE_STATS["sharedHealthHits"] += 1
+
+    if raw is None:
+        with _HOME_CACHE_LOCK:
+            _CACHE_STATS["sharedHealthMisses"] += 1
+        db_ok = False
+        dialect_name = ""
         try:
-            session.rollback()
-        except Exception:  # noqa: BLE001
-            pass
+            session.execute(text("SELECT 1"))
+            db_ok = True
+            bind = session.get_bind()
+            if bind is not None:
+                dialect_name = str(bind.dialect.name or "")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("home health SELECT 1 failed: %s", type(exc).__name__)
+            try:
+                session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
 
-    engine_count = 0
-    try:
-        engine_count = len(get_default_engine_registry().list_capabilities())
-    except Exception:  # noqa: BLE001
         engine_count = 0
+        try:
+            engine_count = len(get_default_engine_registry().list_capabilities())
+        except Exception:  # noqa: BLE001
+            engine_count = 0
+
+        s3_ready = len(s3_config_gaps(settings)) == 0
+        oracle_ready = len(oracle_config_gaps(settings)) == 0
+        vendor_dir_configured = bool((getattr(settings, "vendor_pdf_dir", "") or "").strip())
+
+        try:
+            vh = vision_health()
+            ai_configured = bool(vh.get("modelPlatformConfigured") or vh.get("configured"))
+            ai_circuit_open = bool(vh.get("circuitOpen"))
+            ai_circuit_rem = int(round(float(vh.get("circuitRemainingSeconds") or 0)))
+            ai_error = False
+        except Exception:  # noqa: BLE001
+            ai_configured = False
+            ai_circuit_open = False
+            ai_circuit_rem = 0
+            ai_error = True
+
+        raw = {
+            "dbOk": db_ok,
+            "dialectName": dialect_name,
+            "engineCount": engine_count,
+            "s3Ready": s3_ready,
+            "oracleReady": oracle_ready,
+            "vendorDirConfigured": vendor_dir_configured,
+            "aiConfigured": ai_configured,
+            "aiCircuitOpen": ai_circuit_open,
+            "aiCircuitRem": ai_circuit_rem,
+            "aiError": ai_error,
+            "checkedAt": now_iso,
+        }
+        with _HOME_CACHE_LOCK:
+            _SHARED_HEALTH_CACHE = (now_mono, raw)
+
+    db_ok = bool(raw["dbOk"])
+    dialect_name = str(raw["dialectName"] or "")
+    engine_count = int(raw["engineCount"] or 0)
+    s3_ready = bool(raw["s3Ready"])
+    oracle_ready = bool(raw["oracleReady"])
+    vendor_dir_configured = bool(raw["vendorDirConfigured"])
+    checked_at = str(raw["checkedAt"] or now_iso)
+    services: list[dict[str, Any]] = []
 
     services.append(
         {
@@ -831,16 +908,9 @@ def _build_service_health(
             "statusLabel": "运行正常" if (db_ok and engine_count > 0) else ("局部异常" if engine_count > 0 else "异常"),
             "optional": False,
             "summary": f"已注册 {engine_count} 个对比引擎" + (f" · 数据库 {dialect_name}" if (can_view_details and dialect_name) else ""),
-            "checkedAt": now_iso,
+            "checkedAt": checked_at,
         }
     )
-
-    # 2. Datasources (config-only check — ZERO network scan, ZERO filesystem paths!)
-    s3_gaps = s3_config_gaps(settings)
-    oracle_gaps = oracle_config_gaps(settings)
-    s3_ready = len(s3_gaps) == 0
-    oracle_ready = len(oracle_gaps) == 0
-    vendor_dir_configured = bool((getattr(settings, "vendor_pdf_dir", "") or "").strip())
 
     if s3_ready and (oracle_ready or vendor_dir_configured):
         ds_status, ds_label = "healthy", "已配置"
@@ -864,24 +934,18 @@ def _build_service_health(
             "statusLabel": ds_label,
             "optional": True,
             "summary": " · ".join(ds_parts),
-            "checkedAt": now_iso,
+            "checkedAt": checked_at,
         }
     )
 
-    # 3. AI Assist (in-memory env + circuit breaker ONLY — optional capability!)
-    try:
-        vh = vision_health()
-        ai_configured = bool(vh.get("modelPlatformConfigured") or vh.get("configured"))
-        circuit_open = bool(vh.get("circuitOpen"))
-        if not ai_configured:
-            ai_status, ai_label, ai_summary = "unconfigured", "未配置", "未配置 AI 基座，确定性核验正常可用"
-        elif circuit_open:
-            rem = int(round(float(vh.get("circuitRemainingSeconds") or 0)))
-            ai_status, ai_label, ai_summary = "degraded", "冷却熔断", f"AI 辅助暂处冷却（剩余约 {rem}s），确定性核验不受影响"
-        else:
-            ai_status, ai_label, ai_summary = "healthy", "已就绪", "AI 辅助终验通道已配置（只读辅助）"
-    except Exception:  # noqa: BLE001
+    if raw["aiError"]:
         ai_status, ai_label, ai_summary = "unknown", "未知", "暂无法读取 AI 辅助配置状态"
+    elif not raw["aiConfigured"]:
+        ai_status, ai_label, ai_summary = "unconfigured", "未配置", "未配置 AI 基座，确定性核验正常可用"
+    elif raw["aiCircuitOpen"]:
+        ai_status, ai_label, ai_summary = "degraded", "冷却熔断", f"AI 辅助暂处冷却（剩余约 {int(raw['aiCircuitRem'])}s），确定性核验不受影响"
+    else:
+        ai_status, ai_label, ai_summary = "healthy", "已就绪", "AI 辅助终验通道已配置（只读辅助）"
 
     services.append(
         {
@@ -891,7 +955,7 @@ def _build_service_health(
             "statusLabel": ai_label,
             "optional": True,
             "summary": ai_summary,
-            "checkedAt": now_iso,
+            "checkedAt": checked_at,
         }
     )
 
@@ -920,7 +984,6 @@ def _build_service_health(
         }
     )
 
-    # Overall system status: AI/optional degraded NEVER marks deterministic system down!
     core_ok = db_ok and engine_count > 0
     any_optional_degraded = any(
         s["status"] in {"error", "degraded"} and s["optional"] for s in services
@@ -937,9 +1000,9 @@ def _build_service_health(
             "overallStatus": overall_status,
             "overallLabel": overall_label,
             "services": services,
-            "checkedAt": now_iso,
+            "checkedAt": checked_at,
         },
-        {"status": "ok" if db_ok else "degraded", "updatedAt": now_iso},
+        {"status": "ok" if db_ok else "degraded", "updatedAt": checked_at},
     )
 
 
@@ -951,68 +1014,106 @@ def build_home_summary(
     principal: dict[str, Any] | None,
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
-    """Assemble the complete, permission-aware Home summary payload."""
+    """Assemble the complete, permission-aware Home summary payload with single-flight protection."""
     key = _cache_key(principal)
     now_mono = time.monotonic()
+
+    wait_event: threading.Event | None = None
+    is_leader = False
 
     if not bypass_cache:
         with _HOME_CACHE_LOCK:
             cached = _HOME_CACHE.get(key)
             if cached is not None and (now_mono - cached[0]) < _HOME_CACHE_TTL_SECONDS:
+                _CACHE_STATS["hits"] += 1
                 return cached[1]
+            existing_evt = _INFLIGHT_EVENTS.get(key)
+            if existing_evt is not None:
+                wait_event = existing_evt
+            else:
+                evt = threading.Event()
+                _INFLIGHT_EVENTS[key] = evt
+                is_leader = True
+                _CACHE_STATS["misses"] += 1
 
-    now_utc = datetime.now(timezone.utc)
-    today_cst, today_start_utc, today_end_utc = _beijing_today_window(now_utc)
-    caps = _principal_capabilities(principal)
+        if wait_event is not None:
+            wait_event.wait(timeout=3.0)
+            with _HOME_CACHE_LOCK:
+                cached = _HOME_CACHE.get(key)
+                if cached is not None and (time.monotonic() - cached[0]) < _HOME_CACHE_TTL_SECONDS:
+                    _CACHE_STATS["coalesced"] += 1
+                    return cached[1]
+    else:
+        with _HOME_CACHE_LOCK:
+            _CACHE_STATS["misses"] += 1
 
-    metrics, action_inbox, active_operations, recent_workspace, section_status = (
-        _summarize_metrics_and_inbox(
+    try:
+        now_utc = datetime.now(timezone.utc)
+        today_cst, today_start_utc, today_end_utc = _beijing_today_window(now_utc)
+        caps = _principal_capabilities(principal)
+
+        metrics, action_inbox, active_operations, recent_workspace, section_status = (
+            _summarize_metrics_and_inbox(
+                session,
+                today_start_utc=today_start_utc,
+                today_end_utc=today_end_utc,
+                can_view_audit=bool(caps["canViewAudit"]),
+                now_utc=now_utc,
+            )
+        )
+
+        scheduled_ops, sched_status = _build_scheduled_operations(
             session,
-            today_start_utc=today_start_utc,
-            today_end_utc=today_end_utc,
-            can_view_audit=bool(caps["canViewAudit"]),
+            settings=settings,
+            scheduler_state=scheduler_state,
             now_utc=now_utc,
         )
-    )
+        section_status["scheduledOperations"] = sched_status
 
-    scheduled_ops, sched_status = _build_scheduled_operations(
-        session,
-        settings=settings,
-        scheduler_state=scheduler_state,
-        now_utc=now_utc,
-    )
-    section_status["scheduledOperations"] = sched_status
+        service_health, health_status = _build_service_health(
+            session,
+            settings=settings,
+            scheduler_state=scheduler_state,
+            scheduled_ops=scheduled_ops,
+            can_view_details=bool(caps["canViewSystemDetails"]),
+            now_utc=now_utc,
+            bypass_cache=bypass_cache,
+        )
+        section_status["serviceHealth"] = health_status
 
-    service_health, health_status = _build_service_health(
-        session,
-        settings=settings,
-        scheduler_state=scheduler_state,
-        scheduled_ops=scheduled_ops,
-        can_view_details=bool(caps["canViewSystemDetails"]),
-        now_utc=now_utc,
-    )
-    section_status["serviceHealth"] = health_status
+        payload: dict[str, Any] = {
+            "schemaVersion": "1.0",
+            "generatedAt": _iso_utc(now_utc),
+            "timezone": "Asia/Shanghai",
+            "businessDate": today_cst,
+            "cacheTtlSeconds": int(_HOME_CACHE_TTL_SECONDS),
+            "capabilities": caps,
+            "metrics": metrics,
+            "actionInbox": action_inbox,
+            "activeOperations": active_operations,
+            "recentWorkspace": recent_workspace,
+            "scheduledOperations": scheduled_ops,
+            "serviceHealth": service_health,
+            "sectionStatus": section_status,
+        }
 
-    payload: dict[str, Any] = {
-        "schemaVersion": "1.0",
-        "generatedAt": _iso_utc(now_utc),
-        "timezone": "Asia/Shanghai",
-        "businessDate": today_cst,
-        "cacheTtlSeconds": int(_HOME_CACHE_TTL_SECONDS),
-        "capabilities": caps,
-        "metrics": metrics,
-        "actionInbox": action_inbox,
-        "activeOperations": active_operations,
-        "recentWorkspace": recent_workspace,
-        "scheduledOperations": scheduled_ops,
-        "serviceHealth": service_health,
-        "sectionStatus": section_status,
-    }
+        store_mono = time.monotonic()
+        with _HOME_CACHE_LOCK:
+            # Evict expired entries first before capping capacity
+            expired_keys = [
+                k for k, (ts, _) in _HOME_CACHE.items() if (store_mono - ts) >= _HOME_CACHE_TTL_SECONDS
+            ]
+            for ek in expired_keys:
+                _HOME_CACHE.pop(ek, None)
+            if len(_HOME_CACHE) >= _HOME_CACHE_MAX_ENTRIES:
+                oldest_key = min(_HOME_CACHE.items(), key=lambda item: item[1][0])[0]
+                _HOME_CACHE.pop(oldest_key, None)
+            _HOME_CACHE[key] = (store_mono, payload)
 
-    with _HOME_CACHE_LOCK:
-        if len(_HOME_CACHE) >= _HOME_CACHE_MAX_ENTRIES:
-            oldest_key = min(_HOME_CACHE.items(), key=lambda item: item[1][0])[0]
-            _HOME_CACHE.pop(oldest_key, None)
-        _HOME_CACHE[key] = (now_mono, payload)
-
-    return payload
+        return payload
+    finally:
+        if is_leader:
+            with _HOME_CACHE_LOCK:
+                evt = _INFLIGHT_EVENTS.pop(key, None)
+                if evt is not None:
+                    evt.set()

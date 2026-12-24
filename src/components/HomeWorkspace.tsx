@@ -384,8 +384,9 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({ onNavigatePath }) 
             </span>
           )}
           {lastFetchedAt && (
-            <span className="wb-meta text-[12.5px] text-ink-500 wb-num hidden sm:inline">
-              更新于 {formatBeijingClock(lastFetchedAt)}
+            <span className={`wb-meta text-[12.5px] wb-num hidden sm:inline ${isStale ? 'text-danger' : 'text-ink-500'}`}>
+              {isStale ? '数据过期 · 上次 ' : '更新于 '}
+              {formatBeijingClock(lastFetchedAt)}
             </span>
           )}
           <button
@@ -651,7 +652,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({ onNavigatePath }) 
                         style={{ width: `${Math.max(2, Math.min(100, job.progress))}%` }}
                       />
                     ) : (
-                      <div className="h-full w-1/3 bg-brand-600/75 animate-pulse" />
+                      <div className="h-full w-1/3 bg-brand-600/75 animate-pulse motion-reduce:animate-none" />
                     )}
                   </div>
                   <StageTrack stage={job.stage} status={job.status} />

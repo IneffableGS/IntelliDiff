@@ -6,6 +6,13 @@ const ACTIVE_POLL_MS = 9_000;
 const IDLE_POLL_MS = 45_000;
 const BASE_BACKOFF_MS = 10_000;
 const MAX_BACKOFF_MS = 60_000;
+const MANUAL_REFRESH_COOLDOWN_MS = 2_500;
+const JITTER_RATIO = 0.15;
+
+function withJitter(baseMs: number): number {
+  const spread = baseMs * JITTER_RATIO;
+  return Math.max(1_000, Math.round(baseMs + (Math.random() * 2 - 1) * spread));
+}
 
 export interface UseHomeSummaryResult {
   data: HomeSummaryPayload | null;
@@ -42,6 +49,7 @@ export function useHomeSummary(): UseHomeSummaryResult {
   const failCountRef = useRef(0);
   const hasActiveRef = useRef(false);
   const hasDataRef = useRef(false);
+  const lastManualRefreshRef = useRef(0);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -53,6 +61,13 @@ export function useHomeSummary(): UseHomeSummaryResult {
   const fetchSummary = useCallback(
     async (manual = false) => {
       if (!mountedRef.current) return;
+      if (manual) {
+        const now = Date.now();
+        if (now - lastManualRefreshRef.current < MANUAL_REFRESH_COOLDOWN_MS) {
+          return;
+        }
+        lastManualRefreshRef.current = now;
+      }
       clearTimer();
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -90,7 +105,7 @@ export function useHomeSummary(): UseHomeSummaryResult {
         setError(null);
         setIsStale(false);
         setLastFetchedAt(Date.now());
-        scheduledDelay = hasActiveRef.current ? ACTIVE_POLL_MS : IDLE_POLL_MS;
+        scheduledDelay = withJitter(hasActiveRef.current ? ACTIVE_POLL_MS : IDLE_POLL_MS);
       } catch (err) {
         if (!mountedRef.current || controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : '无法加载首页态势数据';
@@ -99,9 +114,11 @@ export function useHomeSummary(): UseHomeSummaryResult {
         if (hasDataRef.current) {
           setIsStale(true);
         }
-        scheduledDelay = Math.min(
-          MAX_BACKOFF_MS,
-          BASE_BACKOFF_MS * Math.pow(2, Math.max(0, failCountRef.current - 1))
+        scheduledDelay = withJitter(
+          Math.min(
+            MAX_BACKOFF_MS,
+            BASE_BACKOFF_MS * Math.pow(2, Math.max(0, failCountRef.current - 1))
+          )
         );
       } finally {
         if (mountedRef.current && !controller.signal.aborted) {
