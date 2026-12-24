@@ -952,6 +952,14 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 3. **4K 登录页资源回退说明**：`LandscapeLiquidGlassRenderer.ts` 支持按优先级渐进加载 `RUI_wallpaper_4k.webp`、`RUI_wallpaper_masks_4k.webp`、`RUI_wallpaper_brand_mask_4k.webp`；若离线包或目标机未附带 4K 素材，会自动无缝回退至仓库自带的 `RUI_wallpaper_clean.jpg`、`RUI_wallpaper_masks.png`、`RUI_wallpaper_brand_mask.png`，不影响登录与渲染。
 4. **默认配置对齐**：默认批处理调度为每日两次 `11:30` / `16:30`（`BATCH_CRON="30 11,16 * * *"`、`BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`）；默认管理员邮箱 `BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"`、单位 `BOOTSTRAP_ADMIN_ORG_NAME="总公司"`。
 
+### 2026-12-24 离线升级影响说明（SVG 品牌资产、统一工作门户「首页」、历史 PDF 任务恢复与 `6d` 索引补齐）
+
+1. **零新增离线依赖**：无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或离线 OCR 模型。
+2. **新增纯矢量离线 SVG 品牌资产**：`dist/assets/` 新增 `rui-insurance-logo.svg`（`44,980 B`）与 `rui-insurance-mark.svg`（`9,847 B`），同时保留无损 PNG 兼容资产（`rui-insurance-logo.png` / `rui-insurance-mark.png`）。Nginx 使用默认 `mime.types` 时自动返回 `image/svg+xml`；升级验收时建议在服务器执行 `curl -sI http://127.0.0.1/assets/rui-insurance-logo.svg | grep -i content-type` 确认返回 `image/svg+xml`。
+3. **默认路由与聚合接口变化**：默认入口 `/` 已迁移为统一工作门户「首页」（PDF 对比工作台迁至 `/compare/pdf`，兼容 `/home` 与 `/overview` 重定向及 `/compare/pdf?taskId=PC-...` 只读历史恢复），后端新增 `GET /api/v1/home/summary`（OpenAPI 路由 `109 → 110`），零新增数据库表、零新增端口、零新增后台进程。
+4. **数据库增量索引补齐（`docs/mysql-migration-v3.sql` 第 `6d` 节）**：全幂等 `Expand-Only` 补齐 2 项首页聚合最新列表排序索引（`ix_batch_jobs_updated_at`、`ix_compare_tasks_source_created`），消除 `batch_jobs` 与 `compare_tasks` 排序 filesort；`alembic_version` 不变，无破坏性变更。
+5. **全量部署、增量升级与回滚**：继续使用 `offline-install.sh`（首装）、`offline-upgrade.sh`（增量保留 `.env`/`.data`/`backend/.venv`/`vendor`）与 `offline-rollback.sh`（按需一键回滚），新增索引兼容旧版代码回滚。
+
 ### 2026-12-23 离线升级影响说明（数据库索引补齐、连接池回收、报告推送富文本与 `RiskName` 括号逗号修复）
 
 1. **零新增离线依赖**：无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或离线 OCR 模型。

@@ -2,13 +2,36 @@
 
 瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
 
-> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 23 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 24 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
 > **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md、docs/development-log.md 及 `docs/devlog/2026-12-19.md` ~ `2026-12-22.md` 全部无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
 > **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
 
 ---
 
 ## 2026-12-24（周四）
+
+### 全面收尾总结、更新日志同步、数据库审查改造及离线部署包复核重建（`已完成` · 傍晚）
+
+> 前端「更新日志」页（`src/data/roadmapSeed20261224.ts`、`src/components/RoadmapPanel.tsx`）与后端种子数据（`backend/app/services/roadmap_seed_20261224.py`、`backend/app/services/roadmap.py`）同步新增 `RM-20261224-01` ~ `RM-20261224-05`，与本文件 `2026-12-24` 条目保持 1:1 一致；同步更新 `AGENTS.md`（新增第 15 条长期治理不变量）与 `PRODUCT.md`。
+
+#### 1. 数据库全面审查与改造
+- **审查范围**：全部 21 张业务 ORM 表（含 `pp_schema_meta` 共 22 张表）、`docs/mysql-schema.sql`、`docs/mysql-migration-v3.sql`、`schema_migrate.py`、`scripts/migrate_sqlite_to_mysql.py` 及本地真实库 `.data/print_platform.db`（`37.71 MB`）只读体检与 `EXPLAIN QUERY PLAN` 审计。
+- **体检基线**：`PRAGMA integrity_check = ok`；`PRAGMA foreign_key_check` **0 违规**；`sessions=9`（9/9 已过期）、`batch_jobs=31`（全为 `FAILED`）、`batch_job_items=0`（0 孤儿）、`pdf_compare_tasks=7`（`result_json` 占 `33.58 MB` = 库容 **89%**，单行最高 `4.83 MB`）、`compare_tasks=0`、`verification_records=1`（`FAIL`，0 重复）、`users=1`（`admin`，0 空邮箱）、`roadmap_entries=110`、`audit_logs=29`。
+- **问题清单与修复**：
+  1. **[中] 首页聚合查询排序缺少索引（`EXPLAIN QUERY PLAN` 检出）**：`batch_jobs` 按 `updated_at DESC, created_at DESC` 排序触发 `SCAN + TEMP B-TREE`；`compare_tasks` 按 `source_table='compare_tasks' ORDER BY created_at DESC` 仅命中 `ix_compare_tasks_source_ref` 并触发 `TEMP B-TREE`。→ 新增 `ix_batch_jobs_updated_at`（`BatchJobRow.updated_at`）与 `ix_compare_tasks_source_created`（`source_table, created_at`），同步写入 `backend/app/models/batch.py`、`backend/app/models/compare.py`、`backend/app/services/schema_migrate.py`（`REQUIRED_INDEXES`）、`docs/mysql-schema.sql` 与 `docs/mysql-migration-v3.sql`（第 `6d` 节幂等 `CALL pp_v3_add_index_if_missing`）。
+  2. **[低] 迁移脚本 SQLAlchemy 2.1 弃用警告**：`scripts/migrate_sqlite_to_mysql.py:137` 使用已标记弃用的 `Result.tuples()`。→ 改为 `{tuple(r) for r in destination.execute(select(*keys)).all()}`，消除 `SADeprecationWarning`。
+  3. **[低 / 运行运维观察] 过期会话与大 JSON 列容量**：本地 `sessions` 9/9 已过期（不影响生产逻辑，建议定期清理）；`pdf_compare_tasks.result_json` 占库容 89% 印证首页聚合层必须严格采用轻列投影（严禁加载 `result_json`）。
+- **验证**：`pytest backend/tests/test_schema_migrate.py backend/tests/test_schema_migrate_safety.py backend/tests/test_schema_migrate_critical.py backend/tests/test_roadmap.py backend/tests/test_home_summary.py -q` → **19 passed, 0 failed**（`test_mysql_schema_sql_matches_orm_tables_columns_and_indexes` 确认 ORM 与 `docs/mysql-schema.sql` 零表/列/空值/索引漂移，仅 1 条上游 Starlette `httpx2` 弃用提示）。
+
+#### 2. 离线部署包复核与重建（全量 + 增量升级 + 回滚）
+- **配置与文档对齐**：更新 `scripts/build_civs_offline_packages.py` 中 `UPGRADE_MANIFEST.json` `dependencyDelta.notes` 至 `2026-12-24`；在 `docs/DEPLOY_OFFLINE_LINUX.md` 新增 `### 2026-12-24 离线升级影响说明`（零新增离线依赖、纯矢量 SVG 与 Nginx `image/svg+xml` MIME 校验、`GET /api/v1/home/summary` 路由变化、`mysql-migration-v3.sql` `6d` 节索引及全量/增量/回滚兼容性）。确认 `deploy/offline-upgrade.sh` 与 `deploy/offline-rollback.sh` 替换/备份清单完全一致。
+- **构建门禁**：`npm run check`（`tsc --noEmit` 0 错误、**117/117** 单测通过、`vite build` 正常）+ 后端 `release_contract_gate`（**78 passed, 0 failed**，1 条上游 Starlette 提示）。
+- **重构产物与独立校验结果**（`dist-offline/` 不入 Git）：
+  - **全量离线包**：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`1.0.0+c4cf54960d51`，`533,587,540 B`，`SHA256SUMS` 含 `1,901` 文件 / 归档 `1,902` 文件，含 `99` 个 Linux wheel、`python-3.11.18-linux-x86_64.tar.gz`、`libgomp.so.1` 与 PP-OCRv4 模型，SHA-256 `88138fa46858f118b9ffbbc51fd543a2e1d441e8d452b71e7ae025eb7036707e`）。
+  - **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`1.0.0+ac146997ea1d`，`65,995,007 B`，`SHA256SUMS` 含 `1,791` 文件 / 归档 `1,792` 文件，SHA-256 `b1a0ab3c7840f3268540b454c8ecd84dff7b87e0cc4884269533eafe740c4a36`）。
+  - **内容复核**：`.sha256` 一致；均含 `rui-insurance-logo.svg`（`44,980 B`）、`rui-insurance-mark.svg`（`9,847 B`）、PNG 兼容资产、`home.py`、`home_summary.py`、`roadmap_seed_20261224.py`、`mysql-migration-v3.sql`（含 `6d` 索引）与 `2026-12-24` 部署说明；`testsVerified=true`；**0** 个禁用文件（`.env`/`.data`/`*.pdf`/`win_*.whl`/`Dockerfile*`/`__pycache__`）。
+  - **说明**：因基于当前工作区构建（含本轮提交前改动及用户既有未提交 `RUI_wallpaper_*` 壁纸素材），`BUILD_MANIFEST.json` 如实标记 `dirty=true` 且 `gitCommitSha=c2cee63...`；生产发版建议在干净检出目录按目标标签重新打包以固化纯净提交号。
+- **核心引擎保护核验**：对比 `72` 个受保护核心引擎与可信基线文件 SHA-256 指纹，`changed=0, missing=0`。
 
 ### 第二轮独立事实审计、SVG 品牌资产升级、PDF 历史恢复与全量回归验收（`已完成` · 午后）
 

@@ -481,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "dependencyDelta": {
             "newPackagesRequired": [],
-            "notes": "No new Python wheels or npm packages required for 2026-12-23 release; Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
+            "notes": "No new Python wheels or npm packages required for 2026-12-24 release (SVG corporate logo/mark assets, Unified Workspace Home portal, read-only PDF task deep-link restore, single-flight summary cache, and mysql-migration-v3.sql section 6d indexes). Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
             "alembicRevisions": [
