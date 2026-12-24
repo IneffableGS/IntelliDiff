@@ -1733,7 +1733,9 @@ def ensure_seed_roadmap_entries(session: Session) -> int:
     existing_ids = set(session.scalars(select(RoadmapEntryRow.id)).all())
     now = _now()
     inserted = 0
-    for idx, item in enumerate(SEED_ROADMAP_ENTRIES):
+    from app.services.roadmap_seed_20261224 import SEED_ROADMAP_ENTRIES_20261224
+
+    for idx, item in enumerate([*SEED_ROADMAP_ENTRIES_20261224, *SEED_ROADMAP_ENTRIES]):
         entry_id = str(item["id"])
         if entry_id in existing_ids:
             continue
