@@ -35,6 +35,7 @@ from app.services.document_ai import (  # noqa: E402
     compute_contract_fingerprint,
 )
 from app.services.document_ai.normalizer import normalize_paddle_response  # noqa: E402
+from app.services.document_ai.roi_renderer import render_pdf_region_png  # noqa: E402
 
 
 def _utc_now_iso() -> str:
@@ -52,6 +53,14 @@ def main() -> int:
     parser.add_argument("--ca-bundle", default="")
     parser.add_argument("--insecure", action="store_true", help="Disable TLS cert verification (intranet test only)")
     parser.add_argument("--image", default="", help="Path to synthetic/non-sensitive test image PNG/JPG")
+    parser.add_argument("--pdf", default="", help="Optional synthetic PDF path for full-page vs ROI real benchmark")
+    parser.add_argument("--page", type=int, default=1, help="1-indexed PDF page number when --pdf is set")
+    parser.add_argument("--roi-bbox", default="", help="Optional PDF ROI bbox x0,y0,x1,y1 for ROI vs full-page comparison")
+    parser.add_argument(
+        "--probe-optional-params",
+        action="store_true",
+        help="Opt-in safe probe of PaddleX 3.8 optional params (e.g. useLayoutDetection on single-line ROI)",
+    )
     parser.add_argument("--expected-pages", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=30.0, help="Inference timeout in seconds (use 1800 for VL cold start)")
     parser.add_argument("--repeat", type=int, default=1, help="Number of sequential runs (e.g. 2 for cold+warm timing)")
@@ -78,12 +87,15 @@ def main() -> int:
     provider = PaddleDocumentAIProvider(cfg)
 
     report: dict = {
+        "executionMode": "REAL_INTRANET_MODEL",
         "checkedAt": _utc_now_iso(),
         "baseUrl": cfg.base_url,
         "profile": prof.value,
         "modelVersion": cfg.model_version,
         "health": None,
         "runs": [],
+        "roiComparison": None,
+        "optionalParamProbes": [],
         "contractBinding": None,
     }
 
@@ -97,15 +109,27 @@ def main() -> int:
             Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         return 2
 
-    if not args.image:
-        print("[OK] Health check passed (no --image provided, skipping inference & contract verification).")
+    if not args.image and not args.pdf:
+        print("[OK] Health check passed (no --image or --pdf provided, skipping inference & contract verification).")
         return 0
 
-    img_path = Path(args.image)
-    if not img_path.is_file():
-        print(f"[FAIL] Image not found: {img_path}", file=sys.stderr)
-        return 2
-    img_bytes = img_path.read_bytes()
+    if args.image:
+        img_path = Path(args.image)
+        if not img_path.is_file():
+            print(f"[FAIL] Image not found: {img_path}", file=sys.stderr)
+            return 2
+        img_bytes = img_path.read_bytes()
+        sample_name = img_path.name
+    else:
+        pdf_path = Path(args.pdf)
+        if not pdf_path.is_file():
+            print(f"[FAIL] PDF not found: {pdf_path}", file=sys.stderr)
+            return 2
+        rendered_full = render_pdf_region_png(pdf_path, args.page, roi_bbox_pdf=None, base_dpi=150)
+        img_bytes = rendered_full.image_bytes
+        sample_name = f"{pdf_path.name}_p{args.page}_full.png"
+        report["roiComparison"] = {"fullPageRender": rendered_full.to_metadata_dict()}
+
     sample_sha = hashlib.sha256(img_bytes).hexdigest()
 
     all_ok = True
@@ -117,8 +141,8 @@ def main() -> int:
                 DocumentAIRequest(
                     request_id=f"VERIFY-{run_idx}",
                     image_bytes=img_bytes,
-                    filename=img_path.name,
-                    page_no=1,
+                    filename=sample_name,
+                    page_no=args.page if args.pdf else 1,
                     expected_pages=args.expected_pages,
                     profile=prof,
                 ),
@@ -150,6 +174,95 @@ def main() -> int:
             run_rec = {"run": run_idx, "ok": False, "elapsedMs": elapsed_ms, "error": str(exc)}
             report["runs"].append(run_rec)
             print(f"[FAIL] Run #{run_idx} failed: {exc}", file=sys.stderr)
+
+    # Optional ROI crop real-model comparison when --pdf and --roi-bbox are supplied
+    if args.pdf and args.roi_bbox:
+        parts = [float(x.strip()) for x in args.roi_bbox.split(",") if x.strip()]
+        if len(parts) == 4:
+            roi_rendered = render_pdf_region_png(
+                Path(args.pdf),
+                args.page,
+                roi_bbox_pdf=(parts[0], parts[1], parts[2], parts[3]),
+                coverage_scope="roi",
+                base_dpi=150,
+                adaptive_dpi=True,
+                has_small_font_or_dense_digits=True,
+            )
+            print(
+                f"[2b/3] Running ROI inference ({roi_rendered.width_px}x{roi_rendered.height_px}, "
+                f"pixelReduction={roi_rendered.pixel_reduction_ratio:.1%}) ..."
+            )
+            t_roi = time.monotonic()
+            try:
+                raw_roi = provider.parse_page(
+                    DocumentAIRequest(
+                        request_id="VERIFY-ROI-1",
+                        image_bytes=roi_rendered.image_bytes,
+                        filename=f"roi_p{args.page}.png",
+                        page_no=args.page,
+                        expected_pages=1,
+                        profile=prof,
+                        coverage_scope="roi",
+                    ),
+                    timeout_seconds=args.timeout,
+                )
+                roi_ms = round((time.monotonic() - t_roi) * 1000.0, 2)
+                roi_pages, roi_partial, roi_reason = normalize_paddle_response(
+                    raw_roi, profile=prof, base_page_no=args.page, expected_pages=1
+                )
+                report["roiComparison"]["roiRender"] = roi_rendered.to_metadata_dict()
+                report["roiComparison"]["roiRun"] = {
+                    "ok": not roi_partial,
+                    "elapsedMs": roi_ms,
+                    "textBlocks": sum(len(p.text_blocks) for p in roi_pages),
+                    "tables": sum(len(p.tables) for p in roi_pages),
+                    "partialReason": roi_reason,
+                }
+            except Exception as exc:  # noqa: BLE001
+                report["roiComparison"]["roiRun"] = {
+                    "ok": False,
+                    "elapsedMs": round((time.monotonic() - t_roi) * 1000.0, 2),
+                    "error": str(exc),
+                }
+
+    # Optional PaddleX 3.8 capability probe (explicitly opt-in, never mutates remote config)
+    if args.probe_optional_params and prof == DocumentAIProfile.VL:
+        probe_cfg = DocumentAIConfig(
+            enabled=True,
+            mode=DocumentAIMode.SHADOW,
+            base_url=cfg.base_url,
+            allowed_hosts=cfg.allowed_hosts,
+            auth_token=cfg.auth_token,
+            auth_header=cfg.auth_header,
+            profile=prof,
+            model_version=cfg.model_version,
+            verify_ssl=cfg.verify_ssl,
+            ca_bundle=cfg.ca_bundle,
+            verified_optional_params=("useLayoutDetection",),
+            allow_skip_layout_on_single_element=True,
+        )
+        probe_provider = PaddleDocumentAIProvider(probe_cfg)
+        t_p = time.monotonic()
+        try:
+            probe_provider.parse_page(
+                DocumentAIRequest(
+                    request_id="PROBE-NO-LAYOUT",
+                    image_bytes=img_bytes,
+                    filename="probe_single_line.png",
+                    page_no=1,
+                    expected_pages=1,
+                    profile=prof,
+                    coverage_scope="single_line",
+                ),
+                timeout_seconds=args.timeout,
+            )
+            report["optionalParamProbes"].append(
+                {"param": "useLayoutDetection=false", "accepted": True, "elapsedMs": round((time.monotonic() - t_p) * 1000.0, 2)}
+            )
+        except Exception as exc:  # noqa: BLE001
+            report["optionalParamProbes"].append(
+                {"param": "useLayoutDetection=false", "accepted": False, "error": str(exc)}
+            )
 
     if all_ok:
         rec_id = args.record_id.strip() or f"INTRANET-ACCEPT-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}"
