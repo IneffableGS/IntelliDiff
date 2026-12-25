@@ -239,10 +239,11 @@ def sample_process_resources() -> dict[str, float]:
 
             pmc = _PMC()
             pmc.cb = ctypes.sizeof(_PMC)
-            k32 = ctypes.windll.kernel32
-            psapi = ctypes.windll.psapi
+            # Use isolated WinDLL instances + c_void_p so we NEVER mutate global ctypes.windll.psapi argtypes!
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
             k32.GetCurrentProcess.restype = ctypes.c_void_p
-            psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PMC), ctypes.c_uint32]
+            psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
             psapi.GetProcessMemoryInfo.restype = ctypes.c_int
             handle = k32.GetCurrentProcess()
             if psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):

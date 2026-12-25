@@ -100,7 +100,9 @@ _PUA_RE = re.compile(r"[\ue000-\uf8ff]")
 _CJK_OR_ALNUM_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
 _INSURANCE_CRITICAL_KEYWORDS_RE = re.compile(
     r"保单号|合同号|基本保险金额|保险金额|首期保险费|现金价值|利益演示|责任免除|"
-    r"保险责任|生效日期|交费期间|保险期间|等待期|犹豫期|受益人|给付比例"
+    r"保险责任|生效日期|交费期间|保险期间|等待期|犹豫期|受益人|给付比例|"
+    r"SumAssured|CashValue|WaitingPeriod|FirstPremium|Exclusions|Schedule\s+of\s+Benefits|Benefit\s+Illustration",
+    re.IGNORECASE,
 )
 
 
@@ -288,7 +290,7 @@ def assess_page_difficulty(
         factors["local_ocr_error"] = 40.0
         reasons.append("local_ocr_error")
     elif needs_ocr:
-        factors["scanned_page"] = 32.0
+        factors["scanned_page"] = 38.0 if uncovered_ratio >= 0.50 else 32.0
         reasons.append("scanned_or_image_only_page")
     elif needs_hybrid or uncovered_ratio >= 0.25:
         factors["hybrid_image_region"] = 24.0
@@ -367,7 +369,8 @@ def assess_page_difficulty(
         reasons.append("diff_on_non_native_page")
 
     # 5. Insurance critical content bonus (only amplifies already non-trivial pages)
-    page_text = str(page.get("text") or page.get("rawText") or "")
+    ocr_joined = " ".join(str(b.get("text") or "") for b in ocr_blocks if isinstance(b, dict))
+    page_text = f"{page.get('text') or page.get('rawText') or ''} {ocr_joined}"
     has_insurance_critical = bool(
         page.get("hasInsuranceCriticalContent") or _INSURANCE_CRITICAL_KEYWORDS_RE.search(page_text)
     )

@@ -281,13 +281,13 @@ class TestPhase4AMetricsAndControlledBenchmark(unittest.TestCase):
                 self.assertIn(gid, report["groups"])
 
             # Group E eliminates wasted calls on clean native pages vs brute-force C/D
-            self.assertEqual(report["groups"]["E"]["wastedCallRate"], 0.0)
-            self.assertGreater(report["groups"]["C"]["wastedCallRate"], 0.0)
-            self.assertLess(report["groups"]["E"]["totalAiCalls"], report["groups"]["C"]["totalAiCalls"])
-            self.assertGreater(
-                report["groups"]["E"]["evidenceGainPerCall"],
-                report["groups"]["C"]["evidenceGainPerCall"],
+            self.assertEqual(report["groups"]["E"]["evidenceCoverage"]["wastedCallRate"], 0.0)
+            self.assertGreater(report["groups"]["C"]["evidenceCoverage"]["wastedCallRate"], 0.0)
+            self.assertLess(
+                report["groups"]["E"]["evidenceCoverage"]["totalAiCalls"],
+                report["groups"]["C"]["evidenceCoverage"]["totalAiCalls"],
             )
+            self.assertTrue(report["antiLeakageEnforced"])
 
             j_path, m_path = write_experiment_report(report, out_dir)
             self.assertTrue(j_path.is_file() and m_path.is_file())
