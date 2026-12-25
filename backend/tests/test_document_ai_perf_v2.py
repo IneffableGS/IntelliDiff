@@ -1013,3 +1013,44 @@ def test_aud_v2_06_vl_async_ablation_runs_complex_tables_and_blocks_ordinary_ocr
     assert groups["F"]["actualRemoteCalls"] < groups["E"]["actualRemoteCalls"]
     assert report["mechanismDeltasVsGroupB"]["allAuthoritativeVerdictsImmutable"] is True
 
+
+def test_aud_v2_07_startup_expired_cache_purge_and_org_scoped_isolation(tmp_path: Path) -> None:
+    """AUD-V2-07: Expired L2 rows are purged immediately on startup init, and org-scoped namespaces isolate caches."""
+    cache_db = tmp_path / "startup_purge.sqlite3"
+    now = [1_700_000_000.0]
+    c1 = PersistentEvidenceCache(db_path=cache_db, ttl_seconds=60, epoch_clock=lambda: now[0])
+    k_org_a = EvidenceCacheKey(
+        input_sha256="deadbeef" * 8,
+        provider="paddleocr_vl",
+        profile="lightweight",
+        model_version="v1",
+        contract_fingerprint="fp1",
+        request_type="roi",
+        semantic_params_hash="sp1",
+        preprocessing_version="roi-render-v2",
+        render_policy_version="adaptive-dpi-png-v2",
+        namespace="branch_a:policy_contract",
+    )
+    k_org_b = EvidenceCacheKey(
+        input_sha256="deadbeef" * 8,
+        provider="paddleocr_vl",
+        profile="lightweight",
+        model_version="v1",
+        contract_fingerprint="fp1",
+        request_type="roi",
+        semantic_params_hash="sp1",
+        preprocessing_version="roi-render-v2",
+        render_policy_version="adaptive-dpi-png-v2",
+        namespace="branch_b:policy_contract",
+    )
+    pages = [PageParseEvidence(page_no=1, text_blocks=[TextBlock(text="ORG_A_SECRET", page_no=1)], raw_text="ORG_A_SECRET")]
+    assert c1.put(k_org_a, pages=pages, is_complete_and_valid=True)
+    # Cross-org isolation: identical bytes under branch_b MUST MISS!
+    assert not c1.get(k_org_b, target_page_no=1).hit
+
+    # Advance past TTL and simulate service restart -> startup init purges expired row immediately
+    now[0] += 120.0
+    c2 = PersistentEvidenceCache(db_path=cache_db, ttl_seconds=60, epoch_clock=lambda: now[0])
+    assert c2.snapshot()["l2Entries"] == 0
+
+

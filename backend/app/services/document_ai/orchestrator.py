@@ -1187,6 +1187,7 @@ def trigger_task_document_ai(
     strategy: str = "auto",
     resume: bool = True,
     diagnostic_long_run: bool = False,
+    org_scope: str = "",
     is_batch: bool = False,
     async_mode: bool = True,
     service: DocumentAIService | None = None,
@@ -1229,6 +1230,8 @@ def trigger_task_document_ai(
 
     t_plan0 = time.monotonic()
     doc_type_ns = str(res_peek.get("documentType") or res_peek.get("docType") or "default").strip().lower() or "default"
+    clean_org = str(org_scope or "").strip().lower()
+    cache_ns = f"{clean_org}:{doc_type_ns}" if clean_org else doc_type_ns
     effective_strategy = "full_page" if (not cfg.perf_opt_enabled or not cfg.roi_enabled) else (strategy or "auto")
 
     exec_plan = build_document_execution_plan(
@@ -1318,7 +1321,7 @@ def trigger_task_document_ai(
         "strategy": effective_strategy,
         "resume": bool(resume),
         "diagnosticLongRun": bool(diagnostic_long_run),
-        "namespace": doc_type_ns,
+        "namespace": cache_ns,
         "targetPages": cleaned_pages,
         "targetUnits": compact_units,
         "planSummary": plan_summary,

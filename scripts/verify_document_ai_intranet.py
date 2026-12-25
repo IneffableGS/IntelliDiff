@@ -264,6 +264,17 @@ def main() -> int:
     parser.add_argument("--dpi-sweep", default="", help="Comma-separated DPI values to sweep on --pdf (e.g. 150,180,200)")
     parser.add_argument("--verify-cache-lifecycle", action="store_true", help="Verify L1/L2 persistent cache cold -> warm -> simulated restart hit")
     parser.add_argument(
+        "--verify-resilience",
+        action="store_true",
+        help="Verify isolated timeout->remoteBusyUncertain->ack-idle & cancel/restart recovery on target host (zero prod mutation)",
+    )
+    parser.add_argument(
+        "--soak-runs",
+        type=int,
+        default=0,
+        help="Optional sustained sequential run count with per-run host RSS/Swap/cgroup drift sampling",
+    )
+    parser.add_argument(
         "--probe-optional-params",
         action="store_true",
         help="Opt-in safe probe of PaddleX 3.8 optional params (e.g. useLayoutDetection on single-line ROI)",
@@ -321,6 +332,8 @@ def main() -> int:
         "dpiSweep": [],
         "dualVsSingleComparison": None,
         "cacheLifecycleCheck": None,
+        "resilienceCheck": None,
+        "soakRuns": [],
         "optionalParamProbes": [],
         "contractBinding": None,
     }
@@ -514,6 +527,73 @@ def main() -> int:
                 "warmL1": {"ok": r_l1.ok, "cacheHit": r_l1.cache_hit, "cacheTier": r_l1.cache_tier, "elapsedMs": round(r_l1.elapsed_ms, 2), "reboundPageNo": r_l1.pages[0].page_no if r_l1.pages else None},
                 "restartL2": {"ok": r_l2.ok, "cacheHit": r_l2.cache_hit, "cacheTier": r_l2.cache_tier, "elapsedMs": round(r_l2.elapsed_ms, 2), "reboundPageNo": r_l2.pages[0].page_no if r_l2.pages else None},
             }
+
+    # Optional isolated resilience check (timeout Fail-Closed -> ack-idle -> recovery, zero production impact)
+    if args.verify_resilience:
+        print("[5b/5] Verifying isolated timeout/remoteBusyUncertain/ack-idle resilience on target host ...")
+        from app.services.document_ai.paddle_client import PaddleTransportError as _PTE
+
+        with tempfile.TemporaryDirectory(prefix="docai_resilience_verify_") as rdir:
+            def _sim_timeout(_m, _u, _h, _b, _t):
+                raise _PTE("isolated resilience timeout probe", is_timeout=True, remote_state_uncertain=True)
+
+            r_cfg = DocumentAIConfig(
+                enabled=True,
+                mode=DocumentAIMode.SHADOW,
+                base_url=cfg.base_url,
+                allowed_hosts=cfg.allowed_hosts,
+                profile=prof,
+                state_file_path=str(Path(rdir) / "state.json"),
+                cache_enabled=False,
+            )
+            r_svc = DocumentAIService(r_cfg, provider=PaddleDocumentAIProvider(r_cfg, transport=_sim_timeout))
+            res_to = r_svc.parse_page(DocumentAIRequest(request_id="RES-TO-1", image_bytes=img_bytes, filename=sample_name, profile=prof), is_sync_interactive=False)
+            res_blk = r_svc.parse_page(DocumentAIRequest(request_id="RES-BLK-2", image_bytes=img_bytes, filename=sample_name, profile=prof), is_sync_interactive=False)
+            # Resetting CB alone MUST NOT clear remoteBusyUncertain
+            cb_res = r_svc.reset_circuit_breaker()
+            ack_rec = r_svc.acknowledge_remote_idle(
+                operator="resilience_cli",
+                reason="isolated self-test cleanup",
+                evidence="synthetic isolated state file verification",
+            )
+            snap_after_ack = r_svc.state_store.read_snapshot()
+            report["resilienceCheck"] = {
+                "timeoutStatus": res_to.status.value,
+                "blockedAfterTimeoutStatus": res_blk.status.value,
+                "remoteBusyPreservedAfterCbReset": bool(cb_res.get("remoteBusyUncertain")),
+                "clearedAfterAdminAckIdle": not bool(snap_after_ack.get("remoteBusyUncertain")),
+                "ackRecordedAt": ack_rec.get("ackedAt"),
+                "passed": bool(
+                    res_to.status.value == "ai_timeout"
+                    and res_blk.status.value == "server_busy"
+                    and cb_res.get("remoteBusyUncertain")
+                    and not snap_after_ack.get("remoteBusyUncertain")
+                ),
+            }
+
+    # Optional sustained soak runs with per-run host resource drift capture
+    if args.soak_runs > 0:
+        print(f"[5c/5] Running {args.soak_runs} sustained sequential soak runs ...")
+        for s_idx in range(1, args.soak_runs + 1):
+            s_rec = _run_single_timed_call(
+                provider=provider,
+                prof=prof,
+                img_bytes=img_bytes,
+                filename=sample_name,
+                page_no=args.page if args.pdf else 1,
+                expected_pages=args.expected_pages,
+                timeout=args.timeout,
+                request_id=f"SOAK-{s_idx}",
+                coverage_scope="full_page",
+                rendered_region=rendered_full,
+            )
+            report["soakRuns"].append(
+                {
+                    "iteration": s_idx,
+                    "run": s_rec,
+                    "resourceSnapshot": collect_host_resource_snapshot(),
+                }
+            )
 
     # Optional PaddleX 3.8 capability probe (explicitly opt-in, never mutates remote config)
     if args.probe_optional_params and prof == DocumentAIProfile.VL:

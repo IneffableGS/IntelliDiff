@@ -27,6 +27,7 @@
 | **`AUD-V2-04`** | **P0** | `state_store.py` | 长耗时 VL 推理期间后台心跳续租了 `persistentJobs` 与 `inFlight`，但未同步续租 `singleFlight[cache_key].expiresAtEpoch`，可能导致跨进程观察者误判存活领导者超时并误触发 `remoteBusyUncertain` | 在 `renew_in_flight_lease()` 同一跨进程原子锁内同步续租匹配 `leaderRequestId` + `leaderPid` 的活跃 `singleFlight` 租约 | `test_aud_v2_04_heartbeat_renews_single_flight_leader_lease_atomically` |
 | **`AUD-V2-05`** | **P1** | `service.py`, `paddle_client.py`, `orchestrator.py`, `persistent_cache.py` | ① 遥测按 `status.value` 推断 `actualRemoteCalls`，本地未发网请求（如取消/阻断）会被误计入远端调用；② `requestBuildMs` 未独立实测；③ SQLite WAL `-wal`/`-shm` 伴生文件未加固 `0600` 权限，且 `clear()` 未执行 `PRAGMA wal_checkpoint(TRUNCATE)` 物理清空 WAL 残留 | ① `metadata["remoteInvoked"]` 仅在真实进入 `provider.parse_page()` 置 `True`；② 实测 `last_request_build_ms` 并与 `networkApiMs` 准确分离；③ 加固 `-wal`/`-shm` 为 `0600` 并在清理/过期淘汰时执行 `PRAGMA wal_checkpoint(TRUNCATE)` | `test_aud_v2_05_telemetry_does_not_overcount_blocked_requests_and_measures_build_ms` |
 | **`AUD-V2-06`** | **P1** | `evaluation/perf_v2_benchmark.py` | 原消融脚本调用 `async_mode=False`，导致 `--profile vl` 全部命中同步保护门禁输出 0 调用，未能验证 VL 异步消融 | 改为走真实异步持久化队列（`async_mode=True` → `claim_next_queued_job` → `execute_claimed_document_ai_job`），完整验证 `lightweight` 与 `vl` 双档位 A–F 消融 | `test_aud_v2_06_vl_async_ablation_runs_complex_tables_and_blocks_ordinary_ocr_escalation` |
+| **`AUD-V2-07`** | **P1** | `persistent_cache.py`, `orchestrator.py`, `api/v1/document_ai.py` | ① L2 过期条目仅在下次写入时淘汰，服务重启后过期保单文本可能滞留磁盘；② 缓存命名空间未纳入登录主体的单位隔离维度（`org_name`） | ① `_init_l2_safe()` 启动时立即清除 `expires_at <= now` 条目并执行 `PRAGMA wal_checkpoint(TRUNCATE)`；② 命名空间绑定 `org_scope:doc_type` 实现跨机构/跨权限隔离 | `test_aud_v2_07_startup_expired_cache_purge_and_org_scoped_isolation` |
 
 ### 1.3 资源竞争与批量隔离审计核实
 - **批量核验 vs 人工复核**：服务端 `_is_batch_compare_task()` 强制核查 `BatchJobItemRow.compare_task_id` 与任务元数据，默认 `DOCUMENT_AI_BATCH_ALLOWED=false` 下批量任务**完全不占用**外部 Paddle 并发槽位与持久化队列；交互式 PDF 确定性比对运行于独立 `spawn` 子进程，外部 Document AI 仅在异步旁路后台线程执行，**绝不阻塞同步对比主链路**。
@@ -186,6 +187,7 @@ mkdir -p "${OUT_DIR}"
   --roi-bbox 40,80,520,340 \
   --dpi-sweep 150,180,200 \
   --verify-cache-lifecycle \
+  --verify-resilience --soak-runs 5 \
   --repeat 2 --timeout 60 \
   --record-id "INTRANET-V2-LW-$(date +%Y%m%d)" \
   --out "${OUT_DIR}/lightweight_report.json"

@@ -177,8 +177,9 @@ def run_task_document_ai(
         raise ApiError(400, "validation_error", "strategy 必须为 auto / roi / full_page")
     resume = bool(body.get("resume", True))
     diagnostic_long_run = bool(body.get("diagnosticLongRun", False))
+    principal = getattr(request.state, "auth_principal", None)
+    org_scope = str(getattr(principal, "org_name", "") or "").strip()
     if diagnostic_long_run:
-        principal = getattr(request.state, "auth_principal", None)
         role = str(getattr(principal, "role", "") or "").strip().lower()
         if role != "admin":
             raise ApiError(403, "forbidden", "仅管理员可发起专项长耗时（diagnosticLongRun）诊断任务")
@@ -198,6 +199,7 @@ def run_task_document_ai(
             strategy=strategy,
             resume=resume,
             diagnostic_long_run=diagnostic_long_run,
+            org_scope=org_scope,
             is_batch=False,
             async_mode=async_mode,
         )

@@ -272,6 +272,13 @@ class PersistentEvidenceCache:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS ix_docai_cache_ns ON docai_evidence_cache (namespace)"
                 )
+                # AUD-V2-07: Immediately purge expired entries & truncate WAL on startup
+                cur_exp = conn.execute(
+                    "DELETE FROM docai_evidence_cache WHERE expires_at <= ?",
+                    (self._epoch(),),
+                )
+                if int(cur_exp.rowcount or 0) > 0:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 conn.close()
             self._harden_db_permissions()
