@@ -18,7 +18,6 @@ import hashlib
 import json
 import sys
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -171,7 +170,7 @@ def main() -> int:
             "DOCUMENT_AI_CONTRACT_VERIFIED_FINGERPRINT": fp,
             "DOCUMENT_AI_CONTRACT_VERIFIED_AT": verified_at,
         }
-        print("\n[3/3] Contract verification PASSED. Env bindings for /civs/.env:")
+        print("\n[3/3] Contract verification PASSED. Env bindings for /idiff/.env (or legacy /civs/.env):")
         for k, v in report["contractBinding"].items():
             print(f"{k}={v}")
 

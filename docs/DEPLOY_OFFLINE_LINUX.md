@@ -952,6 +952,14 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 3. **4K 登录页资源回退说明**：`LandscapeLiquidGlassRenderer.ts` 支持按优先级渐进加载 `RUI_wallpaper_4k.webp`、`RUI_wallpaper_masks_4k.webp`、`RUI_wallpaper_brand_mask_4k.webp`；若离线包或目标机未附带 4K 素材，会自动无缝回退至仓库自带的 `RUI_wallpaper_clean.jpg`、`RUI_wallpaper_masks.png`、`RUI_wallpaper_brand_mask.png`，不影响登录与渲染。
 4. **默认配置对齐**：默认批处理调度为每日两次 `11:30` / `16:30`（`BATCH_CRON="30 11,16 * * *"`、`BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`）；默认管理员邮箱 `BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"`、单位 `BOOTSTRAP_ADMIN_ORG_NAME="总公司"`。
 
+### 2026-12-25 离线升级影响说明（Document AI 可选适配层，默认安全关闭）
+
+1. **零新增离线依赖**：新增的 `backend/app/services/document_ai/` 适配层、`backend/app/api/v1/document_ai.py` 路由、`scripts/verify_document_ai_intranet.py` 内网验收脚本与前端诊断/证据抽屉组件全部基于 Python 3.11 标准库及现有依赖实现，**无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或本地 OCR 模型**。
+2. **默认强制关闭与核心引擎零侵入**：测试/候选版本默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`，升级后不产生任何外部模型调用；`backend/app/services/pdf_compare/*` 保持 0 字节修改。
+3. **接口与数据库影响**：新增 8 条 `/api/v1/document-ai/*` 治理与按需复核路由（OpenAPI 路由 `110 → 118`，全部纳入 4 角色 RBAC 与双提交 CSRF）；**零新增数据库表、零 DDL 变更**（辅助证据持久化于现有 `pdf_compare_tasks.result_json["documentAi"]` 并硬断言主裁决/差异/核心字段零修改）。
+4. **内网联调与目录权限**：仅在经授权开启内网联调时，按 `docs/PADDLEOCR_VL_INTEGRATION.md` 创建 `0700` 权限的 `/idiff/.data/document_ai`（非 root 为 `/home/ruiapp/idiff/.data/document_ai`；严禁指向 `/tmp`）并执行 `scripts/verify_document_ai_intranet.py` 生成契约指纹。
+5. **秒级配置回滚与版本回滚**：将 `.env` 中 `DOCUMENT_AI_ENABLED=false` 并重启服务即可秒级切回纯确定性引擎；版本级回滚继续沿用 `deploy/offline-rollback.sh`。
+
 ### 2026-12-24 离线升级影响说明（SVG 品牌资产、统一工作门户「首页」、历史 PDF 任务恢复与 `6d` 索引补齐）
 
 1. **零新增离线依赖**：无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或离线 OCR 模型。

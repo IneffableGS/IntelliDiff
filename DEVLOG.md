@@ -2,9 +2,37 @@
 
 瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
 
-> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 24 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 25 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
 > **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md、docs/development-log.md 及 `docs/devlog/2026-12-19.md` ~ `2026-12-22.md` 全部无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
 > **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
+
+---
+
+## 2026-12-25（周五）
+
+### IntelliDiff × PaddleOCR-VL-1.8 Phase 2-QA：全系统回归、缺陷收敛、真实浏览器 E2E 与内网离线 RC 候选验收（`已知限制通过 / PASS WITH CONDITIONS`）
+
+> 分支 `feat/paddleocr-vl-document-ai`（Draft PR #7，基于 `main` `8dae2a8`），冻结核心目录 `backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**；同步沉淀 `EK-AI-05` 至 `ENGINEERING_KNOWLEDGE.md`，更新 `docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DEPLOY_OFFLINE_LINUX.md`、`deploy/document-ai.env.example` 与 `.env.example`。
+
+#### 1. 独立源码审计与 8 类缺陷收敛
+- **D1（P0 · Windows 致命崩溃）**：修复 `state_store.py::_pid_alive()` 在 Windows 下调用 `os.kill(pid, 0)` 触发 `CTRL_C_EVENT` 中断父控制台进程组的隐患，Windows 改为 Win32 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) + GetExitCodeProcess`，Linux 严格保留 `os.kill(pid, 0)`。
+- **D2（P0 · 跨平台文件锁）**：提取 `acquire_cross_process_file_lock` / `release_cross_process_file_lock`，Windows 补齐 `msvcrt.locking` 跨进程互斥与原子替换重试，Linux 完整保留 `fcntl.flock(..., LOCK_EX)`。
+- **D3（P0 · 批量隔离绕过封堵）**：在 `orchestrator.py` 新增服务端 `_is_batch_compare_task()`（核查 `BatchJobItemRow.compare_task_id` 与任务结果元数据），阻断通过人工触发接口 `POST /api/v1/document-ai/tasks/{task_id}/run` 或伪造请求体绕过 `DOCUMENT_AI_BATCH_ALLOWED=false`；`/cancel` 路由补齐任务不存在 404 校验。
+- **D4（P0 · 观测日志事务污染与孤儿恢复）**：修复原跳过 SQLAlchemy 用例暴露的 `_persist_ai_invocation_best_effort()` 异常后外层 `sess.commit()` 抛出 `PendingRollbackError` 致作业误标 `FAILED` 的真实缺陷；`recover_interrupted_document_ai_jobs()` 补充扫描 DB 侧孤儿 `RUNNING` 行；`test_document_ai_integration.py` 全量隔离临时 `state_file_path` 杜绝污染仓库 `.data/document_ai/`；补齐并运行原跳过用例 `test_p0_2_3_4_persistent_queue_fencing_and_lease_aware_recovery`。
+- **D5（P1 · `.env` 加载一致性）**：`DocumentAIConfig.from_env()` 在非 `pytest` 环境下合并仓库 `.env` / `backend/.env` 作为 `os.environ` 的低优先级回退，确保直接 `uvicorn` 与 `start.sh`/`systemd` 启动行为一致。
+- **D6（P1 · 已审计 HTTP 边界门禁）**：将 `backend/app/services/document_ai/paddle_client.py` 登记为 `test_ai_matrix_boundary.py` 受控离线适配客户端，移除 `scripts/verify_document_ai_intranet.py` 未使用 `urllib.request` 导入。
+- **D7（P1 · 前端刷新恢复、角色门禁与视觉规范）**：在 `src/App.tsx` 历史 PDF 任务恢复视图挂载 `<DocumentAiEvidenceDrawer>`，修复页面刷新与 `/compare/pdf?taskId=PC-...` 无法展示辅助证据的真实缺陷；按 `reviewer`/`admin` 透传 `canTriggerDocumentAi`（默认 `false`）；增加任务快速切换竞态保护；清理组件内非徽章 `rounded-[3px]` / `rounded-[2px]` 对齐 `DESIGN.md`。
+- **D8（P1 · 离线打包与路径对齐）**：`scripts/build_civs_offline_packages.py` 纳入 `PADDLEOCR_VL_INTEGRATION.md` 与 `verify_document_ai_intranet.py`；配置模板与集成手册统一对齐 `/idiff` / `idiff.service`（兼顾非 root `/home/ruiapp/idiff` 与存量 `/civs` 兼容）。
+
+#### 2. 实测验证结果
+- **后端专项（Document AI 3 套件）**：`27 passed, 0 failed, 0 skipped`（3.17s），含原跳过 SQLAlchemy 用例与 5 进程并发队列实测。
+- **后端全量回归（`pytest backend/tests`）**：**`608 passed, 4 skipped, 0 failed`**（4m 53s，零忽略；4 skipped 为既有环境受限项：1 项脱敏样本缺省 + 3 项 Linux `pidfd`/POSIX 专用用例）。
+- **前端检查与构建（`npm run check`）**：`tsc --noEmit` 0 错误、**`117/117`** 单测通过、`vite build` 正常（1.95s）。
+- **真实本地进程 + Mock Paddle + 浏览器 E2E（场景 A–F）**：**6/6 场景 PASS**（OFF 零外调、SHADOW 自动触发且主裁决/差异/核心字段与 OFF 100% 一致、人工触发/去重/取消/左右页映射、503/畸形 JSON/404/超时 Fail-Closed 忙碌保护与管理员审计解除、服务重启 `QUEUED`/`RUNNING`/`COMPLETED`/`INTERRUPTED` 恢复、批量隔离与 4 角色/CSRF 边界），浏览器实测覆盖系统诊断探活、证据抽屉展开/刷新恢复/人工触发/切换任务及 `viewer` 只读按钮隐藏。
+- **离线 RC 候选包（`dist-offline/` 不入 Git，默认关闭 Document AI）**：
+  - 全量包 `idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（`533,800,279 B`，`1,918` 文件，SHA-256 `c1e52c57d4fa55775afcad2f71d8cc1f7f9940412c852711722d5806964015e9`）
+  - 增量包 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（`66,200,509 B`，`1,808` 文件，含全部 17 项 Document AI 文件，SHA-256 `b1cb5f794068046680e5aa063a9310020da1795846b317886c00f15f53b1a391`）
+- **内网待验收（`DEFERRED`）**：真实内网 PaddleOCR-VL-1.8 / PP-OCRv5 接口契约指纹与耗时精度、实机 MySQL 并发事务、目标银河麒麟 Linux `fcntl.flock` 与 `0700` 服务权限。本阶段停靠于内网联调门禁，不合并 `main`、不开启生产外部模型调用。
 
 ---
 
