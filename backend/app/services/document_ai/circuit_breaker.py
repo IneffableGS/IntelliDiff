@@ -1,89 +1,91 @@
-"""Thread-safe Circuit Breaker for external Document AI inference services."""
+"""Cross-process shared Circuit Breaker for external Document AI inference services."""
 
 from __future__ import annotations
 
-import threading
 import time
 from typing import Any, Callable
 
+from app.services.document_ai.state_store import CrossProcessStateStore
+
 
 class CircuitBreaker:
-    """Three-state circuit breaker (`closed` -> `open` -> `half_open` -> `closed`)."""
+    """Three-state circuit breaker (`closed` -> `open` -> `half_open` -> `closed`) backed by shared state."""
 
     def __init__(
         self,
         *,
+        state_store: CrossProcessStateStore,
         failure_threshold: int = 3,
         recovery_seconds: float = 120.0,
-        clock: Callable[[], float] | None = None,
+        epoch_clock: Callable[[], float] | None = None,
     ) -> None:
+        self._store = state_store
         self._failure_threshold = max(1, int(failure_threshold))
         self._recovery_seconds = max(1.0, float(recovery_seconds))
-        self._clock = clock or time.monotonic
-        self._lock = threading.Lock()
-        self._state = "closed"
-        self._consecutive_failures = 0
-        self._opened_at: float | None = None
-        self._half_open_probe_in_flight = False
-        self._last_failure_reason = ""
-        self._trip_count = 0
+        self._clock = epoch_clock or time.time
 
     def allow_request(self) -> tuple[bool, str]:
-        with self._lock:
+        def _op(state: dict[str, Any]) -> tuple[bool, str]:
+            cb = state["circuitBreaker"]
+            cur = str(cb.get("state") or "closed")
             now = self._clock()
-            if self._state == "closed":
+            if cur == "closed":
                 return True, "closed"
-            if self._state == "open":
-                assert self._opened_at is not None
-                if (now - self._opened_at) >= self._recovery_seconds:
-                    self._state = "half_open"
-                    self._half_open_probe_in_flight = True
+            if cur == "open":
+                opened = cb.get("openedAtEpoch")
+                if opened is not None and (now - float(opened)) >= self._recovery_seconds:
+                    cb["state"] = "half_open"
+                    cb["halfOpenProbeInFlight"] = True
                     return True, "half_open"
                 return False, "open"
-            if self._half_open_probe_in_flight:
+            if cb.get("halfOpenProbeInFlight"):
                 return False, "half_open_busy"
-            self._half_open_probe_in_flight = True
+            cb["halfOpenProbeInFlight"] = True
             return True, "half_open"
 
+        return self._store.mutate(_op)
+
     def record_success(self) -> None:
-        with self._lock:
-            self._state = "closed"
-            self._consecutive_failures = 0
-            self._opened_at = None
-            self._half_open_probe_in_flight = False
-            self._last_failure_reason = ""
+        def _op(state: dict[str, Any]) -> None:
+            cb = state["circuitBreaker"]
+            cb["state"] = "closed"
+            cb["consecutiveFailures"] = 0
+            cb["openedAtEpoch"] = None
+            cb["halfOpenProbeInFlight"] = False
+            cb["lastFailureReason"] = ""
+
+        self._store.mutate(_op)
 
     def record_failure(self, reason: str = "") -> str:
-        with self._lock:
-            self._consecutive_failures += 1
-            self._last_failure_reason = str(reason or "")[:200]
-            if self._state == "half_open" or self._consecutive_failures >= self._failure_threshold:
-                self._state = "open"
-                self._opened_at = self._clock()
-                self._half_open_probe_in_flight = False
-                self._trip_count += 1
-            return self._state
+        def _op(state: dict[str, Any]) -> str:
+            cb = state["circuitBreaker"]
+            cb["consecutiveFailures"] = int(cb.get("consecutiveFailures") or 0) + 1
+            cb["lastFailureReason"] = str(reason or "")[:200]
+            if cb.get("state") == "half_open" or cb["consecutiveFailures"] >= self._failure_threshold:
+                cb["state"] = "open"
+                cb["openedAtEpoch"] = self._clock()
+                cb["halfOpenProbeInFlight"] = False
+                cb["tripCount"] = int(cb.get("tripCount") or 0) + 1
+            return str(cb["state"])
 
-    def reset(self) -> None:
-        with self._lock:
-            self._state = "closed"
-            self._consecutive_failures = 0
-            self._opened_at = None
-            self._half_open_probe_in_flight = False
-            self._last_failure_reason = ""
+        return self._store.mutate(_op)
+
+    def reset(self) -> dict[str, Any]:
+        return self._store.reset_circuit_breaker_only()
 
     def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            now = self._clock()
-            remaining = 0.0
-            if self._state == "open" and self._opened_at is not None:
-                remaining = max(0.0, self._recovery_seconds - (now - self._opened_at))
-            return {
-                "state": self._state,
-                "consecutiveFailures": self._consecutive_failures,
-                "failureThreshold": self._failure_threshold,
-                "recoverySeconds": self._recovery_seconds,
-                "remainingSeconds": round(remaining, 1),
-                "tripCount": self._trip_count,
-                "lastFailureReason": self._last_failure_reason,
-            }
+        snap = self._store.read_snapshot()
+        cb = snap.get("circuitBreaker") or {}
+        now = self._clock()
+        remaining = 0.0
+        if cb.get("state") == "open" and cb.get("openedAtEpoch") is not None:
+            remaining = max(0.0, self._recovery_seconds - (now - float(cb["openedAtEpoch"])))
+        return {
+            "state": str(cb.get("state") or "closed"),
+            "consecutiveFailures": int(cb.get("consecutiveFailures") or 0),
+            "failureThreshold": self._failure_threshold,
+            "recoverySeconds": self._recovery_seconds,
+            "remainingSeconds": round(remaining, 1),
+            "tripCount": int(cb.get("tripCount") or 0),
+            "lastFailureReason": str(cb.get("lastFailureReason") or ""),
+        }

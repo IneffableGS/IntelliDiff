@@ -1,10 +1,12 @@
-"""Input validation, SSRF/URL rejection, zero-dep image pixel bounds & log redaction."""
+"""Input validation, SSRF/URL/host-allowlist guards, zero-dep image pixel bounds & log redaction."""
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import struct
 from typing import Iterable
+from urllib.parse import urlparse
 
 _REMOTE_URL_RE = re.compile(r"^(?:https?|ftp|file|gopher|data)://", re.IGNORECASE)
 _BASE64_BLOB_RE = re.compile(r"[A-Za-z0-9+/]{120,}={0,2}")
@@ -12,14 +14,45 @@ _ID_CARD_RE = re.compile(r"\b(\d{6})\d{8}(\d{3}[\dXx])\b")
 _SECRET_KV_RE = re.compile(
     r"(?i)(authorization|bearer|token|secret|password|passwd|api[_-]?key)\s*[:=]\s*([^\s,;'\"\}]+)"
 )
+_BLOCKED_METADATA_HOSTS = frozenset({"169.254.169.254", "169.254.170.2", "metadata.google.internal", "0.0.0.0"})
 
 
 class InputValidationError(ValueError):
-    """Raised when an input violates Document AI security or resource bounds."""
+    """Raised when an input or target endpoint violates Document AI security or resource bounds."""
+
+
+def validate_target_url(base_url: str, *, allowed_hosts: Iterable[str] = ()) -> str:
+    cleaned = str(base_url or "").strip().rstrip("/")
+    if not cleaned:
+        raise InputValidationError("DOCUMENT_AI_BASE_URL 未配置")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise InputValidationError(f"禁止非 HTTP/HTTPS 协议：{parsed.scheme or 'empty'}")
+    if parsed.username or parsed.password:
+        raise InputValidationError("DOCUMENT_AI_BASE_URL 不得包含内嵌账号密码凭据")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise InputValidationError("DOCUMENT_AI_BASE_URL 缺少有效主机名")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise InputValidationError(f"禁止访问受限/元数据地址：{host}")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+            raise InputValidationError(f"禁止访问链路本地/未指定/组播地址：{host}")
+    except ValueError:
+        pass
+
+    allow = {str(h).strip().lower() for h in allowed_hosts if str(h).strip()}
+    if allow:
+        netloc = (parsed.netloc or "").strip().lower()
+        if host not in allow and netloc not in allow:
+            raise InputValidationError(
+                f"目标地址 {host} 不在 DOCUMENT_AI_ALLOWED_HOSTS 白名单中，已拦截（SSRF 防护）"
+            )
+    return cleaned
 
 
 def probe_image_dimensions(data: bytes) -> tuple[int, int] | None:
-    """Inspect PNG, JPEG, or BMP dimensions from headers without decoding full pixel buffers."""
     if len(data) < 24:
         return None
     if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
@@ -64,7 +97,6 @@ def validate_document_ai_input(
     max_payload_bytes: int = 8 * 1024 * 1024,
     max_image_pixels: int = 4_000_000,
 ) -> tuple[int, int] | None:
-    """Enforce SSRF URL rejection, payload byte cap, and pixel count cap."""
     if remote_url is not None and str(remote_url).strip():
         raise InputValidationError("禁止向文档解析服务传入远程 URL，仅允许本地 Base64 字节传输")
     if _REMOTE_URL_RE.match((filename or "").strip()):
@@ -93,7 +125,6 @@ def redact_document_ai_text(
     secrets: Iterable[str] = (),
     max_chars: int = 400,
 ) -> str:
-    """Strip auth tokens, Base64 payloads, and China ID numbers before logging or tracing."""
     out = str(text or "")
     for secret in secrets:
         s = str(secret or "")

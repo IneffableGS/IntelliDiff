@@ -1,14 +1,4 @@
-"""Document AI Service facade, difficult-page selector, observability ring buffer & Fail-Closed overlay.
-
-Guarantees:
-1. OFF mode executes ZERO external network calls.
-2. SHADOW mode records advisory evidence without altering deterministic `verdict`, `diffs`, or `coreChecks`.
-3. ASSIST mode enriches difficult/low-confidence regions and cross-validates OCR/core fields,
-   but is strictly prohibited from downgrading FAIL -> PASS, deleting deterministic diffs,
-   or treating AI_TIMEOUT / AI_UNAVAILABLE / AI_PARTIAL as consistent.
-4. Batch verification jobs are blocked by default (`DOCUMENT_AI_BATCH_ALLOWED=false`) so
-   4C8G pure-CPU inference never starves scheduled batch verification.
-"""
+"""Document AI Service facade, difficult-page selector, observability & Fail-Closed overlay."""
 
 from __future__ import annotations
 
@@ -43,6 +33,7 @@ from app.services.document_ai.security import (
     redact_document_ai_text,
     validate_document_ai_input,
 )
+from app.services.document_ai.state_store import CrossProcessStateStore
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +48,6 @@ def select_difficult_pages(
     max_pages: int = 3,
     low_ocr_conf_threshold: float = 0.82,
 ) -> list[dict[str, Any]]:
-    """Select candidate pages that benefit from external Document AI (never blindly all pages)."""
     if max_pages <= 0 or not pages:
         return []
 
@@ -108,29 +98,36 @@ def select_difficult_pages(
 
 
 class DocumentAIService:
-    """Thread-safe orchestrator for Document AI calls, caching, circuit-breaking & telemetry."""
+    """Thread-safe and process-safe orchestrator for Document AI calls, caching & telemetry."""
 
     def __init__(
         self,
         config: DocumentAIConfig | None = None,
         *,
         provider: DocumentAIProvider | None = None,
+        state_store: CrossProcessStateStore | None = None,
         clock: Callable[[], float] | None = None,
+        epoch_clock: Callable[[], float] | None = None,
     ) -> None:
         self._config = config or DocumentAIConfig.from_env()
         self._clock = clock or time.monotonic
+        self._epoch_clock = epoch_clock or time.time
+        self._state_store = state_store or CrossProcessStateStore(
+            self._config.resolved_state_file_path,
+            epoch_clock=self._epoch_clock,
+        )
         self._provider: DocumentAIProvider = provider or PaddleDocumentAIProvider(self._config)
         self._cb = CircuitBreaker(
+            state_store=self._state_store,
             failure_threshold=self._config.cb_failure_threshold,
             recovery_seconds=self._config.cb_recovery_seconds,
-            clock=self._clock,
+            epoch_clock=self._epoch_clock,
         )
         self._limiter = SingleFlightConcurrencyLimiter(
+            state_store=self._state_store,
             max_concurrency=self._config.max_concurrency,
             queue_maxsize=self._config.queue_maxsize,
             queue_timeout_seconds=self._config.queue_timeout_seconds,
-            post_timeout_cooldown_seconds=self._config.post_timeout_cooldown_seconds,
-            lock_file_path=self._config.lock_file_path,
             clock=self._clock,
         )
         self._cache = DocumentAICache(
@@ -152,6 +149,10 @@ class DocumentAIService:
     @property
     def config(self) -> DocumentAIConfig:
         return self._config
+
+    @property
+    def state_store(self) -> CrossProcessStateStore:
+        return self._state_store
 
     def _record_metrics(self, result: DocumentAIResult, *, task_id: str | None = None) -> None:
         with self._metrics_lock:
@@ -207,15 +208,60 @@ class DocumentAIService:
             self._last_health_mono = now_mono
             return health
 
+        if force_probe:
+            allowed_probe, wait_rem = self._state_store.try_claim_health_probe_slot(
+                min_interval_seconds=self._config.health_probe_min_interval_seconds,
+            )
+            if not allowed_probe and self._last_health is not None:
+                return self._last_health
+            if not allowed_probe:
+                return DocumentAIHealth(
+                    reachable=False,
+                    healthy=False,
+                    provider=self._provider.provider_name,
+                    endpoint_configured=self._config.configured,
+                    expected_profile=self._config.profile.value,
+                    model_version=self._config.model_version,
+                    error=f"实时探活触发频率限制，请在 {wait_rem}s 后重试",
+                    checked_at=_utc_now_iso(),
+                )
+
         health = self._provider.health_check(timeout_seconds=self._config.health_timeout_seconds)
         self._last_health = health
         self._last_health_mono = now_mono
         return health
 
     def reset_circuit_breaker(self) -> dict[str, Any]:
-        self._cb.reset()
-        self._limiter.clear_busy_cooldown()
-        return self._cb.snapshot()
+        res = self._cb.reset()
+        return {
+            "circuitBreaker": self._cb.snapshot(),
+            "remoteBusyUncertain": bool(res.get("remoteBusyUncertain")),
+            "remoteBusyReason": str(res.get("remoteBusyReason") or ""),
+        }
+
+    def acknowledge_remote_idle(
+        self,
+        *,
+        operator: str,
+        reason: str,
+        evidence: str,
+        task_id: str = "",
+    ) -> dict[str, Any]:
+        clean_op = str(operator or "").strip()
+        clean_reason = str(reason or "").strip()
+        clean_evidence = str(evidence or "").strip()
+        if not clean_op:
+            raise ValueError("缺少管理员操作人标识")
+        if len(clean_reason) < 6:
+            raise ValueError("请填写至少 6 个字符的空闲确认原因")
+        if len(clean_evidence) < 8:
+            raise ValueError("请提供至少 8 个字符的远端空闲核验依据（如 status.sh / 日志 / ps 输出摘要）")
+        return self._state_store.acknowledge_remote_idle(
+            operator=clean_op,
+            reason=clean_reason,
+            evidence=clean_evidence,
+            task_id=str(task_id or "").strip(),
+        )
 
     def parse_page(
         self,
@@ -224,6 +270,7 @@ class DocumentAIService:
         is_sync_interactive: bool = True,
     ) -> DocumentAIResult:
         mode = self._config.effective_mode
+        contract_ok, contract_reason = self._config.contract_verification_status()
         req_id = request.request_id or f"DAI-{uuid.uuid4().hex[:10].upper()}"
         cfg_hash = self._config.config_hash
         content_sha = hashlib.sha256(request.image_bytes).hexdigest() if request.image_bytes else ""
@@ -257,7 +304,8 @@ class DocumentAIService:
                 degraded=(status in DEGRADED_STATUSES),
                 degrade_reason=status.value if status in DEGRADED_STATUSES else "",
                 error_message=safe_reason,
-                contract_verified=False,
+                contract_verified=contract_ok,
+                metadata={"contractReason": contract_reason},
             )
             self._record_metrics(res, task_id=request.task_id)
             return res
@@ -317,10 +365,18 @@ class DocumentAIService:
                     elapsed_ms=0.0,
                     cache_hit=True,
                     degraded=False,
-                    contract_verified=False,
+                    contract_verified=contract_ok,
+                    metadata={"contractReason": contract_reason},
                 )
                 self._record_metrics(res, task_id=request.task_id)
                 return res
+
+        snap = self._state_store.read_snapshot()
+        if snap.get("remoteBusyUncertain"):
+            return _make_degraded(
+                DocumentAIStatus.SERVER_BUSY,
+                f"远端模型服务处于忙碌未确认状态（Fail-Closed）：{snap.get('remoteBusyReason') or '前次超时/中断未确认完成'}",
+            )
 
         allowed, cb_state = self._cb.allow_request()
         if not allowed:
@@ -330,10 +386,22 @@ class DocumentAIService:
             )
 
         t0 = self._clock()
+        inf_timeout = self._config.inference_timeout_for(request.profile)
         try:
-            with self._limiter.acquire():
-                inf_timeout = self._config.inference_timeout_for(request.profile)
-                raw_response = self._provider.parse_page(request, timeout_seconds=inf_timeout)
+            with self._limiter.acquire(
+                request_id=req_id,
+                profile=request.profile.value,
+                inference_timeout_seconds=inf_timeout,
+            ):
+                try:
+                    raw_response = self._provider.parse_page(request, timeout_seconds=inf_timeout)
+                except PaddleTransportError as exc:
+                    if exc.remote_state_uncertain:
+                        self._limiter.mark_remote_busy_uncertain(
+                            request_id=req_id,
+                            reason=str(exc),
+                        )
+                    raise
         except LimiterRejection as exc:
             elapsed_ms = (self._clock() - t0) * 1000.0
             status_map = {
@@ -349,7 +417,6 @@ class DocumentAIService:
         except PaddleTransportError as exc:
             elapsed_ms = (self._clock() - t0) * 1000.0
             if exc.is_timeout:
-                self._limiter.mark_client_timeout()
                 self._cb.record_failure(f"timeout:{exc}")
                 return _make_degraded(DocumentAIStatus.AI_TIMEOUT, str(exc), elapsed_ms=elapsed_ms)
             if exc.status_code == 404:
@@ -413,7 +480,8 @@ class DocumentAIService:
             elapsed_ms=elapsed_ms,
             cache_hit=False,
             degraded=False,
-            contract_verified=False,
+            contract_verified=contract_ok,
+            metadata={"contractReason": contract_reason},
         )
         self._record_metrics(res, task_id=request.task_id)
         return res

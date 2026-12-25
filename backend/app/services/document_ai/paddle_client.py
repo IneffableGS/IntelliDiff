@@ -1,14 +1,4 @@
-"""HTTP client adapter for PaddleOCR-VL-1.8 & PP-OCRv5 offline REST API.
-
-Zero third-party dependencies required: uses stdlib `urllib.request` by default with
-an injectable transport callable for tests or optional httpx clients.
-
-Strict constraints enforced from the Kylin V10 4C8G deployment manual (v2.0.0):
-- Endpoints: GET /health, POST /ocr (lightweight), POST /layout-parsing (vl).
-- Base64-only payloads; remote URLs are strictly forbidden.
-- VL requests always pass `returnMarkdownImages: false` to avoid memory spikes.
-- Never attempts to restart or switch remote server profiles.
-"""
+"""Hardened HTTP client adapter for PaddleOCR-VL-1.8 & PP-OCRv5 offline REST API."""
 
 from __future__ import annotations
 
@@ -27,28 +17,55 @@ from app.services.document_ai.protocol import (
     DocumentAIProfile,
     DocumentAIRequest,
 )
-from app.services.document_ai.security import redact_document_ai_text
+from app.services.document_ai.security import (
+    InputValidationError,
+    redact_document_ai_text,
+    validate_target_url,
+)
 
 HttpTransport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, bytes]]
 
 
 class PaddleTransportError(RuntimeError):
-    """Normalized transport/HTTP error carrying timeout and status metadata."""
+    """Normalized transport/HTTP error carrying timeout, network-uncertain & status metadata."""
 
     def __init__(
         self,
         message: str,
         *,
         is_timeout: bool = False,
+        remote_state_uncertain: bool = False,
         status_code: int | None = None,
     ) -> None:
         super().__init__(message)
         self.is_timeout = is_timeout
+        self.remote_state_uncertain = remote_state_uncertain or is_timeout
         self.status_code = status_code
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strictly forbid HTTP 3xx redirects to prevent SSRF pivots."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise PaddleTransportError(
+            f"拦截非法 HTTP {code} 重定向（禁止重定向，防止 SSRF 绕过白名单）",
+            status_code=int(code),
+            remote_state_uncertain=False,
+        )
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _read_bounded(stream: Any, max_bytes: int) -> bytes:
+    data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise PaddleTransportError(
+            f"远端响应体积超过上限（>{max_bytes} B），已截断拒绝解析",
+            remote_state_uncertain=False,
+        )
+    return data
 
 
 def _default_urllib_transport(
@@ -61,9 +78,10 @@ def _default_urllib_transport(
     verify_ssl: bool = True,
     ca_bundle: str = "",
     bypass_proxy: bool = True,
+    max_response_bytes: int = 8 * 1024 * 1024,
 ) -> tuple[int, bytes]:
     req = urllib.request.Request(url=url, data=body, headers=headers, method=method)
-    handlers: list[Any] = []
+    handlers: list[Any] = [_NoRedirectHandler()]
     if bypass_proxy:
         handlers.append(urllib.request.ProxyHandler({}))
     if url.lower().startswith("https://"):
@@ -75,26 +93,55 @@ def _default_urllib_transport(
     opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read()
+            status = int(resp.status)
+            if 300 <= status < 400:
+                raise PaddleTransportError(
+                    f"拦截非法 HTTP {status} 重定向（SSRF 防护）",
+                    status_code=status,
+                    remote_state_uncertain=False,
+                )
+            return status, _read_bounded(resp, max_response_bytes)
+    except PaddleTransportError:
+        raise
     except urllib.error.HTTPError as exc:
+        code = int(exc.code)
+        if 300 <= code < 400:
+            raise PaddleTransportError(
+                f"拦截非法 HTTP {code} 重定向（SSRF 防护）",
+                status_code=code,
+                remote_state_uncertain=False,
+            ) from exc
         err_body = b""
         try:
-            err_body = exc.read()
+            err_body = exc.read(min(max_response_bytes, 65_536))
         except Exception:
             pass
-        return int(exc.code), err_body
+        return code, err_body
     except TimeoutError as exc:
-        raise PaddleTransportError(f"请求超时（{timeout:.1f}s）", is_timeout=True) from exc
+        raise PaddleTransportError(
+            f"请求超时（{timeout:.1f}s），远端可能仍在推理",
+            is_timeout=True,
+            remote_state_uncertain=True,
+        ) from exc
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
-        is_to = isinstance(reason, TimeoutError) or "timed out" in str(reason).lower()
+        r_low = str(reason).lower()
+        is_to = isinstance(reason, TimeoutError) or "timed out" in r_low
+        never_reached = any(
+            tok in r_low for tok in ("connection refused", "name or service not known", "nodename nor servname", "getaddrinfo")
+        )
         raise PaddleTransportError(
             f"网络请求失败：{reason}",
             is_timeout=is_to,
+            remote_state_uncertain=(not never_reached),
         ) from exc
     except OSError as exc:
         is_to = "timed out" in str(exc).lower()
-        raise PaddleTransportError(f"网络 I/O 异常：{exc}", is_timeout=is_to) from exc
+        raise PaddleTransportError(
+            f"网络 I/O 异常：{exc}",
+            is_timeout=is_to,
+            remote_state_uncertain=True,
+        ) from exc
 
 
 class PaddleDocumentAIProvider:
@@ -132,13 +179,32 @@ class PaddleDocumentAIProvider:
         payload: dict[str, Any] | None,
         timeout: float,
     ) -> tuple[int, bytes]:
-        if not self._config.configured:
-            raise PaddleTransportError("DOCUMENT_AI_BASE_URL 未配置")
-        url = f"{self._config.base_url.rstrip('/')}/{path.lstrip('/')}"
+        try:
+            safe_base = validate_target_url(
+                self._config.base_url,
+                allowed_hosts=self._config.allowed_hosts,
+            )
+        except InputValidationError as exc:
+            raise PaddleTransportError(str(exc), remote_state_uncertain=False) from exc
+
+        url = f"{safe_base}/{path.lstrip('/')}"
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         headers = self._headers(has_json_body=payload is not None)
         if self._transport is not None:
-            return self._transport(method, url, headers, body, timeout)
+            status_code, raw_bytes = self._transport(method, url, headers, body, timeout)
+            if 300 <= int(status_code) < 400:
+                raise PaddleTransportError(
+                    f"拦截非法 HTTP {status_code} 重定向（SSRF 防护）",
+                    status_code=int(status_code),
+                    remote_state_uncertain=False,
+                )
+            if len(raw_bytes) > self._config.max_response_bytes:
+                raise PaddleTransportError(
+                    f"远端响应体积 {len(raw_bytes)} B 超过上限 {self._config.max_response_bytes} B",
+                    remote_state_uncertain=False,
+                )
+            return int(status_code), raw_bytes
+
         return _default_urllib_transport(
             method,
             url,
@@ -148,6 +214,7 @@ class PaddleDocumentAIProvider:
             verify_ssl=self._config.verify_ssl,
             ca_bundle=self._config.ca_bundle,
             bypass_proxy=self._config.bypass_proxy,
+            max_response_bytes=self._config.max_response_bytes,
         )
 
     def health_check(self, *, timeout_seconds: float | None = None) -> DocumentAIHealth:
@@ -258,6 +325,7 @@ class PaddleDocumentAIProvider:
             raise PaddleTransportError(
                 f"远端路由 {route} 返回 404（可能与当前远端 ACTIVE_PROFILE 不匹配）",
                 status_code=404,
+                remote_state_uncertain=False,
             )
         if status_code >= 400:
             preview = redact_document_ai_text(
@@ -268,11 +336,20 @@ class PaddleDocumentAIProvider:
             raise PaddleTransportError(
                 f"远端文档解析返回 HTTP {status_code}: {preview}",
                 status_code=status_code,
+                remote_state_uncertain=False,
             )
         try:
             obj = json.loads(raw_bytes.decode("utf-8"))
         except Exception as exc:
-            raise PaddleTransportError(f"远端响应非合法 JSON：{exc}", status_code=status_code) from exc
+            raise PaddleTransportError(
+                f"远端响应非合法 JSON：{exc}",
+                status_code=status_code,
+                remote_state_uncertain=False,
+            ) from exc
         if not isinstance(obj, dict):
-            raise PaddleTransportError("远端响应顶层不是 JSON 对象", status_code=status_code)
+            raise PaddleTransportError(
+                "远端响应顶层不是 JSON 对象",
+                status_code=status_code,
+                remote_state_uncertain=False,
+            )
         return obj

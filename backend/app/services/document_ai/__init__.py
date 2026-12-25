@@ -1,6 +1,11 @@
-"""Unified Document AI adapter layer for PaddleOCR-VL-1.8 & PP-OCRv5 (extensible to future VLM/OCR)."""
+"""Unified Document AI adapter layer for PaddleOCR-VL-1.8 & PP-OCRv5."""
 
-from app.services.document_ai.config import DocumentAIConfig
+from app.services.document_ai.config import DocumentAIConfig, compute_contract_fingerprint
+from app.services.document_ai.orchestrator import (
+    atomic_merge_document_ai_section,
+    recover_interrupted_document_ai_jobs,
+    trigger_task_document_ai,
+)
 from app.services.document_ai.paddle_client import PaddleDocumentAIProvider, PaddleTransportError
 from app.services.document_ai.protocol import (
     DocumentAIHealth,
@@ -20,8 +25,10 @@ from app.services.document_ai.service import (
     reset_document_ai_service,
     select_difficult_pages,
 )
+from app.services.document_ai.state_store import CrossProcessStateStore
 
 __all__ = [
+    "CrossProcessStateStore",
     "DocumentAIConfig",
     "DocumentAIHealth",
     "DocumentAIMode",
@@ -36,7 +43,11 @@ __all__ = [
     "PaddleTransportError",
     "TableBlock",
     "TextBlock",
+    "atomic_merge_document_ai_section",
+    "compute_contract_fingerprint",
     "get_document_ai_service",
+    "recover_interrupted_document_ai_jobs",
     "reset_document_ai_service",
     "select_difficult_pages",
+    "trigger_task_document_ai",
 ]
