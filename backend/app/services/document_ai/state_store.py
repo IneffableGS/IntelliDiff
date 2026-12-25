@@ -1,13 +1,5 @@
-"""Atomic cross-process shared state store with strict Fail-Closed corruption & storage governance.
-
-P0-1 & P1-2 guarantees:
-- Distinguishes verified first initialization (neither state file nor `.initialized` marker exists)
-  from post-init state file loss, JSON corruption, schema corruption, or OS permission/read errors.
-- NEVER silently resets corrupted/unreadable/missing-after-init state to idle: immediately enters
-  Fail-Closed `stateIntegrityError` + `remoteBusyUncertain=True`, blocking all new remote inference
-  until an administrator verifies the remote host and explicitly runs `ack-idle`.
-- NEVER silently falls back to `/tmp` when the configured persistent state directory is unwritable.
-- Protected by POSIX `fcntl.flock`, `0o700` dir / `0o600` file permissions, `fsync` + `os.replace`.
+"""Atomic cross-process shared state store with strict Fail-Closed governance,
+atomic queue admission (P0-2), long-inference lease heartbeat (P0-4), and bounded pruning (P1-2).
 """
 
 from __future__ import annotations
@@ -17,9 +9,12 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
+
+_TERMINAL_JOB_STATUSES = frozenset({"COMPLETED", "PARTIAL", "DEGRADED", "FAILED", "CANCELLED", "INTERRUPTED"})
+_ACTIVE_JOB_STATUSES = frozenset({"PENDING_DB", "QUEUED", "RUNNING"})
 
 
 class StateStoreFailClosedError(RuntimeError):
@@ -30,8 +25,22 @@ class StateStoreFailClosedError(RuntimeError):
         self.code = code
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return _utc_now().isoformat().replace("+00:00", "Z")
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def _pid_alive(pid: int | None) -> bool:
@@ -52,7 +61,7 @@ def _pid_alive(pid: int | None) -> bool:
 
 def _default_state() -> dict[str, Any]:
     return {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "initialized": True,
         "inFlight": None,
         "remoteBusyUncertain": False,
@@ -88,6 +97,45 @@ def _fail_closed_snapshot(code: str, reason: str) -> dict[str, Any]:
     st["remoteBusyReason"] = reason[:300]
     st["stateIntegrityError"] = f"{code}: {reason}"[:360]
     return st
+
+
+def prune_terminal_jobs(
+    state: dict[str, Any],
+    *,
+    max_terminal: int = 50,
+    ttl_hours: float = 72.0,
+) -> int:
+    """P1-2: Enforce bounded terminal job retention by both count and age."""
+    jobs = state.get("persistentJobs")
+    if not isinstance(jobs, dict):
+        return 0
+    now = _utc_now()
+    cutoff = now - timedelta(hours=max(1.0, float(ttl_hours)))
+    removed = 0
+
+    expired_ids: list[str] = []
+    terminal_ids: list[str] = []
+    for jid, rec in jobs.items():
+        if not isinstance(rec, dict):
+            expired_ids.append(str(jid))
+            continue
+        if rec.get("status") in _TERMINAL_JOB_STATUSES:
+            ts = _parse_iso_utc(rec.get("finishedAt") or rec.get("updatedAt"))
+            if ts is not None and ts < cutoff:
+                expired_ids.append(str(jid))
+            else:
+                terminal_ids.append(str(jid))
+    for jid in expired_ids:
+        jobs.pop(jid, None)
+        removed += 1
+
+    cap = max(1, int(max_terminal))
+    if len(terminal_ids) > cap:
+        terminal_ids.sort(key=lambda jid: str((jobs.get(jid) or {}).get("updatedAt") or ""))
+        for old_id in terminal_ids[: len(terminal_ids) - cap]:
+            jobs.pop(old_id, None)
+            removed += 1
+    return removed
 
 
 class CrossProcessStateStore:
@@ -330,6 +378,24 @@ class CrossProcessStateStore:
         except StateStoreFailClosedError as exc:
             return False, "state_store_error", str(exc)
 
+    def renew_in_flight_lease(self, *, request_id: str, extend_seconds: float) -> bool:
+        """P0-4: Extend active `inFlight.expiresAtEpoch` while a healthy worker awaits long VL inference."""
+        try:
+            def _op(state: dict[str, Any]) -> bool:
+                cur = state.get("inFlight")
+                if not isinstance(cur, dict):
+                    return False
+                if str(cur.get("requestId") or "") != request_id or cur.get("pid") != os.getpid():
+                    return False
+                now_ep = self._epoch_clock()
+                cur["expiresAtEpoch"] = max(float(cur.get("expiresAtEpoch") or 0.0), now_ep + max(30.0, float(extend_seconds)))
+                cur["heartbeatAt"] = _utc_now_iso()
+                return True
+
+            return bool(self.mutate(_op))
+        except StateStoreFailClosedError:
+            return False
+
     def release_in_flight(
         self,
         *,
@@ -354,6 +420,55 @@ class CrossProcessStateStore:
             self.mutate(_op)
         except StateStoreFailClosedError:
             pass
+
+    def atomic_reserve_job_slot(
+        self,
+        *,
+        job_entry: dict[str, Any],
+        max_active_jobs: int,
+    ) -> tuple[bool, str, str, dict[str, Any] | None]:
+        """P0-1 + P0-2: Atomically check Fail-Closed state, global capacity & per-task dedup, then reserve PENDING_DB."""
+        try:
+            def _op(state: dict[str, Any]) -> tuple[bool, str, str, dict[str, Any] | None]:
+                if state.get("remoteBusyUncertain"):
+                    reason = str(state.get("remoteBusyReason") or "远端模型服务状态未知")
+                    state["queue"]["rejectedServerBusy"] = int(state["queue"].get("rejectedServerBusy") or 0) + 1
+                    return False, "server_busy", f"远端模型服务处于忙碌未确认状态（Fail-Closed）：{reason}", None
+
+                jobs = state.setdefault("persistentJobs", {})
+                task_id = str(job_entry["taskId"])
+                active_count = 0
+                for existing in jobs.values():
+                    if not isinstance(existing, dict):
+                        continue
+                    if existing.get("status") in _ACTIVE_JOB_STATUSES:
+                        active_count += 1
+                        if str(existing.get("taskId") or "") == task_id:
+                            return (
+                                False,
+                                "already_running",
+                                f"该对比任务已有进行中的 Document AI 辅助任务（{existing.get('jobId')}）",
+                                existing,
+                            )
+                if active_count >= max(1, int(max_active_jobs)):
+                    state["queue"]["rejectedQueueFull"] = int(state["queue"].get("rejectedQueueFull") or 0) + 1
+                    return (
+                        False,
+                        "queue_full",
+                        f"全局 Document AI 持久化队列已满（{active_count}/{max_active_jobs}），已快速降级",
+                        None,
+                    )
+
+                reserved = dict(job_entry)
+                reserved["status"] = "PENDING_DB"
+                reserved["reservedByPid"] = os.getpid()
+                reserved["updatedAt"] = _utc_now_iso()
+                jobs[str(reserved["jobId"])] = reserved
+                return True, "reserved", "", reserved
+
+            return self.mutate(_op)
+        except StateStoreFailClosedError as exc:
+            return False, "state_store_error", str(exc), None
 
     def acknowledge_remote_idle(
         self,
