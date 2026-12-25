@@ -386,6 +386,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.debug("compare worker prewarm skipped", exc_info=True)
 
+        try:
+            from app.services.document_ai import (
+                get_document_ai_dispatcher,
+                recover_interrupted_document_ai_jobs,
+            )
+
+            with OrmSession(engine) as session:
+                recover_interrupted_document_ai_jobs(session)
+            get_document_ai_dispatcher().start(
+                session_factory=_app.state.session_factory,
+                pdf_compare_dir=Path(resolved.pdf_compare_dir),
+            )
+        except Exception:
+            logger.warning("document_ai startup recovery/dispatcher skipped", exc_info=True)
+
         yield
 
         try:
@@ -395,6 +410,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stop_scheduler(_app)
         except Exception:
             pass
+        try:
+            from app.services.document_ai import get_document_ai_dispatcher
+
+            get_document_ai_dispatcher().stop(timeout=5.0)
+        except Exception:
+            logger.debug("document_ai dispatcher stop skipped", exc_info=True)
         try:
             from app.services.pdf_compare_store import shutdown_compare_workers
 
