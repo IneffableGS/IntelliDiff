@@ -1151,6 +1151,49 @@ def _name(raw: str) -> str:
     return name[:300]
 
 
+def _maybe_auto_trigger_document_ai(
+    session: Session,
+    session_factory: Any,
+    settings: Settings,
+    *,
+    task_id: str,
+    is_batch: bool = False,
+) -> None:
+    """Auto-trigger Document AI difficult-page review after a deterministic PDF compare succeeds.
+
+    Strict safety invariants:
+    - OFF mode executes ZERO external calls and ZERO extra DB writes.
+    - Batch tasks (`is_batch=True`) are blocked unless `DOCUMENT_AI_BATCH_ALLOWED=true`.
+    - Exceptions are fully isolated so deterministic comparison results are NEVER impacted.
+    """
+    try:
+        from app.services.document_ai import (
+            DocumentAIMode,
+            get_document_ai_service,
+            trigger_task_document_ai,
+        )
+
+        svc = get_document_ai_service()
+        if svc.config.effective_mode == DocumentAIMode.OFF:
+            return
+        if not svc.config.auto_trigger_on_pdf_complete:
+            return
+        trigger_task_document_ai(
+            session,
+            session_factory,
+            task_id=task_id,
+            pdf_compare_dir=Path(settings.pdf_compare_dir),
+            operator="auto_hook",
+            trigger="auto",
+            side="both",
+            is_batch=bool(is_batch),
+            async_mode=True,
+            service=svc,
+        )
+    except Exception:
+        pass
+
+
 def run_task(
     session: Session,
     settings: Settings,
@@ -1161,6 +1204,7 @@ def run_task(
     new_bytes: bytes,
     document_type: str | None = None,
     llm_enabled: bool | None = None,
+    is_batch: bool = False,
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1272,6 +1316,18 @@ def run_task(
     except Exception:
         pass
     session.flush()
+    if next_status == "succeeded":
+        from sqlalchemy.orm import sessionmaker as _sm
+
+        bind = session.get_bind()
+        if bind is not None:
+            _maybe_auto_trigger_document_ai(
+                session,
+                _sm(bind=bind, autoflush=False, autocommit=False, expire_on_commit=False),
+                settings,
+                task_id=task_id,
+                is_batch=is_batch,
+            )
     return _public(row)
 
 
@@ -1483,6 +1539,7 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
         new_name = row.new_file_name
         queued_doc_type = (row.result_json or {}).get("requestedDocumentType")
         queued_llm_enabled = (row.result_json or {}).get("requestedLlmEnabled")
+        queued_is_batch = bool((row.result_json or {}).get("requestedIsBatch", False))
         from app.services.workbench_settings import get_llm_assist_config
 
         llm_cfg = get_llm_assist_config(session, settings)
@@ -1571,6 +1628,14 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
         except Exception:
             pass
         session.commit()
+        if next_status == "succeeded":
+            _maybe_auto_trigger_document_ai(
+                session,
+                factory,
+                settings,
+                task_id=task_id,
+                is_batch=queued_is_batch,
+            )
     _clear_cancelled(task_id)
 
 
@@ -1585,6 +1650,7 @@ def enqueue_task(
     new_bytes: bytes,
     document_type: str | None = None,
     llm_enabled: bool | None = None,
+    is_batch: bool = False,
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1609,6 +1675,7 @@ def enqueue_task(
         "status": "queued",
         "requestedDocumentType": document_type,
         "requestedLlmEnabled": llm_enabled,
+        "requestedIsBatch": bool(is_batch),
         "verdict": "无法判定",
         "statement": "比对任务排队执行中...",
         "oldFile": {"name": safe_old, "size": len(old_bytes), "sha256": "", "pageCount": 0, "pdfVersion": ""},
