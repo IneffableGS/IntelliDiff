@@ -23,7 +23,14 @@
 #### 2. 全量验证与 A–F 受控消融实测
 - **后端全量回归（`pytest backend/tests`）**：**`619 passed, 4 skipped, 0 failed`**（5m 06s，含新增 11 项 V2 专项测试、既有 27 项 Document AI 测试、119 路由 OpenAPI 快照与 4 角色 RBAC/CSRF 矩阵）。
 - **前端检查与构建（`npm run check`）**：`tsc --noEmit` 0 错误、**`117/117`** 单测通过（含 `u1DesignGovernance.test.ts`）、`vite build` 通过。
-- **A–F 受控消融实验（`SIMULATED_MOCK`，`scripts/benchmark_document_ai_v2.py --profile lightweight`）**：A 组 OFF 模式 `0` 次外调；相对改造前 B 组基线（`10` 次整页双侧调用、`21,762,000 px`），F 组（全量 V2 + 重启后 L2 缓存命中）降至 **`4` 次调用（-60.0%）**、**`3,089,789 px`（-85.8%）**，全部 6 组权威确定性裁决/差异/核心字段 100% 不变。明确标注 `isRealModelEvidence=false`，真实内网模型整页 vs ROI 性能与业务价值验收（`IV-V2-01 ~ IV-V2-05`）标记 **`DEFERRED`**，停靠于内网验收门禁。
+- **A–F 受控消融实验（`SIMULATED_MOCK`，`scripts/benchmark_document_ai_v2.py`）**：
+  - `lightweight` 档位：A 组 OFF 模式 `0` 次外调；相对改造前 B 组基线（`10` 次整页双侧调用、`21,762,000 px`），F 组降至 **`4` 次调用（-60.0%）**、**`3,089,789 px`（-85.8%）**；
+  - `vl` 异步档位：A 组 OFF 模式 `0` 次外调；相对改造前 B 组基线（`7` 次调用、`15,233,400 px`），F 组降至 **`2` 次调用（-71.43%）**、**`2,759,156 px`（-81.89%）**，常规 OCR 绝不误升 VL；
+  - 全部实验权威确定性裁决/差异/核心字段 100% 不变，严格标注 `isRealModelEvidence=false`。
+
+#### 3. 独立事实审计、7 项残余缺陷收敛与内网实机验收体系建设
+- **残余缺陷收敛（`AUD-V2-01` ~ `AUD-V2-06`）**：独立逐行审计并修复 7 项经代码实证的 P0/P1 隐患——否定/极性词上下文与 200 DPI 保护、缺失侧页面元数据时 Fail-Closed 禁止错误信任单侧及消除重复伪插页对齐、横版宽页 ROI 取消竖版预截断并统一整页/ROI 返回 `pdf_points_top_left_v1` 坐标系、`renew_in_flight_lease()` 同步原子续租 `singleFlight` 领导者租约、`remoteInvoked` 精准远端调用计数与 `requestBuildMs` 实测、L2 SQLite `-wal`/`-shm` `0600` 加固与 `PRAGMA wal_checkpoint(TRUNCATE)`、以及异步 VL 消融跑通（新增 6 项专项回归测试，Document AI 4 套件共 **44/44 PASS**）。
+- **内网实机验收与瓶颈归因工具链**：升级 [`scripts/verify_document_ai_intranet.py`](scripts/verify_document_ai_intranet.py)（支持多区域面积对照、DPI 扫描、单双侧对照、冷/热/重启 L2 缓存验证、Linux `/proc` + cgroup v1/v2 + CPU 亲和性资源采集与 `<5` 样本禁虚构 P50/P95 护栏），新增只读瓶颈诊断脚本 [`scripts/profile_paddle_cpu_bottleneck.sh`](scripts/profile_paddle_cpu_bottleneck.sh)，沉淀 [`docs/PADDLE_CPU_BOTTLENECK_RESEARCH.md`](docs/PADDLE_CPU_BOTTLENECK_RESEARCH.md) 与 [`docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md`](docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md)（18 场景真实业务矩阵、双人盲标 GT 规范、麒麟 V10 逐条实操命令与 `IV-V2-01 ~ IV-V2-05` 采集模板，均标注 `DEFERRED` 停靠于内网验收门禁）。
 
 ---
 

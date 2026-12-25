@@ -460,8 +460,9 @@
 - **分类 / 严重度 / 模块**：Document AI 性能与准确性 ｜ **P0** ｜ `backend/app/services/document_ai/{orchestrator,cache,persistent_cache,roi_renderer,router_v2,single_flight,service}.py`
 - **环境、触发条件与现象**：(1) 8C16G 无 Swap 纯 CPU 内网模型机（`10.154.0.54`）实测 VL 单行图 `52.12s`、复杂整页 `~1560s`（30 线程仅 1 线程满载，整机空闲 ~87%），而 V1 仍以 150 DPI 整页同页码循环双侧调用且无跨进程缓存与在途合并；(2) 旧 `DocumentAICache` 直接缓存携带首次任务 `page_no` 的 `PageParseEvidence`，跨任务命中时返回错误页码；(3) 消融实测暴露 `router_v2.assess_side_evidence()` 误将双侧共享差异上的 `evidence.hasOcrSource` 归因到已明确为干净原生文本的基准侧，导致单侧优化失效；(4) `DocumentAIService` 注入自定义单调 `clock` 时若未传递 `epoch_clock`，L2 持久化缓存沿用系统 `time.time()` 导致 TTL 模拟时钟漂移。
 - **解决方案**：(1) 落地 `roi_renderer.py`（上下文保护裁剪、CropBox/旋转处理、内容感知自适应 DPI、逆坐标映射与 ROI vs 整页成本决策）及 `router_v2.py`（L0–L5 路由、真实 `pageMatches` 对齐与左右侧独立证据评估，干净原生侧绝不被对侧 `hasOcrSource` 污染）；(2) 建设 L1 内存 + L2 SQLite WAL `PersistentEvidenceCache`，以页码/任务中性格式持久化并在命中时重绑定 `target_page_no` 与 ROI 坐标，附 SHA-256 完整性校验与命名空间隔离；(3) 落地跨进程 `CrossProcessSingleFlight` 与区域级渐进式落盘/断点续跑；(4) 保留 `DOCUMENT_AI_PERF_OPT_ENABLED=false` 一键回退至 V1。
-- **关联变更与文档**：`feat/document-ai-performance-optimization`、`docs/DOCUMENT_AI_PERF_V2_REPORT.md`、`backend/tests/test_document_ai_perf_v2.py`。
-- **验证证据与状态**：`[已修复·待内网核验]` — V2 专项 11/11、Document AI 原有 27/27、OpenAPI/RBAC 契约与 A–F 消融（`SIMULATED_MOCK`）全通；真实内网模型性能验收（`IV-V2-01 ~ IV-V2-05`）仍为 `DEFERRED`。
+- **关联变更与文档**：`feat/document-ai-performance-optimization`、`docs/DOCUMENT_AI_PERF_V2_REPORT.md`、`docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md`、`docs/PADDLE_CPU_BOTTLENECK_RESEARCH.md`、`backend/tests/test_document_ai_perf_v2.py`。
+- **独立复审演进（2026-12-26 第二轮）**：独立代码审计进一步检出并修复 7 项残余缺陷（`AUD-V2-01` 否定词/极性词补入敏感上下文与高 DPI 保护；`AUD-V2-02`/`02b` 缺失 `oldPages`/`newPages` 元数据时禁止假定干净原生侧跳过单侧，并消除单侧 `uninspectedRegions` 对已对齐页生成重复伪插页；`AUD-V2-03` 规划期取消竖版 A4 预截断保护横版宽页 ROI 并统一整页/ROI 返回 `pdf_points_top_left_v1` 坐标系；`AUD-V2-04` `renew_in_flight_lease` 原子续租匹配 `singleFlight` 领导者租约；`AUD-V2-05` 精确以 `metadata["remoteInvoked"]` 计数远端调用、实测 `requestBuildMs`、加固 L2 SQLite `-wal`/`-shm` 为 `0600` 并于清理时 `PRAGMA wal_checkpoint(TRUNCATE)`；`AUD-V2-06` 消融运行器走异步持久化队列完成 VL 双档位验证）。
+- **验证证据与状态**：`[已修复·待内网核验]` — V2 专项 17/17、Document AI 原有 27/27（共 44/44）、全量回归、OpenAPI/RBAC 契约与 `lightweight`/`vl` 双档位 A–F 消融（`SIMULATED_MOCK`）全通；真实内网模型性能验收（`IV-V2-01 ~ IV-V2-05`）仍为 `DEFERRED`。
 - **来源与可信度**：独立代码审计 + 实测消融与跨进程并发回归 ｜ **A 级（本地机制与并发实测），内网实机 DEFERRED** ｜ v3.1+。
 
 ---
