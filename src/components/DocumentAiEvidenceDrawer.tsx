@@ -84,7 +84,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
   }, [fetchTaskOverlay, isJobActive, taskId]);
 
   const triggerRun = useCallback(
-    async (pages?: number[]) => {
+    async (pages?: number[], resume = true) => {
       if (!taskId) return;
       setSubmitting(true);
       setActionErr(null);
@@ -104,6 +104,8 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
           body: JSON.stringify({
             pages: pages && pages.length > 0 ? pages : undefined,
             side,
+            strategy: 'auto',
+            resume,
             async: true,
           }),
         });
@@ -115,7 +117,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
           setExpanded(true);
           setActionMsg(
             data.data.accepted
-              ? `已提交辅助解析任务（状态：${data.data.status || 'QUEUED'}），完成后自动更新证据。`
+              ? `已提交辅助解析任务（状态：${data.data.status || 'QUEUED'}），区域完成后将渐进式落盘更新。`
               : data.data.message || `未触发（${data.data.status || 'skipped'}）`
           );
         } else {
@@ -157,6 +159,19 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
   const results = overlay?.results || [];
   const okCount = overlay?.okCount ?? results.filter((r) => r.ok).length;
   const degradedCount = overlay?.degradedCount ?? results.filter((r) => r.degraded).length;
+  const totalUnits = overlay?.job?.totalUnits ?? results.length;
+  const completedUnits = overlay?.job?.completedUnits ?? okCount + degradedCount;
+  const canResume = !isJobActive && (jobStatus === 'INTERRUPTED' || jobStatus === 'PARTIAL');
+  const costAttr = overlay?.telemetry?.costAttribution;
+  const timingSep = overlay?.telemetry?.timingSeparation;
+
+  const formatScopeBadge = (scope?: string) => {
+    if (!scope || scope === 'full_page') return '整页';
+    if (scope === 'table_region') return '表格 ROI';
+    if (scope === 'expanded_context') return '字段上下文 ROI';
+    if (scope === 'single_line') return '单行 ROI';
+    return '局部 ROI';
+  };
 
   return (
     <section className="glass-panel rounded-none border border-border-subtle" aria-label="Document AI 辅助复核证据">
@@ -183,7 +198,10 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
             </span>
           )}
           <span className="wb-meta wb-num text-[12px]">
+            {totalUnits > 0 ? `区域 ${completedUnits}/${totalUnits} · ` : ''}
             成功 {okCount} · 降级 {degradedCount}
+            {costAttr && costAttr.cacheHits > 0 ? ` · 缓存命中 ${costAttr.cacheHits}` : ''}
+            {costAttr && costAttr.singleFlightCoalesced > 0 ? ` · 在途合并 ${costAttr.singleFlightCoalesced}` : ''}
           </span>
         </button>
 
@@ -195,7 +213,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
               onChange={(e) => setSide(e.target.value as 'both' | 'old' | 'new')}
               className="wb-input h-8 px-2 text-[12px] bg-white"
             >
-              <option value="both">双侧（基准+目标）</option>
+              <option value="both">智能单/双侧</option>
               <option value="old">仅基准文档 (old)</option>
               <option value="new">仅目标文档 (new)</option>
             </select>
@@ -203,21 +221,33 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
               <button
                 type="button"
                 disabled={submitting || isJobActive}
-                onClick={() => void triggerRun([currentPage])}
+                onClick={() => void triggerRun([currentPage], true)}
                 className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
               >
                 {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
                 <span>复核第 {currentPage} 页</span>
               </button>
             )}
+            {canResume && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void triggerRun(undefined, true)}
+                className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+                title="跳过已完成区域，仅续跑未完成区域"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>断点续跑</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={submitting || isJobActive}
-              onClick={() => void triggerRun(undefined)}
+              onClick={() => void triggerRun(undefined, true)}
               className="wb-btn-primary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
             >
               {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-              <span>智能筛选困难页复核</span>
+              <span>智能筛选困难区域复核</span>
             </button>
             {isJobActive && (
               <button
@@ -268,6 +298,40 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
             </div>
           )}
 
+          {costAttr && (
+            <div className="wb-hairline-grid grid grid-cols-2 md:grid-cols-4 text-[12px]">
+              <div className="wb-hairline-cell px-3 py-2">
+                <div className="wb-meta">远端模型调用</div>
+                <div className="font-semibold wb-num text-ink-900">
+                  实际 {costAttr.actualRemoteCalls} / 计划 {costAttr.plannedCalls}
+                  {costAttr.plannedNaiveCalls > costAttr.plannedCalls
+                    ? `（原双侧 ${costAttr.plannedNaiveCalls}）`
+                    : ''}
+                </div>
+              </div>
+              <div className="wb-hairline-cell px-3 py-2">
+                <div className="wb-meta">ROI 与像素缩减</div>
+                <div className="font-semibold wb-num text-ink-900">
+                  ROI {costAttr.roiCalls} · 整页 {costAttr.fullPageCalls} · 像素降 {costAttr.inputPixelReductionPct}%
+                </div>
+              </div>
+              <div className="wb-hairline-cell px-3 py-2">
+                <div className="wb-meta">复用与合并</div>
+                <div className="font-semibold wb-num text-ink-900">
+                  缓存 {costAttr.cacheHits}（L1:{costAttr.l1CacheHits}/L2:{costAttr.l2CacheHits}）· 合并 {costAttr.singleFlightCoalesced}
+                  {costAttr.checkpointResumedUnits > 0 ? ` · 断点 ${costAttr.checkpointResumedUnits}` : ''}
+                </div>
+              </div>
+              <div className="wb-hairline-cell px-3 py-2">
+                <div className="wb-meta">单侧优化与耗时</div>
+                <div className="font-semibold wb-num text-ink-900">
+                  单侧 {costAttr.singleSideCalls} / 双侧 {costAttr.dualSideCalls}
+                  {timingSep ? ` · ${Math.round(timingSep.taskExtraElapsedMs)} ms` : ''}
+                </div>
+              </div>
+            </div>
+          )}
+
           {results.length === 0 ? (
             <div className="wb-glass-well p-4 text-center text-[12.5px] text-ink-600">
               {isJobActive
@@ -286,14 +350,27 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                       <span className="wb-badge wb-mono">
                         {item.side === 'old' ? '基准文档 (old)' : item.side === 'new' ? '目标文档 (new)' : '页面'}
                         {item.pageNo ? ` · P${item.pageNo}` : ''}
+                        {item.counterpartPageNo && item.counterpartPageNo !== item.pageNo
+                          ? ` ↔ P${item.counterpartPageNo}`
+                          : ''}
                       </span>
+                      <span className="wb-badge">{formatScopeBadge(item.coverageScope)}</span>
+                      {item.singleSideSelected && <span className="wb-badge wb-badge-brand">单侧</span>}
+                      {item.resumedFromCheckpoint && <span className="wb-badge wb-badge-success">断点复用</span>}
+                      {item.coalesced && <span className="wb-badge wb-badge-success">在途合并</span>}
                       <span className={`wb-badge ${item.ok ? 'wb-badge-success' : 'wb-badge-warning'}`}>
                         {item.status}
                       </span>
                       <span className="wb-mono text-ink-500">{item.profile}</span>
                     </div>
                     <div className="wb-mono text-[12px] text-ink-500">
-                      {Math.round(item.elapsedMs)} ms{item.cacheHit ? ' · CACHE' : ''} · {item.requestId}
+                      {Math.round(item.elapsedMs)} ms
+                      {item.cacheHit ? ` · ${String(item.cacheTier || 'CACHE').toUpperCase()}` : ''}
+                      {item.regionRender && !item.regionRender.isFullPage
+                        ? ` · ${item.regionRender.widthPx}×${item.regionRender.heightPx} (${item.regionRender.dpi}DPI)`
+                        : ''}
+                      {' · '}
+                      {item.requestId}
                     </div>
                   </div>
 

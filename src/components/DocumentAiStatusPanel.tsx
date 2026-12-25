@@ -34,6 +34,7 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [probing, setProbing] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
   const [acking, setAcking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -89,6 +90,28 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
     }
   }, [fetchStatus]);
 
+  const handleClearCache = useCallback(async () => {
+    setClearingCache(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const { response, data } = await apiJson<{
+        data?: { removedEntries?: number };
+        error?: { message?: string };
+      }>('/api/v1/document-ai/cache/clear', { method: 'POST' });
+      if (response.ok) {
+        setNotice(`已清理 L1/L2 证据缓存（移除 ${data?.data?.removedEntries ?? 0} 条记录）并写入审计日志。`);
+        await fetchStatus(false);
+      } else {
+        setError(data?.error?.message || `清理缓存失败 (HTTP ${response.status})`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清理缓存请求异常');
+    } finally {
+      setClearingCache(false);
+    }
+  }, [fetchStatus]);
+
   const handleAckRemoteIdle = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
@@ -134,7 +157,10 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
   const health = snapshot?.health;
   const cb = snapshot?.circuitBreaker;
   const limiter = snapshot?.limiter;
+  const cache = snapshot?.cache;
+  const sf = snapshot?.singleFlight;
   const obs = snapshot?.observability;
+  const telTotals = obs?.telemetry?.totals;
   const contract = cfg?.contractVerification;
   const needsIdleAck = Boolean(limiter?.remoteBusyUncertain || limiter?.stateIntegrityError);
 
@@ -190,6 +216,17 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
             >
               {resetting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
               <span>重置熔断器</span>
+            </button>
+          )}
+          {canAdmin && ((cache?.entries ?? 0) > 0 || (cache?.l2Entries ?? 0) > 0) && (
+            <button
+              type="button"
+              onClick={() => void handleClearCache()}
+              disabled={clearingCache}
+              className="wb-btn-secondary h-9 px-3 text-[13px] inline-flex items-center gap-1.5"
+            >
+              {clearingCache ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+              <span>清空证据缓存</span>
             </button>
           )}
         </div>
@@ -263,13 +300,18 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
         </div>
 
         <div className="wb-hairline-cell p-4 space-y-1.5">
-          <div className="wb-meta">调用观测与缓存命中</div>
+          <div className="wb-meta">调用观测、持久化缓存与在途合并</div>
           <div className="text-[14px] font-semibold text-ink-900 wb-num">
             {obs?.totalCalls ?? 0} 次调用 · 成功率 {obs?.successRatePct != null ? `${obs.successRatePct}%` : '—'}
           </div>
           <div className="wb-meta wb-mono text-[12px]">
-            P50 {obs?.latencyMs?.p50 != null ? `${obs.latencyMs.p50}ms` : '—'} · 缓存命中 {obs?.cache?.hitRatePct ?? 0}%
+            L1/L2 缓存 {cache?.entries ?? 0}/{cache?.l2Entries ?? 0}（命中 {cache?.hitRatePct ?? 0}%）· 合并 {sf?.coalescedSuccess ?? 0}
           </div>
+          {telTotals && telTotals.plannedCalls > 0 && (
+            <div className="wb-meta wb-mono text-[12px]">
+              ROI 占比 {Math.round((telTotals.roiCalls / Math.max(1, telTotals.plannedCalls)) * 100)}% · 像素降 {telTotals.inputPixelReductionPct}%
+            </div>
+          )}
         </div>
       </div>
 
