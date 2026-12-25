@@ -69,7 +69,8 @@
 | `EK-AI-02` | 内网 AI 基座 HTTP `401`（`urllib` Header 改写 + `appId` 拒收） | OCR 与 AI | P0 | 2026-12-15 | 是（2 轮） | `[已缓解·待内网核验]` | A 级 |
 | `EK-AI-03` | AI 基座 `code=400` 参模失配与「AI 调用情况」面板长期空白 | OCR 与 AI | P1 | 2026-12-10 | 是（3 轮） | `[已修复·待内网核验]` | A 级 |
 | `EK-AI-04` | 早期 AI 外发面失控（硬编码凭证/整页传图）与 Matrix-Only 收敛 | OCR 与 AI | P0 | 2026-11-25 | 否 | `[已修复并验证]` | A 级 |
-| `EK-AI-05` | Document AI 跨平台 `os.kill(pid,0)` 误杀控制台、日志事务污染与批量隔离绕过 | OCR 与 AI | P0 | 2026-12-25 | 否 | `[已修复·待内网核验]` | A 级 |
+| `EK-AI-05` | Document AI 跨平台 `os.kill(pid,0)` 误杀控制台、日志事务污染与批量隔离绕过 | OCR 与 AI | P0 | 2026-12-25 | 否 | `[已合入主干·默认关闭·待内网核验]` | A 级 |
+| `EK-AI-06` | Phase 4 Benchmark 真值泄漏、溯源防伪与独立工具包隔离缺陷（独立封存分支） | 评估与治理 | P0 | 2026-12-25 | 否 | `[独立封存·已验证·真机 DEFERRED]` | A 级 |
 | `EK-DEP-01` | 麒麟 V10 `pidfd_open ENOSYS`、8011 端口冲突与 `200/CHDIR` | 部署与运维 | P0 | 2026-12-11 | 是（2 轮） | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-02` | Oracle 11.2 `DPY-3010` 与离线 Thick 缺 `libnsl.so.1` / 升级错序 | 部署与运维 | P0 | 2026-12-11 | 否 | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-03` | 离线打包清单漂移、`glibc >= 2.27` 门槛与 `/civs → /idiff` 迁移坑 | 部署与运维 | P1 | 2026-12-07 | 是（3 轮） | `[已修复·待合入]` | A 级 |
@@ -442,9 +443,16 @@
 - **分类 / 严重度 / 模块**：跨平台进程治理、事务隔离与安全边界 ｜ **P0** ｜ `document_ai/state_store.py`、`document_ai/orchestrator.py`、`document_ai/config.py`、`api/v1/document_ai.py`、`src/App.tsx`、`test_ai_matrix_boundary.py`
 - **环境、触发条件与现象**：(1) Windows 下 `os.kill(pid, 0)` 调用 Win32 `GenerateConsoleCtrlEvent(CTRL_C_EVENT, pid)` 直接中断父控制台进程组，且 `state_store.py` 缺少 Windows 跨进程文件锁；(2) `orchestrator.py` 中 `_persist_ai_invocation_best_effort()` 吞掉异常后外层继续执行 `sess.commit()`，在 SQLAlchemy 环境下触发 `PendingRollbackError` 致已完成推理被标 `FAILED`；(3) `POST /api/v1/document-ai/tasks/{task_id}/run` 硬编码 `is_batch=False` 未核查 `BatchJobItemRow`，存在人工接口绕过批量隔离风险；(4) `test_document_ai_integration.py` 未隔离 `state_file_path` 污染仓库 `.data/document_ai/`；(5) `App.tsx` 历史恢复分支（`/compare/pdf?taskId=...`）未挂载 `<DocumentAiEvidenceDrawer>` 且默认未按角色门控 `canTriggerDocumentAi`；(6) `paddle_client.py` 未登记至 `test_ai_matrix_boundary.py` 审计白名单。
 - **解决方案**：(1) Windows 使用 Win32 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) + GetExitCodeProcess` 探活与 `msvcrt.locking` 跨进程锁，Linux 严格保留 `os.kill(pid, 0)` 与 `fcntl.flock`；(2) 将 `session.commit()` / `rollback()` 完整收拢进 `_persist_ai_invocation_best_effort()`，并在恢复流程补扫 DB 孤儿 `RUNNING` 行；(3) `trigger_task_document_ai()` 增加服务端 `_is_batch_compare_task()`（核查 `BatchJobItemRow.compare_task_id` 与结果标志）；(4) `DocumentAIConfig.from_env()` 增加非 `pytest` 场景 `.env` 低优先级回退；(5) `App.tsx` 在历史任务恢复视图挂载 `<DocumentAiEvidenceDrawer>` 并按 `reviewer`/`admin` 门控 `canTriggerDocumentAi`；(6) `test_ai_matrix_boundary.py` 显式登记已审计 `paddle_client.py`，并将 `PADDLEOCR_VL_INTEGRATION.md` 与 `verify_document_ai_intranet.py` 纳入离线打包清单。
-- **关联变更与文档**：`feat/paddleocr-vl-document-ai`（Draft PR #7）、`docs/PADDLEOCR_VL_INTEGRATION.md`。
-- **验证证据与状态**：`[已修复·待内网核验]` — 后端全量 `pytest`、前端 `npm run check` 与真实本地进程 + 浏览器场景 A–F 全量通过；真实内网 Paddle 接口/MySQL/Linux `fcntl.flock` 待内网验收。
+- **关联变更与文档**：PR #7 合并至 `main`（`bed59f4`，Tag：`v1.0.0-docai-off-rc1`，默认 OFF）、`docs/PADDLEOCR_VL_INTEGRATION.md`。
+- **验证证据与状态**：`[已合入主干·默认关闭·待内网核验]` — `main` 后端完整 `pytest`、前端 `npm run check`、OFF 零外调陷阱与真实本地进程 + 浏览器场景 A–F 全量通过；真实内网 Paddle 接口/MySQL/Linux `fcntl.flock`（`IV-01 ~ IV-07`）仍为 `DEFERRED`。
 - **来源与可信度**：本地全量回归与真实浏览器 E2E 实证 ｜ **A 级（本地代码与 Mock E2E），内网实机 DEFERRED** ｜ v3.1+。
+
+#### `EK-AI-06` Phase 4 Benchmark 真值泄漏、溯源防伪与独立工具包隔离缺陷（独立封存分支）
+- **首次发现与演进**：2026-12-25 在独立研究分支 `feat/phase4a-intelligent-verification-eval`（封存 Tag：`phase4-final-eval-20261225`，**未合入 `main`**）完成评估真实性治理与脱离开发仓库隔离工具包实测。
+- **分类 / 严重度 / 模块**：评估科学性与离线工具包交付 ｜ **P0** ｜ 独立封存分支 `document_ai/evaluation/*`、`scripts/{run_document_ai_benchmark,verify_intranet_linux_mysql,build_intranet_acceptance_kit}.py`
+- **关键教训与解决方案**：(1) 建立严格双阶段无泄漏评测架构（盲特征提取 → 冻结 `predictionSha256` → 独立 GT 评分）及不可伪造证据溯源（本地回环强制降级 `LOCAL_HTTP_MOCK_E2E` / `isRealModelEvidence=False`）；(2) `metrics.py` 使用独立 `ctypes.WinDLL("psapi", use_last_error=True)` 防止污染进程内 `ctypes.windll.psapi.argtypes`；(3) `experiment_runner.py` 对 `RecordingIntegrityError` 强制 Fail-Closed 重抛；(4) 独立工具包 `idiff-phase4-intranet-acceptance-kit.tar.gz`（v1.1，49 文件）自带核心适配模块与解耦包标记，脱离源码仓与 `/idiff/backend/app` 即可执行 `IV-01 ~ IV-07`。
+- **验证证据与状态**：`[独立封存·已验证·真机 DEFERRED]` — 研究分支完整回归 `623 passed, 4 skipped, 0 failed`、隔离工具包 8 项端到端全通；真实内网模型指标保持 `DEFERRED`。
+- **来源与可信度**：研究分支封存实测 ｜ **A 级（工具与防泄漏机制），真实模型 DEFERRED** ｜ `phase4-final-eval-20261225`。
 
 ---
 

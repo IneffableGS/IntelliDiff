@@ -1,8 +1,8 @@
-# IntelliDiff × PaddleOCR-VL-1.8 / PP-OCRv5 离线集成与运维手册（Phase 2-QA 内网联调候选版）
+# IntelliDiff × PaddleOCR-VL-1.8 / PP-OCRv5 离线集成与运维手册（主干 `v1.0.0-docai-off-rc1` · 默认关闭）
 
 > **适用环境**：银河麒麟 V10（4C8G 纯 CPU 离线部署）+ IntelliDiff 原生离线压缩包部署（标准目录 `/idiff` / 服务 `idiff.service`；非 root 业务账号目录 `/home/ruiapp/idiff`；兼容存量未迁移 `/civs` / `civs.service`）  
-> **安全与核心红线**：`backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**；默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`；确定性 PDF 引擎为唯一权威裁决源。  
-> **当前验收边界**：本地全量回归、独立 SQLite 并发/故障恢复及真实本地 Mock Paddle 浏览器端 E2E 已通过；**真实内网 Paddle 接口契约、推理耗时、识别精度、实机 MySQL 并发及 Linux POSIX 文件锁/服务用户权限仍为 `DEFERRED`（待内网联调验收）**，未通过内网真机验收前不得认定生产可用。
+> **安全与核心红线**：`backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**；默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`；确定性 PDF 引擎为唯一权威裁决源。  
+> **版本与验收边界**：本适配层已通过 PR #7 正式合入 `main`（Tag：`v1.0.0-docai-off-rc1`），但**代码合入主干不等同于生产模型可用**；Phase 4 智能核验策略与无泄漏评估工具包独立封存于 `feat/phase4a-intelligent-verification-eval`（Tag：`phase4-final-eval-20261225`），不混入 `/idiff/backend/app`。真实内网 Paddle 接口契约、推理耗时、识别精度、实机 MySQL 并发及 Linux POSIX 文件锁/服务用户权限（`IV-01 ~ IV-07`）仍为 **`DEFERRED`**，未通过内网真机签字验收前严禁开启生产模型调用或 `ASSIST` 模式。
 
 ---
 

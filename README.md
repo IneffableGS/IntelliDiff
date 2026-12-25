@@ -4,7 +4,12 @@
 
 默认主库为 **MySQL 8.0+（`DATABASE_URL=mysql+pymysql://...`）**，默认启动校验已部署的 MySQL 架构，显式开启 `DATABASE_AUTO_MIGRATE` 时才自动迁移；无 MySQL 的本地离线调试环境可显式指定 SQLite（`DATABASE_URL=sqlite+pysqlite:///../.data/print_platform.db`），API 与构建后的前端静态页由同一进程托管。公司内网统一采用 **Linux 原生离线压缩包部署**（不使用 Docker / Docker Compose）。
 
-> **核心权威文档导航**：[PRODUCT.md](PRODUCT.md)（产品边界）· [ARCHITECTURE.md](ARCHITECTURE.md)（技术架构）· [DESIGN.md](DESIGN.md)（前端视觉与交互规范）· [NAMING_AND_TERMINOLOGY.md](docs/NAMING_AND_TERMINOLOGY.md)（命名规范与业务术语表）· [AGENTS.md](AGENTS.md)（工程不变量）· [ENGINEERING_KNOWLEDGE.md](ENGINEERING_KNOWLEDGE.md)（工程知识库与排障手册）· [ROADMAP.md](ROADMAP.md)（演进路线）· [DEPLOY_OFFLINE_LINUX.md](docs/DEPLOY_OFFLINE_LINUX.md)（无网离线部署）· [ADR 决策目录](docs/adr/) · [DEVLOG.md](DEVLOG.md)（逐日工程流水）
+> **核心权威文档导航**：[PRODUCT.md](PRODUCT.md)（产品边界）· [ARCHITECTURE.md](ARCHITECTURE.md)（技术架构）· [DESIGN.md](DESIGN.md)（前端视觉与交互规范）· [NAMING_AND_TERMINOLOGY.md](docs/NAMING_AND_TERMINOLOGY.md)（命名规范与业务术语表）· [AGENTS.md](AGENTS.md)（工程不变量）· [ENGINEERING_KNOWLEDGE.md](ENGINEERING_KNOWLEDGE.md)（工程知识库与排障手册）· [ROADMAP.md](ROADMAP.md)（演进路线）· [DEPLOY_OFFLINE_LINUX.md](docs/DEPLOY_OFFLINE_LINUX.md)（无网离线部署）· [PADDLEOCR_VL_INTEGRATION.md](docs/PADDLEOCR_VL_INTEGRATION.md)（Document AI 离线集成与默认关闭治理）· [ADR 决策目录](docs/adr/) · [DEVLOG.md](DEVLOG.md)（逐日工程流水）
+
+> **Document AI（PaddleOCR-VL-1.8 / PP-OCRv5）主干集成与生产门禁说明（`v1.0.0-docai-off-rc1`）**：
+> - 独立的 Document AI 适配层已通过 PR #7 正式合入 `main`，但**全量默认强制关闭**（`DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`），零外部调用、零数据库 DDL 变更、零冻结 PDF 核心引擎侵入。
+> - Phase 4 智能核验策略与无泄漏评估工具包独立封存于 `feat/phase4a-intelligent-verification-eval`（Tag：`phase4-final-eval-20261225`），**不合入主干、不进入正式应用运行目录**。
+> - 真实内网模型接口契约、4C8G 耗时精度、实机 MySQL 并发与 Linux POSIX 权限验收（`IV-01 ~ IV-07`）仍为 **`DEFERRED`**；**本地研发与工程回归通过不代表生产模型调用已可用**，未经内网实测签字严禁开启外部模型调用或 `ASSIST` 模式。
 
 ## Linux 服务器
 

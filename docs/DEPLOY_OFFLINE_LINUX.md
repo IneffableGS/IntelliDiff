@@ -955,7 +955,7 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 ### 2026-12-25 离线升级影响说明（Document AI 可选适配层，默认安全关闭）
 
 1. **零新增离线依赖**：新增的 `backend/app/services/document_ai/` 适配层、`backend/app/api/v1/document_ai.py` 路由、`scripts/verify_document_ai_intranet.py` 内网验收脚本与前端诊断/证据抽屉组件全部基于 Python 3.11 标准库及现有依赖实现，**无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或本地 OCR 模型**。
-2. **默认强制关闭与核心引擎零侵入**：测试/候选版本默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`，升级后不产生任何外部模型调用；`backend/app/services/pdf_compare/*` 保持 0 字节修改。
+2. **默认强制关闭与核心引擎零侵入**：主干封存版本 `v1.0.0-docai-off-rc1` 默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`，升级后零外部模型调用、零后台调度线程；`backend/app/services/pdf_compare/*` 保持 0 字节修改；Phase 4 评估研究工具包（`idiff-phase4-intranet-acceptance-kit.tar.gz`，Tag `phase4-final-eval-20261225`）独立封存，不进入 `/idiff/backend/app`；`IV-01 ~ IV-07` 内网真机验收仍为 **`DEFERRED`**，未经内网实测签字严禁开启生产模型调用。
 3. **接口与数据库影响**：新增 8 条 `/api/v1/document-ai/*` 治理与按需复核路由（OpenAPI 路由 `110 → 118`，全部纳入 4 角色 RBAC 与双提交 CSRF）；**零新增数据库表、零 DDL 变更**（辅助证据持久化于现有 `pdf_compare_tasks.result_json["documentAi"]` 并硬断言主裁决/差异/核心字段零修改）。
 4. **内网联调与目录权限**：仅在经授权开启内网联调时，按 `docs/PADDLEOCR_VL_INTEGRATION.md` 创建 `0700` 权限的 `/idiff/.data/document_ai`（非 root 为 `/home/ruiapp/idiff/.data/document_ai`；严禁指向 `/tmp`）并执行 `scripts/verify_document_ai_intranet.py` 生成契约指纹。
 5. **秒级配置回滚与版本回滚**：将 `.env` 中 `DOCUMENT_AI_ENABLED=false` 并重启服务即可秒级切回纯确定性引擎；版本级回滚继续沿用 `deploy/offline-rollback.sh`。

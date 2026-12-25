@@ -10,6 +10,14 @@
 
 ## 2026-12-25（周五）
 
+### IntelliDiff × PaddleOCR-VL-1.8 最终主干合并、版本封存（`v1.0.0-docai-off-rc1`）与 Git 分支收口（`本地研发收口完成 · 默认关闭 · IV-01~IV-07 内网真机验收 DEFERRED`）
+
+> 按经批准的**方案 A（路径 A1）**完成最终主干集成与版本治理：PR #7（`feat/paddleocr-vl-document-ai` → `main`）以 Merge Commit（`bed59f4`）正式合并至 `main` 并打主干附注标签 `v1.0.0-docai-off-rc1`；Phase 4 智能核验策略与无泄漏评估基准独立封存于 `feat/phase4a-intelligent-verification-eval`（`0e65e96`，Tag：`phase4-final-eval-20261225`）及自包含验收工具包 `idiff-phase4-intranet-acceptance-kit.tar.gz`（v1.1），**不合入 `main`、不进入生产应用目录**。前端「更新日志」（`src/data/roadmapSeed20261225.ts`、`src/components/RoadmapPanel.tsx`）与后端种子（`backend/app/services/roadmap_seed_20261225.py`、`backend/app/services/roadmap.py`）同步新增 `RM-20261225-01` ~ `RM-20261225-02`，并同步更新 `README.md`、`ARCHITECTURE.md`、`ROADMAP.md`、`docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DEPLOY_OFFLINE_LINUX.md` 与 `ENGINEERING_KNOWLEDGE.md`。
+
+- **主干安全与默认关闭核验**：`main` 全量保持 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`；冻结核心目录（`backend/app/services/pdf_compare/*`、`execution_governance.py`、`ground_truth/baseline/*`）**0 字节修改**；0 新增 DB 表/DDL；OFF 模式活体陷阱服务实测 `0` 次外发请求。
+- **纯净离线打包与历史归档**：上一版 RC 离线包归档至 `dist-offline/archive/pre-merge-rc-dba8cad/`；基于 `v1.0.0-docai-off-rc1` 干净 `main` 检出目录重新构建全量离线包与增量升级包（`dirty=false`、`testsVerified=true`），与 `idiff-phase4-intranet-acceptance-kit.tar.gz` 严格隔离存放。
+- **Git 分支治理与停止门禁**：清理已合并的本地及远端 `feat/paddleocr-vl-document-ai`；保留 `main`、`ai-studio-import`、`feat/phase4a-intelligent-verification-eval`、`phase4-final-eval-20261225`、`v1.0.0-docai-off-rc1` 及既有历史 Tag。**`IV-01 ~ IV-07` 内网真机验收继续标记为 `DEFERRED`，本地验收通过不等同于生产模型正式可用，严禁未经授权在生产开启外部模型调用。**
+
 ### IntelliDiff × PaddleOCR-VL-1.8 Phase 2-QA：全系统回归、缺陷收敛、真实浏览器 E2E 与内网离线 RC 候选验收（`已知限制通过 / PASS WITH CONDITIONS`）
 
 > 分支 `feat/paddleocr-vl-document-ai`（Draft PR #7，基于 `main` `8dae2a8`），冻结核心目录 `backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**；同步沉淀 `EK-AI-05` 至 `ENGINEERING_KNOWLEDGE.md`，更新 `docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DEPLOY_OFFLINE_LINUX.md`、`deploy/document-ai.env.example` 与 `.env.example`。
