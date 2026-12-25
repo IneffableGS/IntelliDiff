@@ -54,6 +54,17 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
     }
   }, [onOverlayUpdated, taskId]);
 
+  // Recover persisted Document AI evidence on task switch or page reload
+  useEffect(() => {
+    setActionMsg(null);
+    setActionErr(null);
+    if (!taskId) {
+      setOverlay(null);
+      return;
+    }
+    void fetchTaskOverlay();
+  }, [fetchTaskOverlay, taskId]);
+
   const jobStatus = overlay?.job?.status;
   const isJobActive = jobStatus === 'QUEUED' || jobStatus === 'RUNNING';
 
