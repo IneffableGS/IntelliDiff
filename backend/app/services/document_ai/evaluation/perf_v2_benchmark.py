@@ -534,18 +534,32 @@ def run_ablation_suite(
                 if gid == "F" and tid == "TASK-REPEAT-B":
                     svc = DocumentAIService(cfg, provider=PaddleDocumentAIProvider(cfg, transport=_mock_transport))
 
-                with sf() as sess:
-                    out = trigger_task_document_ai(
-                        sess,
-                        sf,
-                        task_id=tid,
-                        pdf_compare_dir=pdf_root,
-                        operator="bench",
-                        trigger="manual",
-                        side="both",
-                        async_mode=False,
-                        service=svc,
-                    )
+                # Execute through real async queue path so VL async routing is benchmarked cleanly too (AUD-V2-06)
+                from unittest.mock import patch
+                from app.services.document_ai import orchestrator as _orch
+
+                with patch.object(_orch._DISPATCHER, "start", return_value=True):
+                    with sf() as sess:
+                        out = trigger_task_document_ai(
+                            sess,
+                            sf,
+                            task_id=tid,
+                            pdf_compare_dir=pdf_root,
+                            operator="bench",
+                            trigger="manual",
+                            side="both",
+                            async_mode=True,
+                            service=svc,
+                        )
+                if out.get("accepted"):
+                    claimed = claim_next_queued_job(svc)
+                    if claimed is not None:
+                        execute_claimed_document_ai_job(
+                            sf,
+                            job_record=claimed,
+                            pdf_compare_dir=pdf_root,
+                            service=svc,
+                        )
 
                 # Verify authoritative deterministic fields remain 100% untouched
                 with sf() as sess:

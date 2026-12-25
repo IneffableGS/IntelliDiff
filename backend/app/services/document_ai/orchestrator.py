@@ -903,9 +903,9 @@ def execute_claimed_document_ai_job(
             finally:
                 hb.set_active_request_id(None)
 
-            # Inverse coordinate mapping back to original PDF page space for ROI crops (P0-1)
+            # AUD-V2-03: Consistently map BOTH ROI and full-page pixel coordinates to PDF page points
             mapped_pages = res.pages
-            if rendered_region is not None and not rendered_region.is_full_page and res.pages:
+            if rendered_region is not None and res.pages:
                 t_map0 = time.monotonic()
                 mapped_pages = map_region_evidence_to_pdf_coords(
                     res.pages,
@@ -960,7 +960,7 @@ def execute_claimed_document_ai_job(
                     job_telemetry.l2_cache_hits += 1
                 if res.coalesced:
                     job_telemetry.single_flight_coalesced += 1
-            elif u_tel.network_api_ms > 0 or res.status.value in {"ok", "ai_timeout", "ai_partial", "ai_unavailable"}:
+            elif bool((res.metadata or {}).get("remoteInvoked")):
                 job_telemetry.actual_remote_calls += 1
 
             # Progressive unit persistence (P1-4): immediately checkpoint completed unit to DB

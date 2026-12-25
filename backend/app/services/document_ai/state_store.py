@@ -454,7 +454,7 @@ class CrossProcessStateStore:
             return False, "state_store_error", str(exc)
 
     def renew_in_flight_lease(self, *, request_id: str, extend_seconds: float) -> bool:
-        """P0-4: Extend active `inFlight.expiresAtEpoch` while a healthy worker awaits long VL inference."""
+        """P0-4 + AUD-V2-04: Extend active `inFlight` AND matching `singleFlight` leader lease atomically."""
         try:
             def _op(state: dict[str, Any]) -> bool:
                 cur = state.get("inFlight")
@@ -463,8 +463,21 @@ class CrossProcessStateStore:
                 if str(cur.get("requestId") or "") != request_id or cur.get("pid") != os.getpid():
                     return False
                 now_ep = self._epoch_clock()
-                cur["expiresAtEpoch"] = max(float(cur.get("expiresAtEpoch") or 0.0), now_ep + max(30.0, float(extend_seconds)))
+                new_exp = now_ep + max(30.0, float(extend_seconds))
+                cur["expiresAtEpoch"] = max(float(cur.get("expiresAtEpoch") or 0.0), new_exp)
                 cur["heartbeatAt"] = _utc_now_iso()
+                # Also keep any matching Single-Flight leader lease alive so long VL calls never false-expire
+                sf_map = state.get("singleFlight")
+                if isinstance(sf_map, dict):
+                    for rec in sf_map.values():
+                        if (
+                            isinstance(rec, dict)
+                            and rec.get("status") == "IN_FLIGHT"
+                            and str(rec.get("leaderRequestId") or "") == request_id
+                            and rec.get("leaderPid") == os.getpid()
+                        ):
+                            rec["expiresAtEpoch"] = max(float(rec.get("expiresAtEpoch") or 0.0), new_exp)
+                            rec["updatedAt"] = cur["heartbeatAt"]
                 return True
 
             return bool(self.mutate(_op))

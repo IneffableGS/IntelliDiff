@@ -122,6 +122,7 @@ class RenderedRegion:
             "heightPx": self.height_px,
             "dpi": self.dpi,
             "dpiReason": self.dpi_reason,
+            "coordinateSpace": "pdf_points_top_left_v1",
             "pdfCropRect": [round(v, 2) for v in self.pdf_crop_rect],
             "pageRect": [round(v, 2) for v in self.page_rect],
             "cropboxRect": [round(v, 2) for v in self.cropbox_rect],
@@ -213,7 +214,7 @@ def _clamp_bbox(
 def expand_roi_with_context(
     candidate: RoiCandidate,
     *,
-    page_rect: tuple[float, float, float, float] = (0.0, 0.0, DEFAULT_PAGE_WIDTH_PT, DEFAULT_PAGE_HEIGHT_PT),
+    page_rect: tuple[float, float, float, float] | None = None,
 ) -> RoiCandidate:
     """Dynamically expand ROI margins based on recognition target & insurance semantic integrity."""
     if candidate.bbox_pdf is None or candidate.cannot_safely_crop:
@@ -249,9 +250,13 @@ def expand_roi_with_context(
         pad_bottom = max(16.0, h * 0.30)
         scope = "single_line" if (h <= 26.0 and w <= 420.0 and not candidate.preserve_kv_context) else "roi"
 
-    clamped = _clamp_bbox((x0 - pad_left, y0 - pad_top, x1 + pad_right, y1 + pad_bottom), page_rect)
-    if clamped is None:
-        return candidate
+    expanded = (max(0.0, x0 - pad_left), max(0.0, y0 - pad_top), x1 + pad_right, y1 + pad_bottom)
+    if page_rect is not None:
+        clamped = _clamp_bbox(expanded, page_rect)
+        if clamped is None:
+            return candidate
+    else:
+        clamped = (round(expanded[0], 2), round(expanded[1], 2), round(expanded[2], 2), round(expanded[3], 2))
     return RoiCandidate(
         side=candidate.side,
         page_no=candidate.page_no,
@@ -374,7 +379,7 @@ def extract_roi_candidates_from_result(
     *,
     page_no: int,
     side: str,
-    page_rect: tuple[float, float, float, float] = (0.0, 0.0, DEFAULT_PAGE_WIDTH_PT, DEFAULT_PAGE_HEIGHT_PT),
+    page_rect: tuple[float, float, float, float] | None = None,
     low_ocr_conf_threshold: float = 0.82,
 ) -> list[RoiCandidate]:
     """Generate grounded ROI candidates for `(side, page_no)` strictly from deterministic evidence.
@@ -428,7 +433,7 @@ def extract_roi_candidates_from_result(
         else:
             kind, prio = "text_diff", 70
 
-        if bbox is not None:
+        if bbox is not None and page_rect is not None:
             bbox = _clamp_bbox(bbox, page_rect)
 
         cannot_crop = bool(
@@ -471,7 +476,7 @@ def extract_roi_candidates_from_result(
             continue
         reason = str(reg.get("reason") or "uninspected_region")
         bbox = _parse_bbox(reg.get("bboxPdf") or reg.get("bbox") or reg.get(bbox_field))
-        if bbox is not None:
+        if bbox is not None and page_rect is not None:
             bbox = _clamp_bbox(bbox, page_rect)
         is_cmap = "cmap" in reason.lower() or "garbled" in reason.lower()
         cand = RoiCandidate(
@@ -506,7 +511,7 @@ def extract_roi_candidates_from_result(
         except (TypeError, ValueError):
             continue
         bbox = _parse_bbox(chk.get(bbox_field) or chk.get("bboxPdf") or chk.get("bbox"))
-        if bbox is not None:
+        if bbox is not None and page_rect is not None:
             bbox = _clamp_bbox(bbox, page_rect)
         is_table = "table" in field_key.lower() or field_key in {"CashValueTable", "BenefitTableSummary"}
         cand = RoiCandidate(
@@ -561,7 +566,7 @@ def extract_roi_candidates_from_result(
                 if conf is not None and float(conf) >= low_ocr_conf_threshold:
                     continue
                 bb = _parse_bbox(blk.get("bboxPdf") or blk.get("bbox"))
-                if bb is not None:
+                if bb is not None and page_rect is not None:
                     bb = _clamp_bbox(bb, page_rect)
                 if bb is not None:
                     added_block = True
@@ -617,7 +622,7 @@ def extract_roi_candidates_from_result(
                 if not (tbl.get("boundaryUncertain") or tbl.get("hasMergedCells") or tbl.get("mergedCells") or pg.get("tableError")):
                     continue
                 bb = _parse_bbox(tbl.get("bboxPdf") or tbl.get("bbox"))
-                if bb is not None:
+                if bb is not None and page_rect is not None:
                     bb = _clamp_bbox(bb, page_rect)
                 cand = RoiCandidate(
                     side=side_key,

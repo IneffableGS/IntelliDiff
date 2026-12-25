@@ -268,7 +268,9 @@ def extract_page_alignments(result_json: dict[str, Any]) -> list[AlignedPagePair
                 ak = "shifted"
             pairs.append(AlignedPagePair(op, np, ak, None, source="diffs_inferred"))
 
-    # Also capture any uninspectedRegions or pages not yet represented
+    # Also capture any uninspectedRegions whose page is NOT already represented in `pageMatches`/`diffs`
+    covered_old = {p.old_page for p in pairs if p.old_page is not None}
+    covered_new = {p.new_page for p in pairs if p.new_page is not None}
     summary = result_json.get("summary") if isinstance(result_json.get("summary"), dict) else {}
     coverage = summary.get("coverage") if isinstance(summary.get("coverage"), dict) else {}
     for reg in coverage.get("uninspectedRegions") or []:
@@ -282,9 +284,16 @@ def extract_page_alignments(result_json: dict[str, Any]) -> list[AlignedPagePair
         np = int(np_raw) if np_raw is not None and int(np_raw) > 0 else (int(p_raw) if p_raw and reg_side in {"", "new", "both"} else None)
         if op is None and np is None:
             continue
+        # Do NOT create a duplicate fake inserted/deleted pair if the page is already aligned
+        if (op is None or op in covered_old) and (np is None or np in covered_new):
+            continue
         key = (op, np)
         if key not in seen:
             seen.add(key)
+            if op is not None:
+                covered_old.add(op)
+            if np is not None:
+                covered_new.add(np)
             ak = "inserted" if op is None else ("deleted" if np is None else ("matched" if op == np else "shifted"))
             pairs.append(AlignedPagePair(op, np, ak, None, source="uninspected_region"))
 
@@ -309,6 +318,7 @@ class SideEvidenceProfile:
     page_no: int
     native_quality: float  # 0.0 .. 1.0
     difficulty_score: float  # 0.0 .. 100.0
+    has_explicit_native_evidence: bool
     has_cmap_anomaly: bool
     is_scanned_or_low_ocr: bool
     has_complex_table_or_layout: bool
@@ -319,8 +329,11 @@ class SideEvidenceProfile:
 
     @property
     def is_clean_native(self) -> bool:
+        # AUD-V2-02 Fail-Closed: NEVER trust a side as clean native unless positive page-level
+        # native evidence was explicitly observed (`has_explicit_native_evidence == True`).
         return (
-            self.native_quality >= 0.85
+            self.has_explicit_native_evidence
+            and self.native_quality >= 0.85
             and not self.has_cmap_anomaly
             and not self.is_scanned_or_low_ocr
             and not self.has_uninspected_region
@@ -333,6 +346,7 @@ class SideEvidenceProfile:
             "pageNo": self.page_no,
             "nativeQuality": round(self.native_quality, 4),
             "difficultyScore": round(self.difficulty_score, 2),
+            "hasExplicitNativeEvidence": self.has_explicit_native_evidence,
             "isCleanNative": self.is_clean_native,
             "hasCmapAnomaly": self.has_cmap_anomaly,
             "isScannedOrLowOcr": self.is_scanned_or_low_ocr,
@@ -366,14 +380,22 @@ def assess_side_evidence(
     reasons: list[str] = []
     score = 0.0
 
-    # 1. Native text quality
-    native_quality = 1.0
+    # 1. Native text quality (AUD-V2-02: require explicit positive evidence to claim clean native!)
+    native_quality = 0.0
+    has_explicit_native_evidence = False
     if page_meta:
         if not bool(page_meta.get("textExtractable", True)):
             native_quality = 0.0
             reasons.append("non_extractable_native_text")
         else:
             txt = str(page_meta.get("text") or page_meta.get("rawText") or "")
+            char_count = int(page_meta.get("charCount") or len(txt))
+            if char_count > 0 or bool(page_meta.get("nativeVerified")):
+                has_explicit_native_evidence = True
+                native_quality = 1.0
+            else:
+                native_quality = 0.5
+                reasons.append("unverified_empty_page_meta")
             if page_meta.get("garbledNativeText"):
                 native_quality -= 0.75
                 reasons.append("garbled_cmap")
@@ -387,6 +409,8 @@ def assess_side_evidence(
             if float(page_meta.get("uncoveredImageRatio") or 0.0) >= 0.25:
                 native_quality -= 0.45
                 reasons.append("uncovered_image_region")
+    else:
+        reasons.append("missing_side_page_metadata_fail_closed")
     native_quality = max(0.0, min(1.0, native_quality))
 
     # Side-specific diffs
@@ -538,6 +562,7 @@ def assess_side_evidence(
         page_no=page_no,
         native_quality=native_quality,
         difficulty_score=score,
+        has_explicit_native_evidence=has_explicit_native_evidence,
         has_cmap_anomaly=has_cmap,
         is_scanned_or_low_ocr=is_scanned_or_low_ocr,
         has_complex_table_or_layout=has_complex_table_or_layout,
@@ -897,11 +922,11 @@ def build_document_execution_plan(
             # Resolve tier against active remote profile
             allow_vl_for_severe = bool(s_prof.has_cmap_anomaly or s_prof.has_uninspected_region)
             ideal_tier = s_prof.ideal_tier
-            if (requested_pages or not perf_opt_enabled) and ideal_tier in {
+            if (requested_pages or not perf_opt_enabled or not s_prof.has_explicit_native_evidence) and ideal_tier in {
                 VerificationTier.L1_DETERMINISTIC_ENGINE,
                 VerificationTier.L2_LOCAL_OCR,
             }:
-                # Manual explicit request or V1 rollback (`perf_opt_enabled=False`) honors the active profile on both sides
+                # Manual request, V1 rollback, or Fail-Closed missing side metadata honors active profile
                 ideal_tier = (
                     VerificationTier.L4_REMOTE_PADDLE_VL
                     if active_profile == DocumentAIProfile.VL
@@ -917,12 +942,12 @@ def build_document_execution_plan(
                 is_sync_interactive=is_sync_interactive,
             )
 
-            # Build ROI candidates for this `(s_name, pno)`
+            # Build ROI candidates for this `(s_name, pno)` without premature portrait A4 clamping
             cands = extract_roi_candidates_from_result(
                 result_json,
                 page_no=pno,
                 side=s_name,
-                page_rect=(0.0, 0.0, DEFAULT_PAGE_WIDTH_PT, DEFAULT_PAGE_HEIGHT_PT),
+                page_rect=None,
                 low_ocr_conf_threshold=low_ocr_conf_threshold,
             )
             if not cands:

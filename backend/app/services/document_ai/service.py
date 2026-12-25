@@ -329,6 +329,8 @@ class DocumentAIService:
             *,
             elapsed_ms: float = 0.0,
             pages: list[Any] | None = None,
+            remote_invoked: bool = False,
+            remote_state: str = "not_invoked",
         ) -> DocumentAIResult:
             safe_reason = redact_document_ai_text(
                 reason,
@@ -353,7 +355,11 @@ class DocumentAIService:
                 degrade_reason=status.value if status in DEGRADED_STATUSES else "",
                 error_message=safe_reason,
                 contract_verified=contract_ok,
-                metadata={"contractReason": contract_reason},
+                metadata={
+                    "contractReason": contract_reason,
+                    "remoteInvoked": remote_invoked,
+                    "remoteExecutionState": remote_state,
+                },
             )
             self._record_metrics(res, task_id=request.task_id)
             return res
@@ -578,6 +584,7 @@ class DocumentAIService:
 
         t0 = self._clock()
         t_net_start = t0
+        remote_invoked = False
         try:
             with self._limiter.acquire(
                 request_id=req_id,
@@ -586,6 +593,7 @@ class DocumentAIService:
             ):
                 t_net_start = self._clock()
                 stage_timings["queueWaitMs"] = round(max(0.0, (t_net_start - t0) * 1000.0), 2)
+                remote_invoked = True
                 try:
                     raw_response = self._provider.parse_page(request, timeout_seconds=inf_timeout)
                 except PaddleTransportError as exc:
@@ -596,7 +604,10 @@ class DocumentAIService:
                         )
                     raise
                 t_net_end = self._clock()
-                stage_timings["networkApiMs"] = round(max(0.0, (t_net_end - t_net_start) * 1000.0), 2)
+                total_call_ms = max(0.0, (t_net_end - t_net_start) * 1000.0)
+                build_ms = float(getattr(self._provider, "last_request_build_ms", 0.0) or 0.0)
+                stage_timings["requestBuildMs"] = round(min(total_call_ms, build_ms), 2)
+                stage_timings["networkApiMs"] = round(max(0.0, total_call_ms - stage_timings["requestBuildMs"]), 2)
         except LimiterRejection as exc:
             elapsed_ms = (self._clock() - t0) * 1000.0
             _finish_sf(False, remote_uncertain=(exc.code == "server_busy"), err=exc.message)
@@ -610,18 +621,21 @@ class DocumentAIService:
                 status_map.get(exc.code, DocumentAIStatus.QUEUE_FULL),
                 exc.message,
                 elapsed_ms=elapsed_ms,
+                remote_invoked=False,
+                remote_state="not_invoked",
             )
         except PaddleTransportError as exc:
             elapsed_ms = (self._clock() - t0) * 1000.0
             _finish_sf(False, remote_uncertain=exc.remote_state_uncertain, err=str(exc))
+            rem_st = "uncertain_after_timeout" if exc.remote_state_uncertain else "failed_known"
             if exc.is_timeout:
                 self._cb.record_failure(f"timeout:{exc}")
-                return _make_degraded(DocumentAIStatus.AI_TIMEOUT, str(exc), elapsed_ms=elapsed_ms)
+                return _make_degraded(DocumentAIStatus.AI_TIMEOUT, str(exc), elapsed_ms=elapsed_ms, remote_invoked=remote_invoked, remote_state=rem_st)
             if exc.status_code == 404:
                 self._cb.record_failure(f"profile_mismatch_404:{exc}")
-                return _make_degraded(DocumentAIStatus.PROFILE_MISMATCH, str(exc), elapsed_ms=elapsed_ms)
+                return _make_degraded(DocumentAIStatus.PROFILE_MISMATCH, str(exc), elapsed_ms=elapsed_ms, remote_invoked=remote_invoked, remote_state=rem_st)
             self._cb.record_failure(str(exc))
-            return _make_degraded(DocumentAIStatus.AI_UNAVAILABLE, str(exc), elapsed_ms=elapsed_ms)
+            return _make_degraded(DocumentAIStatus.AI_UNAVAILABLE, str(exc), elapsed_ms=elapsed_ms, remote_invoked=remote_invoked, remote_state=rem_st)
         except Exception as exc:  # noqa: BLE001
             elapsed_ms = (self._clock() - t0) * 1000.0
             _finish_sf(False, remote_uncertain=False, err=f"{type(exc).__name__}:{exc}")
@@ -630,6 +644,8 @@ class DocumentAIService:
                 DocumentAIStatus.AI_UNAVAILABLE,
                 f"调用异常（{type(exc).__name__}）：{exc}",
                 elapsed_ms=elapsed_ms,
+                remote_invoked=remote_invoked,
+                remote_state="failed_known",
             )
 
         t_proc_start = self._clock()
@@ -660,6 +676,8 @@ class DocumentAIService:
                 partial_reason,
                 elapsed_ms=elapsed_ms,
                 pages=pages,
+                remote_invoked=True,
+                remote_state="completed",
             )
 
         self._cb.record_success()
@@ -702,6 +720,7 @@ class DocumentAIService:
                 "contractReason": contract_reason,
                 "cacheKeyDigest": cache_key.digest[:16],
                 "coverageScope": request.coverage_scope,
+                "remoteInvoked": True,
                 "remoteExecutionState": "completed",
             },
         )

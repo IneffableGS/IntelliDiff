@@ -221,6 +221,17 @@ class PersistentEvidenceCache:
         conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
+    def _harden_db_permissions(self) -> None:
+        if self._db_path is None:
+            return
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(f"{self._db_path}{suffix}")
+            if p.exists():
+                try:
+                    os.chmod(p, 0o600)
+                except OSError:
+                    pass
+
     def _init_l2_safe(self) -> None:
         if self._db_path is None:
             return
@@ -263,10 +274,7 @@ class PersistentEvidenceCache:
                 )
             finally:
                 conn.close()
-            try:
-                os.chmod(self._db_path, 0o600)
-            except OSError:
-                pass
+            self._harden_db_permissions()
             self._l2_degraded = False
             self._l2_error = ""
         except Exception as exc:  # noqa: BLE001
@@ -522,8 +530,11 @@ class PersistentEvidenceCache:
                 try:
                     cur = conn.execute("DELETE FROM docai_evidence_cache WHERE expires_at <= ?", (now_ep,))
                     removed += max(0, int(cur.rowcount or 0))
+                    if removed > 0:
+                        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 finally:
                     conn.close()
+                self._harden_db_permissions()
             except Exception:
                 pass
         return removed
@@ -578,8 +589,10 @@ class PersistentEvidenceCache:
                 try:
                     cur = conn.execute("DELETE FROM docai_evidence_cache")
                     removed = max(removed, int(cur.rowcount or 0))
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 finally:
                     conn.close()
+                self._harden_db_permissions()
             except Exception:
                 pass
         return removed

@@ -853,3 +853,163 @@ def test_section14_ablation_suite_a_through_f_proves_mechanism_gains_and_verdict
     assert report["mechanismDeltasVsGroupB"]["allAuthoritativeVerdictsImmutable"] is True
     assert report["mechanismDeltasVsGroupB"]["remoteCallReductionPct"] > 40.0
     assert report["mechanismDeltasVsGroupB"]["sentPixelReductionPct"] > 50.0
+
+
+# ---------------------------------------------------------------------------
+# Independent Audit Regression Guards (AUD-V2-01 .. AUD-V2-06)
+# ---------------------------------------------------------------------------
+
+
+def test_aud_v2_01_negation_polarity_clause_gets_kv_context_and_high_dpi() -> None:
+    """AUD-V2-01: Negation/polarity flip ('承担' -> '不承担') must receive expanded context + elevated DPI."""
+    result_json = {
+        "diffs": [
+            {
+                "id": "D-NEG-1",
+                "diffType": "text",
+                "oldPage": 3,
+                "newPage": 3,
+                "oldText": "本公司承担保险金给付责任",
+                "newText": "本公司不承担保险金给付责任",
+                "newBBoxPdf": [210.0, 300.0, 380.0, 320.0],
+            }
+        ]
+    }
+    cands = extract_roi_candidates_from_result(result_json, page_no=3, side="new")
+    assert len(cands) == 1
+    assert cands[0].preserve_kv_context is True
+    assert cands[0].has_small_font_or_dense_digits is True
+    assert cands[0].coverage_scope == "expanded_context"
+    assert cands[0].bbox_pdf is not None and cands[0].bbox_pdf[0] <= 90.0
+
+
+def test_aud_v2_02_missing_side_page_meta_never_falsely_trusted_for_single_side_skip() -> None:
+    """AUD-V2-02: When oldPages/newPages metadata is absent, NEVER assume either side is clean native!"""
+    result_no_page_meta = {
+        "pageMatches": [{"oldPage": 1, "newPage": 1, "score": 0.9}],
+        "diffs": [
+            {
+                "id": "D-NO-META",
+                "diffType": "numeric",
+                "oldPage": 1,
+                "newPage": 1,
+                "oldText": "100,000.00",
+                "newText": "100,000.50",
+                "oldBBoxPdf": [100.0, 120.0, 240.0, 145.0],
+                "newBBoxPdf": [100.0, 120.0, 240.0, 145.0],
+            }
+        ],
+        "summary": {
+            "coverage": {
+                "uninspectedRegions": [
+                    {"side": "new", "newPage": 1, "reason": "low_ocr_confidence", "bboxPdf": [100.0, 120.0, 240.0, 145.0]}
+                ]
+            }
+        },
+    }
+    plan = build_document_execution_plan(
+        task_id="T-NO-META",
+        result_json=result_no_page_meta,
+        mode=DocumentAIMode.SHADOW,
+        active_profile=DocumentAIProfile.LIGHTWEIGHT,
+        perf_opt_enabled=True,
+    )
+    # Fail-Closed: old side had NO positive clean-native metadata -> BOTH sides MUST be preserved!
+    sides = {u.side for u in plan.units}
+    assert sides == {"old", "new"}
+    assert all(not u.single_side_selected for u in plan.units)
+
+
+def test_aud_v2_03_landscape_roi_not_clamped_prematurely_and_full_page_coords_mapped(tmp_path: Path) -> None:
+    """AUD-V2-03: Landscape x > 595.28 is NOT truncated during planning; full-page coords map to PDF points."""
+    res_landscape = {
+        "diffs": [
+            {
+                "id": "D-WIDE",
+                "diffType": "numeric",
+                "newPage": 1,
+                "newText": "999,999.00",
+                "newBBoxPdf": [640.0, 200.0, 780.0, 224.0],
+            }
+        ]
+    }
+    cands = extract_roi_candidates_from_result(res_landscape, page_no=1, side="new")
+    assert len(cands) == 1
+    assert cands[0].bbox_pdf is not None
+    # Must NOT have been clamped down to portrait 595.28!
+    assert cands[0].bbox_pdf[2] > 780.0
+
+    # Full-page render coords map cleanly from pixels to PDF points
+    pdf_path = tmp_path / "landscape.pdf"
+    _create_synthetic_pdf(pdf_path, [{"width": 842.0, "height": 595.0, "texts": [{"x": 650, "y": 210, "text": "999,999.00"}]}])
+    full_reg = render_pdf_region_png(pdf_path, 1, roi_bbox_pdf=None, base_dpi=150)
+    assert full_reg.to_metadata_dict()["coordinateSpace"] == "pdf_points_top_left_v1"
+    mapped = map_region_evidence_to_pdf_coords(
+        [PageParseEvidence(page_no=1, text_blocks=[TextBlock(text="999,999.00", page_no=1, bbox=[0.0, 0.0, float(full_reg.width_px), float(full_reg.height_px)])])],
+        region=full_reg,
+        target_page_no=1,
+    )
+    mb = mapped[0].text_blocks[0].bbox
+    assert mb is not None and abs(mb[2] - 842.0) < 1.0 and abs(mb[3] - 595.0) < 1.0
+
+
+def test_aud_v2_04_heartbeat_renews_single_flight_leader_lease_atomically(tmp_path: Path) -> None:
+    """AUD-V2-04: `renew_in_flight_lease` must renew matching `singleFlight` leader `expiresAtEpoch`."""
+    now = [1_700_000_000.0]
+    cfg = DocumentAIConfig(
+        enabled=True,
+        mode=DocumentAIMode.SHADOW,
+        base_url="http://127.0.0.1:8080",
+        allowed_hosts=("127.0.0.1",),
+        state_file_path=str(tmp_path / "state.json"),
+    )
+    svc = DocumentAIService(cfg, epoch_clock=lambda: now[0])
+    ok_inf, _, _ = svc.state_store.try_reserve_in_flight(request_id="REQ-HB-1", profile="vl", lease_seconds=60.0)
+    assert ok_inf
+    claim = svc.single_flight.claim_or_join(cache_key="KEY-HB-1", request_id="REQ-HB-1", lease_seconds=60.0)
+    assert claim.role == "leader"
+    orig_exp = svc.state_store.read_snapshot()["singleFlight"]["KEY-HB-1"]["expiresAtEpoch"]
+
+    now[0] += 40.0
+    assert svc.state_store.renew_in_flight_lease(request_id="REQ-HB-1", extend_seconds=120.0) is True
+    new_exp = svc.state_store.read_snapshot()["singleFlight"]["KEY-HB-1"]["expiresAtEpoch"]
+    assert new_exp >= orig_exp + 90.0
+
+
+def test_aud_v2_05_telemetry_does_not_overcount_blocked_requests_and_measures_build_ms(tmp_path: Path) -> None:
+    """AUD-V2-05: Rejected/circuit-open calls report `remoteInvoked=False`; real calls report `remoteInvoked=True` & build ms."""
+    calls: list[dict[str, Any]] = []
+    cfg = DocumentAIConfig(
+        enabled=True,
+        mode=DocumentAIMode.SHADOW,
+        base_url="http://127.0.0.1:8080",
+        allowed_hosts=("127.0.0.1",),
+        profile=DocumentAIProfile.LIGHTWEIGHT,
+        state_file_path=str(tmp_path / "state.json"),
+        cache_enabled=False,
+    )
+    svc = DocumentAIService(cfg, provider=PaddleDocumentAIProvider(cfg, transport=_ok_ocr_transport(calls)))
+    res_ok = svc.parse_page(DocumentAIRequest(request_id="R-OK", image_bytes=_png_bytes(), filename="a.png"))
+    assert res_ok.ok
+    assert res_ok.metadata.get("remoteInvoked") is True
+    assert "requestBuildMs" in res_ok.stage_timings_ms
+
+    # Force remoteBusyUncertain -> blocked before network -> remoteInvoked MUST be False!
+    svc.state_store.release_in_flight(request_id="FAKE", mark_remote_busy_uncertain=True, uncertain_reason="busy")
+    res_blk = svc.parse_page(DocumentAIRequest(request_id="R-BLK", image_bytes=_png_bytes(), filename="b.png"))
+    assert res_blk.status == DocumentAIStatus.SERVER_BUSY
+    assert res_blk.metadata.get("remoteInvoked") is False
+
+
+def test_aud_v2_06_vl_async_ablation_runs_complex_tables_and_blocks_ordinary_ocr_escalation() -> None:
+    """AUD-V2-06: VL async ablation executes complex tables/CMap while blocking ordinary OCR escalation."""
+    report = run_ablation_suite(profile=DocumentAIProfile.VL, execution_mode="SIMULATED_MOCK")
+    groups = {g["groupId"]: g for g in report["groups"]}
+    assert groups["A"]["actualRemoteCalls"] == 0
+    # Under VL async, Group B (V1 full dual-side) executes more calls than Group C (which blocks ordinary OCR -> VL!)
+    assert groups["B"]["actualRemoteCalls"] > 0
+    assert groups["C"]["actualRemoteCalls"] < groups["B"]["actualRemoteCalls"]
+    # Group F (persistent cache across restart) reduces VL remote calls even further vs Group E!
+    assert groups["F"]["actualRemoteCalls"] < groups["E"]["actualRemoteCalls"]
+    assert report["mechanismDeltasVsGroupB"]["allAuthoritativeVerdictsImmutable"] is True
+

@@ -180,10 +180,19 @@ def compare_critical_numeric_tokens(text_a: str, text_b: str) -> NumericTokenDif
     )
 
 
+_NEGATION_POLARITY_RE = re.compile(
+    r"不承担|不予给付|不负给付|不负责|免除|除外|不含|不包括|非因|不得|无权|不适用|终止|失效|无效|"
+    r"\b(?:not|no|never|without|excluded|exclusion|except|void|terminate|forfeit)\b",
+    re.IGNORECASE,
+)
+
+
 def has_sensitive_numeric_or_clause_signal(text: str) -> bool:
     if not text:
         return False
     if INSURANCE_CRITICAL_KEYWORDS_RE.search(text):
+        return True
+    if _NEGATION_POLARITY_RE.search(text):
         return True
     if re.search(r"[-+]\s*\d|\d+\.\d+|\d+\s*[%％‰]|¥|￥|万元|亿元|\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}", text):
         return True

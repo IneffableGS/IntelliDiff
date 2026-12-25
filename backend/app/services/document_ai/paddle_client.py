@@ -158,6 +158,7 @@ class PaddleDocumentAIProvider:
     ) -> None:
         self._config = config
         self._transport = transport
+        self.last_request_build_ms: float = 0.0
 
     def _headers(self, *, has_json_body: bool = False) -> dict[str, str]:
         headers: dict[str, str] = {"Accept": "application/json"}
@@ -315,7 +316,9 @@ class PaddleDocumentAIProvider:
         *,
         timeout_seconds: float,
     ) -> dict[str, Any]:
+        t_b0 = time.monotonic()
         route, payload = self.build_request_payload(request)
+        self.last_request_build_ms = round(max(0.0, (time.monotonic() - t_b0) * 1000.0), 3)
         status_code, raw_bytes = self._call("POST", route, payload=payload, timeout=timeout_seconds)
         if status_code == 404:
             raise PaddleTransportError(
