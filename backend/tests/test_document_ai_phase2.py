@@ -235,13 +235,27 @@ class TestDocumentAIPhase2Final(unittest.TestCase):
         svc.state_store.mutate(
             lambda st: st.setdefault("persistentJobs", {}).__setitem__(
                 "DAJ-1",
-                {"jobId": "DAJ-1", "taskId": "PC-1", "status": "QUEUED", "fencingToken": 0, "cancelRequested": False, "queuedAt": "2026-12-25T01:00:00Z"},
+                {
+                    "jobId": "DAJ-1",
+                    "taskId": "PC-1",
+                    "status": "QUEUED",
+                    "fencingToken": 0,
+                    "cancelRequested": False,
+                    "queuedAt": "2026-12-25T01:00:00Z",
+                },
             )
         )
         svc.state_store.mutate(
             lambda st: st.setdefault("persistentJobs", {}).__setitem__(
                 "DAJ-2",
-                {"jobId": "DAJ-2", "taskId": "PC-2", "status": "QUEUED", "fencingToken": 0, "cancelRequested": False, "queuedAt": "2026-12-25T01:00:01Z"},
+                {
+                    "jobId": "DAJ-2",
+                    "taskId": "PC-2",
+                    "status": "QUEUED",
+                    "fencingToken": 0,
+                    "cancelRequested": False,
+                    "queuedAt": "2026-12-25T01:00:01Z",
+                },
             )
         )
         c1 = claim_next_queued_job(svc, worker_instance_id="worker-A")
@@ -249,7 +263,8 @@ class TestDocumentAIPhase2Final(unittest.TestCase):
         assert c1 is not None
         self.assertEqual(c1["jobId"], "DAJ-1")
         self.assertEqual(c1["fencingToken"], 1)
-        self.assertIsNone(claim_next_queued_job(svc, worker_instance_id="worker-B"))
+        c2 = claim_next_queued_job(svc, worker_instance_id="worker-B")
+        self.assertIsNone(c2)
 
     def test_p0_2_3_4_persistent_queue_fencing_and_lease_aware_recovery(self) -> None:
         try:

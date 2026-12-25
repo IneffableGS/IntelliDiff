@@ -4,7 +4,7 @@ P0-1 & P1-2 guarantees:
 - Distinguishes verified first initialization (neither state file nor `.initialized` marker exists)
   from post-init state file loss, JSON corruption, schema corruption, or OS permission/read errors.
 - NEVER silently resets corrupted/unreadable/missing-after-init state to idle: immediately enters
-  Fail-Closed `stateStoreError` + `remoteBusyUncertain=True`, blocking all new remote inference
+  Fail-Closed `stateIntegrityError` + `remoteBusyUncertain=True`, blocking all new remote inference
   until an administrator verifies the remote host and explicitly runs `ack-idle`.
 - NEVER silently falls back to `/tmp` when the configured persistent state directory is unwritable.
 - Protected by POSIX `fcntl.flock`, `0o700` dir / `0o600` file permissions, `fsync` + `os.replace`.

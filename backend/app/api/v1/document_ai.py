@@ -70,7 +70,6 @@ def reset_document_ai_circuit_breaker(
         target_id="circuit_breaker",
         detail={
             "remoteBusyUncertainPreserved": bool(result.get("remoteBusyUncertain")),
-            "stateIntegrityErrorPreserved": bool(result.get("stateIntegrityError")),
         },
     )
     session.commit()
@@ -192,16 +191,15 @@ def run_task_document_ai(
 
 
 @router.post("/tasks/{task_id}/cancel")
-def cancel_document_ai_for_task(
+def cancel_document_ai_task_route(
     task_id: str,
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
-    operator = get_operator(request)
     outcome = cancel_task_document_ai(session, task_id=task_id)
     record_audit_log(
         session,
-        operator=operator,
+        operator=get_operator(request),
         action="DOCUMENT_AI_TASK_CANCELLED",
         target_type="pdf_compare_task",
         target_id=task_id,

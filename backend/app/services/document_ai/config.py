@@ -1,4 +1,11 @@
-"""Configuration loader, real contract-fingerprint binding & persistent state directory governance."""
+"""Configuration loader, real contract-fingerprint binding & persistent state directory governance.
+
+P1-1 & P1-2 guarantees:
+- Real contract fingerprint binds: provider, profile, model_version, request_schema_hash,
+  response_schema_hash, field_mapping_version, coordinate_spec, sample_sha256, verification_record_id.
+- NEVER falls back to `/tmp` when the configured persistent state directory is unavailable;
+  marks state store unavailable (Fail-Closed for external Document AI, zero impact on deterministic PDF compare).
+"""
 
 from __future__ import annotations
 
