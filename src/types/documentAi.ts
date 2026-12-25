@@ -1,36 +1,69 @@
 export type DocumentAIMode = 'off' | 'shadow' | 'assist';
 export type DocumentAIProfile = 'lightweight' | 'vl';
+export type DocumentAIStatusCode =
+  | 'ok'
+  | 'disabled'
+  | 'batch_blocked'
+  | 'ai_unavailable'
+  | 'ai_timeout'
+  | 'ai_partial'
+  | 'profile_mismatch'
+  | 'circuit_open'
+  | 'queue_full'
+  | 'server_busy'
+  | 'state_store_error'
+  | 'input_rejected';
+
+export interface DocumentAIContractVerification {
+  verified: boolean;
+  reason: string;
+  expectedFingerprint: string;
+  fieldMappingVersion?: string;
+  coordinateSpec?: string;
+  verifiedProfile?: string;
+  verifiedModelVersion?: string;
+  verifiedSampleSha256?: string;
+  verifiedRecordId?: string;
+  verifiedFingerprint?: string;
+  verifiedAt?: string;
+}
 
 export interface DocumentAIConfigPublic {
   enabled: boolean;
+  configuredMode?: DocumentAIMode;
   mode: DocumentAIMode;
+  modeDowngradedToShadow?: boolean;
   provider: string;
   configured: boolean;
   baseUrlConfigured: boolean;
+  allowedHostsConfigured?: boolean;
   authConfigured: boolean;
   profile: DocumentAIProfile;
   modelVersion: string;
   batchAllowed: boolean;
   vlAllowedInSync: boolean;
+  autoTriggerOnPdfComplete?: boolean;
   maxConcurrency: number;
   queueMaxsize: number;
   maxPagesPerTask: number;
   maxImagePixels: number;
   maxPayloadBytes: number;
+  maxResponseBytes?: number;
   healthTimeoutSeconds: number;
+  healthProbeMinIntervalSeconds?: number;
   queueTimeoutSeconds: number;
   lightweightTimeoutSeconds: number;
   vlTimeoutSeconds: number;
-  postTimeoutCooldownSeconds: number;
   cbFailureThreshold: number;
   cbRecoverySeconds: number;
   cacheEnabled: boolean;
   cacheTtlSeconds: number;
   cacheMaxEntries: number;
   configHash: string;
+  contractVerification?: DocumentAIContractVerification;
 }
 
-export interface DocumentAIHealth {
+export interface DocumentAIHealthSnapshot {
   reachable: boolean;
   healthy: boolean;
   provider: string;
@@ -45,8 +78,8 @@ export interface DocumentAIHealth {
   checkedAt: string;
 }
 
-export interface DocumentAICircuitBreaker {
-  state: 'closed' | 'open' | 'half_open';
+export interface DocumentAICircuitBreakerSnapshot {
+  state: 'closed' | 'open' | 'half_open' | string;
   consecutiveFailures: number;
   failureThreshold: number;
   recoverySeconds: number;
@@ -55,19 +88,37 @@ export interface DocumentAICircuitBreaker {
   lastFailureReason: string;
 }
 
-export interface DocumentAILimiter {
+export interface DocumentAIAckIdleRecord {
+  operator: string;
+  reason: string;
+  evidence: string;
+  taskId?: string;
+  ackedAt: string;
+  wasUncertain?: boolean;
+  previousReason?: string;
+  previousRequestId?: string;
+  previousIntegrityError?: string;
+}
+
+export interface DocumentAILimiterSnapshot {
   maxConcurrency: number;
   inFlight: number;
+  inFlightDetail?: Record<string, unknown> | null;
   queueSize: number;
   queueMaxsize: number;
-  serverBusyCooldownRemainingSeconds: number;
+  remoteBusyUncertain: boolean;
+  remoteBusyReason: string;
+  remoteBusyRequestId?: string;
+  remoteBusySince?: string;
+  stateIntegrityError?: string;
+  lastAckIdle?: DocumentAIAckIdleRecord | null;
   rejectedQueueFull: number;
   rejectedQueueTimeout: number;
   rejectedServerBusy: number;
   crossProcessLockConfigured: boolean;
 }
 
-export interface DocumentAICacheStats {
+export interface DocumentAICacheSnapshot {
   entries: number;
   maxEntries: number;
   ttlSeconds: number;
@@ -79,10 +130,10 @@ export interface DocumentAICacheStats {
 
 export interface DocumentAITraceEntry {
   requestId: string;
-  taskId: string | null;
+  taskId?: string | null;
   provider: string;
   profile: string;
-  mode: DocumentAIMode;
+  mode: string;
   status: string;
   ok: boolean;
   cacheHit: boolean;
@@ -94,7 +145,7 @@ export interface DocumentAITraceEntry {
   at: string;
 }
 
-export interface DocumentAIObservability {
+export interface DocumentAIObservabilitySnapshot {
   totalCalls: number;
   successCalls: number;
   failedCalls: number;
@@ -105,17 +156,17 @@ export interface DocumentAIObservability {
     p95: number | null;
   };
   degradeReasons: Record<string, number>;
-  cache: DocumentAICacheStats;
+  cache: DocumentAICacheSnapshot;
   recentTraces: DocumentAITraceEntry[];
 }
 
 export interface DocumentAIDiagnosticsSnapshot {
   config: DocumentAIConfigPublic;
-  health: DocumentAIHealth;
-  circuitBreaker: DocumentAICircuitBreaker;
-  limiter: DocumentAILimiter;
-  cache: DocumentAICacheStats;
-  observability: DocumentAIObservability;
+  health: DocumentAIHealthSnapshot;
+  circuitBreaker: DocumentAICircuitBreakerSnapshot;
+  limiter: DocumentAILimiterSnapshot;
+  cache: DocumentAICacheSnapshot;
+  observability: DocumentAIObservabilitySnapshot;
   generatedAt: string;
 }
 
@@ -123,6 +174,7 @@ export interface DocumentAITextBlock {
   text: string;
   pageNo: number;
   bbox: number[] | null;
+  polygon: number[][] | null;
   confidence: number | null;
   blockType: string;
   readingOrder: number | null;
@@ -156,12 +208,15 @@ export interface DocumentAIPageEvidence {
 }
 
 export interface DocumentAIResultItem {
-  status: string;
+  status: DocumentAIStatusCode;
   ok: boolean;
   mode: DocumentAIMode;
   provider: string;
   profile: string;
   requestId: string;
+  side?: 'old' | 'new' | string;
+  pageNo?: number;
+  reason?: string;
   pages: DocumentAIPageEvidence[];
   expectedPages: number;
   receivedPages: number;
@@ -176,11 +231,27 @@ export interface DocumentAIResultItem {
   contractVerified: boolean;
 }
 
-export interface DocumentAIOverlay {
+export interface DocumentAIJobState {
+  jobId: string;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'DEGRADED' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED' | string;
+  trigger?: string;
+  operator?: string;
+  fencingToken?: number;
+  requestedPages?: number[];
+  side?: string;
+  queuedAt?: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt?: string;
+  errorMessage?: string;
+}
+
+export interface DocumentAIOverlayPayload {
   enabled: boolean;
   mode: DocumentAIMode;
+  profile?: DocumentAIProfile | string;
   applied: boolean;
-  authoritativeSource: 'deterministic_engine';
+  authoritativeSource: string;
   verdictMutated?: boolean;
   diffsMutated?: boolean;
   coreChecksMutated?: boolean;
@@ -188,4 +259,5 @@ export interface DocumentAIOverlay {
   degradedCount?: number;
   advisoryNotes?: string[];
   results: DocumentAIResultItem[];
+  job?: DocumentAIJobState;
 }
