@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "docai-experiments-config-v1.0",
+  "groups": [
+    {
+      "id": "A",
+      "label": "Deterministic Native Baseline",
+      "localOcr": false,
+      "remoteAi": "none"
+    },
+    {
+      "id": "B",
+      "label": "Deterministic + Local OCR",
+      "localOcr": true,
+      "remoteAi": "none"
+    },
+    {
+      "id": "C",
+      "label": "Full Local + PP-OCRv5 (All Pages)",
+      "localOcr": true,
+      "remoteAi": "all_lightweight"
+    },
+    {
+      "id": "D",
+      "label": "Full Local + PaddleOCR-VL-1.8 (All Pages)",
+      "localOcr": true,
+      "remoteAi": "all_vl"
+    },
+    {
+      "id": "E",
+      "label": "Intelligent Difficult-Page Routing + Cost-Aware AI",
+      "localOcr": true,
+      "remoteAi": "intelligent_router"
+    }
+  ],
+  "budget": {
+    "maxAiPagesPerDoc": 2,
+    "maxExtraLatencyMs": 100000.0,
+    "singleConcurrencyEnforced": true,
+    "batchAllowed": false
+  }
+}

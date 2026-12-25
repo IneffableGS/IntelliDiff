@@ -1,0 +1,82 @@
+{
+  "sampleId": "DAI-BM-007",
+  "scenario": "core_field_subtle_unit_diff",
+  "docType": "policy_contract",
+  "synthetic": true,
+  "piiFree": true,
+  "pageCount": 1,
+  "expectedDifficultPages": [],
+  "referenceNewText": "PolicyNo: SYNTH20260007 GuaranteedRate: 3.0% Amount: 100,000.00 RMB CoolingOff: 20 days",
+  "expectedNewFields": {
+    "ContNo": "SYNTH20260007",
+    "Amnt": "100,000.00"
+  },
+  "expectedNewNumbers": [
+    "3.0%",
+    "100,000.00",
+    "20"
+  ],
+  "expectedNewTableRows": [],
+  "expectedDiffs": [
+    {
+      "diffId": "DIFF-007-RATE",
+      "oldToken": "3.5%",
+      "newToken": "3.0%"
+    },
+    {
+      "diffId": "DIFF-007-COOL",
+      "oldToken": "15",
+      "newToken": "20"
+    }
+  ],
+  "pageSignals": {
+    "old": {},
+    "new": {}
+  },
+  "simulatedResponses": {
+    "lightweight": {
+      "old": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260007",
+            "GuaranteedRate: 3.5%",
+            "Amount: 100,000.00 RMB",
+            "CoolingOff: 15 days"
+          ]
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260007",
+            "GuaranteedRate: 3.0%",
+            "Amount: 100,000.00 RMB",
+            "CoolingOff: 20 days"
+          ]
+        }
+      }
+    },
+    "vl": {
+      "old": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260007",
+            "GuaranteedRate: 3.5%",
+            "Amount: 100,000.00 RMB",
+            "CoolingOff: 15 days"
+          ]
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260007",
+            "GuaranteedRate: 3.0%",
+            "Amount: 100,000.00 RMB",
+            "CoolingOff: 20 days"
+          ]
+        }
+      }
+    }
+  }
+}

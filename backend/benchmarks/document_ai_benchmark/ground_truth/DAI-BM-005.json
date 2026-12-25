@@ -1,0 +1,107 @@
+{
+  "sampleId": "DAI-BM-005",
+  "scenario": "low_quality_noisy_scan",
+  "docType": "policy_contract",
+  "synthetic": true,
+  "piiFree": true,
+  "pageCount": 1,
+  "expectedDifficultPages": [
+    1
+  ],
+  "referenceNewText": "PolicyNo: SYNTH20260005 FirstPremium: 12,850.00 RMB BankAcc: 6222021001123456",
+  "expectedNewFields": {
+    "ContNo": "SYNTH20260005",
+    "ShiftPremAndPrem": "12,850.00",
+    "AppntBankAccNo": "6222021001123456"
+  },
+  "expectedNewNumbers": [
+    "12,850.00",
+    "6222021001123456"
+  ],
+  "expectedNewTableRows": [],
+  "expectedDiffs": [
+    {
+      "diffId": "DIFF-005-PREM",
+      "oldToken": "12,800.00",
+      "newToken": "12,850.00"
+    }
+  ],
+  "pageSignals": {
+    "old": {
+      "1": {
+        "hasInsuranceCriticalContent": true,
+        "localOcrBlocks": [
+          {
+            "text": "PolicyNo: SYNTH20260005",
+            "confidence": 0.68
+          },
+          {
+            "text": "FirstPremium: 12,800.00 RMB",
+            "confidence": 0.61
+          }
+        ]
+      }
+    },
+    "new": {
+      "1": {
+        "hasInsuranceCriticalContent": true,
+        "localOcrBlocks": [
+          {
+            "text": "PolicyNo: SYNTH20260005",
+            "confidence": 0.67
+          },
+          {
+            "text": "FirstPremium: 12,800.00 RMB",
+            "confidence": 0.59
+          }
+        ]
+      }
+    }
+  },
+  "simulatedResponses": {
+    "lightweight": {
+      "old": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260005",
+            "FirstPremium: 12,800.00 RMB",
+            "BankAcc: 6222021001123456"
+          ],
+          "confidence": 0.92
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260005",
+            "FirstPremium: 12,850.00 RMB",
+            "BankAcc: 6222021001123456"
+          ],
+          "confidence": 0.92
+        }
+      }
+    },
+    "vl": {
+      "old": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260005",
+            "FirstPremium: 12,800.00 RMB",
+            "BankAcc: 6222021001123456"
+          ],
+          "confidence": 0.95
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260005",
+            "FirstPremium: 12,850.00 RMB",
+            "BankAcc: 6222021001123456"
+          ],
+          "confidence": 0.95
+        }
+      }
+    }
+  }
+}

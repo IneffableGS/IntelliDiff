@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "docai-benchmark-registry-v1.0",
+  "benchmarkVersion": "1.0.0-phase4a",
+  "protectedBaselineUntouched": true,
+  "notes": "Independent Document AI Benchmark covering 8 canonical insurance/document scenarios. Zero PII, zero real policies.",
+  "samples": [
+    {
+      "sampleId": "DAI-BM-001",
+      "scenario": "native_clean_policy",
+      "title": "Clean Native Electronic Policy (Control)",
+      "docType": "policy_contract",
+      "pageCount": 2,
+      "expectedDifficultPages": [],
+      "groundTruthFile": "ground_truth/DAI-BM-001.json",
+      "synthetic": true,
+      "piiFree": true
+    },
+    {
+      "sampleId": "DAI-BM-002",
+      "scenario": "scanned_policy_numeric_diff",
+      "title": "Scanned Policy Schedule with Amount & Waiting Period Diff",
+      "docType": "policy_contract",
+      "pageCount": 2,
+      "expectedDifficultPages": [
+        2
+      ],
+      "groundTruthFile": "ground_truth/DAI-BM-002.json",
+      "synthetic": true,
+      "piiFree": true
+    },
+    {
+      "sampleId": "DAI-BM-003",
+      "scenario": "cmap_garbled_clause",
+      "title": "CMap / ToUnicode Garbled Key Liability Clause",
+      "docType": "product_manual",
+      "pageCount": 1,
+      "expectedDifficultPages": [
+        1
+      ],
+      "groundTruthFile": "ground_truth/DAI-BM-003.json",
+      "synthetic": true,
+      "piiFree": true
+    },
+    {
+      "sampleId": "DAI-BM-004",
+      "scenario": "complex_cash_value_table",
+      "title": "Complex Cash Value / Benefit Illustration Table",
+      "docType": "product_manual",
+      "pageCount": 2,
+      "expectedDifficultPages": [
+        2
+      ],
+      "groundTruthFile": "ground_truth/DAI-BM-004.json",
+      "synthetic": true,
+      "piiFree": true
+    },
+    {
+      "sampleId": "DAI-BM-005",
+      "scenario": "low_quality_noisy_scan",
+      "title": "Low-Contrast Noisy Scan with Premium Diff",
+      "docType": "policy_contract",
+      "pageCount": 1,
+      "expectedDifficultPages": [
+        1
+      ],
+      "groundTruthFile": "ground_truth/DAI-BM-005.json",
+      "synthetic": true,
+      "piiFree": true
+    },
+    {
+      "sampleId": "DAI-BM-006",
+      "scenario": "multi_column_manual_layout",
+      "title": "Two-Column Product Manual Exclusions Layout",
+      "docType": "product_manual",
+      "pageCount": 1,
+      "expectedDifficultPages": [
+        1
+      ],
+      "groundTruthFile": "ground_truth/DAI-BM-006.json",
+      "synthetic": true,
+      "piiFree": true
+    },
+    {
+      "sampleId": "DAI-BM-007",
+      "scenario": "core_field_subtle_unit_diff",
+      "title": "Subtle Decimal, Percentage & Unit Diff on Native Policy",
+      "docType": "policy_contract",
+      "pageCount": 1,
+      "expectedDifficultPages": [],
+      "groundTruthFile": "ground_truth/DAI-BM-007.json",
+      "synthetic": true,
+      "piiFree": true
+    },
+    {
+      "sampleId": "DAI-BM-008",
+      "scenario": "cross_page_continuation_table",
+      "title": "Cross-Page Continuation Benefit Table",
+      "docType": "product_manual",
+      "pageCount": 2,
+      "expectedDifficultPages": [
+        2
+      ],
+      "groundTruthFile": "ground_truth/DAI-BM-008.json",
+      "synthetic": true,
+      "piiFree": true
+    }
+  ]
+}
