@@ -2,9 +2,28 @@
 
 瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
 
-> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 25 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 26 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
 > **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md、docs/development-log.md 及 `docs/devlog/2026-12-19.md` ~ `2026-12-22.md` 全部无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
 > **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
+
+---
+
+## 2026-12-26（周六）
+
+### IntelliDiff × Paddle Document AI 性能优化 V2 专项重构（`已知限制通过 / PASS WITH CONDITIONS · 内网实机性能验收 DEFERRED`）
+
+> 独立专项分支 `feat/document-ai-performance-optimization`（基于 `main` `42b4e7a` / `v1.0.0-docai-off-rc1`），冻结核心目录 `backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**，零新增数据库表/DDL、零新增第三方离线 wheel；全量默认保持关闭（`DOCUMENT_AI_ENABLED=false`、`MODE=off`、`BATCH_ALLOWED=false`、`VL_ALLOWED_IN_SYNC=false`），并支持 `DOCUMENT_AI_PERF_OPT_ENABLED=false` 一键回退至 V1 策略。同步新增专项技术报告 [`docs/DOCUMENT_AI_PERF_V2_REPORT.md`](docs/DOCUMENT_AI_PERF_V2_REPORT.md)、工程知识库条目 `EK-AI-07` 与前后端「更新日志」条目 `RM-20261226-01`。
+
+#### 1. 核心能力落地与缺陷根治
+- **P0-1 & P1-1 ROI 局部精准识别与自适应分辨率（`roi_renderer.py`）**：基于确定性引擎已有证据（差异 BBox、`uninspectedRegions`、低置信 OCR、核心字段、表格）生成 ROI，按保险语义自动扩展 KV 标签/数值/单位与表头上下文边距，合并相邻/重叠区域，针对跨页续表/不可安全裁剪页自动回退整页；按内容复杂度（小数点/金额/数字/表格/扫描质量）自适应提升 ROI 分辨率至 180–200 DPI（仅无损 PNG），正确处理 PDF CropBox/MediaBox 与页面旋转，并将模型返回坐标精确反映射至原始 PDF 页坐标系。
+- **P0-2 & P0-3 多级路由与真实页面对齐单/双侧规划（`router_v2.py`、`strategy/insurance_domain.py`）**：落地 L0–L5 六级核验路由（缓存复用 → 确定性引擎 → 本地 OCR → PP-OCRv5 → PaddleOCR-VL-1.8 → 人工复核），严格遵守互斥运行档位且禁止普通 OCR 无条件升级至 VL；基于 `pageMatches` 支持插页、删页、错位、重排对齐，单侧原生证据充足时仅对困难侧发起辅助调用，并修复共享差异 `hasOcrSource` 误染干净原生侧的缺陷；耗时成本采用保守不确定性区间（样本 `<5` 绝不虚构 P50/P95）。
+- **P0-4 & P0-5 持久化内容寻址缓存与跨进程 Single-Flight（`persistent_cache.py`、`single_flight.py`）**：建设 L1 内存 LRU + L2 SQLite WAL 持久化内容寻址缓存（零 Redis/Kafka 依赖、11 维完整键、页码/任务中性存储与命中重绑定、SHA-256 完整性校验、损坏安全降级、TTL/容量/磁盘配额、严禁缓存失败/截断输出、严禁视觉相似度复用），根治旧 `DocumentAICache` 跨任务 `page_no` 串染缺陷；建设跨线程/跨进程 Single-Flight 在途合并（等待者取消隔离、超时保持 `remoteBusyUncertain` Fail-Closed 不重提）。
+- **P1-2 ~ P1-4 受控 API 能力矩阵、预算遥测与断点续跑（`api_capabilities.py`、`budget_telemetry.py`、`orchestrator.py`、`document_ai.py`）**：建立 PaddleX 3.8 参数白名单（未验证候选参数默认拦截、复杂表格/整页严禁关版面检测、变更联动契约指纹与缓存失效）；落地 11 阶段遥测与 6 类耗时分离、区域级渐进式 DB 落盘与确定性 `unitId` 断点续跑、管理员专属 `diagnosticLongRun` 与 `POST /api/v1/document-ai/cache/clear`（OpenAPI 路由 `118 → 119`，纳入 4 角色 RBAC/CSRF）；前端 `DocumentAiEvidenceDrawer` 与 `DocumentAiStatusPanel` 遵循 `DESIGN.md` 展示真实区域进度、ROI 像素缩减、L1/L2 缓存与在途合并及断点续跑按钮。
+
+#### 2. 全量验证与 A–F 受控消融实测
+- **后端全量回归（`pytest backend/tests`）**：**`619 passed, 4 skipped, 0 failed`**（5m 06s，含新增 11 项 V2 专项测试、既有 27 项 Document AI 测试、119 路由 OpenAPI 快照与 4 角色 RBAC/CSRF 矩阵）。
+- **前端检查与构建（`npm run check`）**：`tsc --noEmit` 0 错误、**`117/117`** 单测通过（含 `u1DesignGovernance.test.ts`）、`vite build` 通过。
+- **A–F 受控消融实验（`SIMULATED_MOCK`，`scripts/benchmark_document_ai_v2.py --profile lightweight`）**：A 组 OFF 模式 `0` 次外调；相对改造前 B 组基线（`10` 次整页双侧调用、`21,762,000 px`），F 组（全量 V2 + 重启后 L2 缓存命中）降至 **`4` 次调用（-60.0%）**、**`3,089,789 px`（-85.8%）**，全部 6 组权威确定性裁决/差异/核心字段 100% 不变。明确标注 `isRealModelEvidence=false`，真实内网模型整页 vs ROI 性能与业务价值验收（`IV-V2-01 ~ IV-V2-05`）标记 **`DEFERRED`**，停靠于内网验收门禁。
 
 ---
 

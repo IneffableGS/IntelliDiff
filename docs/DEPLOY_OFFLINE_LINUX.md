@@ -952,6 +952,13 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 3. **4K 登录页资源回退说明**：`LandscapeLiquidGlassRenderer.ts` 支持按优先级渐进加载 `RUI_wallpaper_4k.webp`、`RUI_wallpaper_masks_4k.webp`、`RUI_wallpaper_brand_mask_4k.webp`；若离线包或目标机未附带 4K 素材，会自动无缝回退至仓库自带的 `RUI_wallpaper_clean.jpg`、`RUI_wallpaper_masks.png`、`RUI_wallpaper_brand_mask.png`，不影响登录与渲染。
 4. **默认配置对齐**：默认批处理调度为每日两次 `11:30` / `16:30`（`BATCH_CRON="30 11,16 * * *"`、`BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`）；默认管理员邮箱 `BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"`、单位 `BOOTSTRAP_ADMIN_ORG_NAME="总公司"`。
 
+### 2026-12-26 离线升级影响说明（Document AI 性能优化 V2，默认保持 OFF）
+
+1. **零新增离线依赖与零数据库 DDL**：性能优化 V2 新增模块（`roi_renderer.py`、`router_v2.py`、`persistent_cache.py`、`single_flight.py`、`api_capabilities.py`、`budget_telemetry.py`、`strategy/insurance_domain.py`、`evaluation/perf_v2_benchmark.py`）全部基于 Python 3.11 标准库（含内置 `sqlite3` WAL）与现有 `PyMuPDF` 实现，**无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包、Redis 或 Kafka**；MySQL/SQLite 应用库**零新增表与零 DDL 变更**。
+2. **默认强制关闭与一键策略回退**：保持 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false` 默认关闭零外调；如需在开启联调后回退至上一版整页双侧策略，设置 `DOCUMENT_AI_PERF_OPT_ENABLED=false` 即可秒级回退，所有安全与并发治理继续生效。
+3. **持久化缓存与目录权限**：L2 持久化内容寻址缓存默认落盘于 `DOCUMENT_AI_CACHE_DB_PATH`（默认 `/idiff/.data/document_ai/evidence_cache.sqlite3`，与状态文件同处 `0700` 服务用户独享目录，严禁指向 `/tmp`），不存储原始 PDF/图片字节与任务敏感身份，支持管理员通过 `POST /api/v1/document-ai/cache/clear`（OpenAPI 路由 `118 → 119`）一键审计清理。
+4. **内网实机验收工具升级**：`scripts/verify_document_ai_intranet.py` 新增 `--pdf`、`--page`、`--roi-bbox`（真实内网全页 vs ROI 耗时与完整性对比）与 `--probe-optional-params`（受控参数能力探测）；另附 `scripts/benchmark_document_ai_v2.py`（本地 `SIMULATED_MOCK` A–F 机制消融）。详见 `docs/DOCUMENT_AI_PERF_V2_REPORT.md`。
+
 ### 2026-12-25 离线升级影响说明（Document AI 可选适配层，默认安全关闭）
 
 1. **零新增离线依赖**：新增的 `backend/app/services/document_ai/` 适配层、`backend/app/api/v1/document_ai.py` 路由、`scripts/verify_document_ai_intranet.py` 内网验收脚本与前端诊断/证据抽屉组件全部基于 Python 3.11 标准库及现有依赖实现，**无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或本地 OCR 模型**。
