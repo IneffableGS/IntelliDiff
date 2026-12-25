@@ -23,15 +23,31 @@ import os
 import secrets
 import socket
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from app.services.document_ai.budget_telemetry import (
+    JobTelemetrySummary,
+    UnitStageTelemetry,
+)
 from app.services.document_ai.protocol import (
     DocumentAIMode,
     DocumentAIRequest,
     DocumentAIResult,
+)
+from app.services.document_ai.roi_renderer import (
+    PREPROCESSING_VERSION,
+    RENDER_POLICY_VERSION,
+    RenderedRegion,
+    map_region_evidence_to_pdf_coords,
+    render_pdf_region_png,
+)
+from app.services.document_ai.router_v2 import (
+    build_document_execution_plan,
+    make_deterministic_unit_id,
 )
 from app.services.document_ai.service import (
     DocumentAIService,
@@ -563,6 +579,48 @@ def _finalize_persistent_job(
         return 0
 
 
+def _build_legacy_units_from_target_pages(
+    *,
+    task_id: str,
+    target_pages: list[dict[str, Any]],
+    side: str,
+    trigger: str,
+) -> list[dict[str, Any]]:
+    """Convert V1 `targetPages` + `side` into unit records for full backward compatibility."""
+    sides_to_run = ["old", "new"] if side == "both" else ([side] if side in {"old", "new"} else ["old", "new"])
+    units: list[dict[str, Any]] = []
+    for page_spec in target_pages:
+        pno = int(page_spec["pageNumber"])
+        reason = str(page_spec.get("reason") or trigger)
+        for s_name in sides_to_run:
+            uid = make_deterministic_unit_id(
+                task_id=task_id,
+                side=s_name,
+                page_no=pno,
+                bbox_pdf=None,
+                coverage_scope="full_page",
+            )
+            units.append(
+                {
+                    "unitId": uid,
+                    "side": s_name,
+                    "docRole": "baseline" if s_name == "old" else "target",
+                    "pageNo": pno,
+                    "counterpartPageNo": pno,
+                    "alignmentType": "matched",
+                    "tier": "L3_REMOTE_PP_OCRV5",
+                    "coverageScope": "full_page",
+                    "bboxPdf": None,
+                    "reason": reason,
+                    "singleSideSelected": (len(sides_to_run) == 1),
+                    "hasSmallFontOrDenseDigits": False,
+                    "preserveTableContext": False,
+                    "diffIds": [],
+                }
+            )
+    return units
+
+
 def execute_claimed_document_ai_job(
     session_factory: Callable[[], Any],
     *,
@@ -574,7 +632,7 @@ def execute_claimed_document_ai_job(
     heartbeat_interval_seconds: float | None = None,
     fault_hook: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Execute claimed job with P0-1 DB-first finalization & P0-4 background lease heartbeat."""
+    """Execute claimed job with P0-1 DB-first finalization, progressive unit checkpoints & V2 ROI/cache/telemetry."""
     svc = service or get_document_ai_service()
     cfg = svc.config
     lock_file = _db_lock_path_for_service(svc)
@@ -586,18 +644,37 @@ def execute_claimed_document_ai_job(
     trigger = str(job_record.get("trigger") or "manual")
     side = str(job_record.get("side") or "both")
     target_pages = list(job_record.get("targetPages") or [])
+    target_units = list(job_record.get("targetUnits") or [])
+    resume_enabled = bool(job_record.get("resume", True))
+    diagnostic_long_run = bool(job_record.get("diagnosticLongRun", False))
+    namespace = str(job_record.get("namespace") or "default")
+    plan_meta = dict(job_record.get("planSummary") or {})
     lease_sec = compute_job_lease_seconds(svc)
+    if diagnostic_long_run and cfg.profile.value == "vl":
+        lease_sec = max(lease_sec, float(cfg.vl_diagnostic_timeout_seconds) + 60.0)
 
-    render_fn = renderer or (
-        lambda p, pno, d, mp: render_pdf_page_png(p, pno, dpi=d, max_pixels=mp)
-    )
+    if not target_units:
+        target_units = _build_legacy_units_from_target_pages(
+            task_id=task_id,
+            target_pages=target_pages,
+            side=side,
+            trigger=trigger,
+        )
 
+    total_units = len(target_units)
+    t_job_start = time.monotonic()
+
+    # Load existing completed results for checkpoint resume (P1-4) while transitioning DB to RUNNING
+    prior_completed_by_unit: dict[str, dict[str, Any]] = {}
     with session_factory() as sess:
-        applied, cur_sec = atomic_merge_document_ai_section(
-            sess,
-            task_id,
-            lambda prev: {
-                **(prev or {}),
+        def _mark_running(prev: dict[str, Any] | None) -> dict[str, Any]:
+            prev_dict = prev or {}
+            if resume_enabled:
+                for prev_res in prev_dict.get("results") or []:
+                    if isinstance(prev_res, dict) and prev_res.get("ok") and prev_res.get("unitId"):
+                        prior_completed_by_unit[str(prev_res["unitId"])] = copy.deepcopy(prev_res)
+            return {
+                **prev_dict,
                 "enabled": True,
                 "mode": cfg.effective_mode.value,
                 "profile": cfg.profile.value,
@@ -606,7 +683,7 @@ def execute_claimed_document_ai_job(
                 "diffsMutated": False,
                 "coreChecksMutated": False,
                 "job": {
-                    **((prev or {}).get("job") or {}),
+                    **(prev_dict.get("job") or {}),
                     "jobId": job_id,
                     "status": "RUNNING",
                     "workerInstanceId": worker_id,
@@ -615,10 +692,20 @@ def execute_claimed_document_ai_job(
                     "startedAt": job_record.get("startedAt") or _utc_now_iso(),
                     "heartbeatAt": _utc_now_iso(),
                     "leaseExpiresAt": job_record.get("leaseExpiresAt"),
+                    "totalUnits": total_units,
+                    "completedUnits": 0,
+                    "resumedUnits": 0,
+                    "degradedUnits": 0,
+                    "pendingUnits": total_units,
                     "updatedAt": _utc_now_iso(),
                     "finishedAt": None,
                 },
-            },
+            }
+
+        applied, cur_sec = atomic_merge_document_ai_section(
+            sess,
+            task_id,
+            _mark_running,
             model_cls=model_cls,
             lock_file_path=lock_file,
             expected_job_id=job_id,
@@ -638,88 +725,295 @@ def execute_claimed_document_ai_job(
     hb.start()
 
     task_dir = Path(pdf_compare_dir) / task_id
-    sides_to_run = ["old", "new"] if side == "both" else ([side] if side in {"old", "new"} else ["old", "new"])
-
     collected: list[dict[str, Any]] = []
     ok_count = 0
     degraded_count = 0
+    resumed_count = 0
+    budget_stopped_count = 0
     cancelled = False
 
+    job_telemetry = JobTelemetrySummary(
+        task_id=task_id,
+        job_id=job_id,
+        candidate_generation_ms=float(plan_meta.get("candidateGenerationMs") or 0.0),
+        routing_ms=float(plan_meta.get("routingMs") or 0.0),
+        user_interactive_wait_ms=0.0,
+        planned_naive_calls=int(plan_meta.get("plannedNaiveFullDualCalls") or total_units),
+        planned_calls=total_units,
+        full_page_calls=int(plan_meta.get("fullPageCalls") or sum(1 for u in target_units if u.get("coverageScope") == "full_page")),
+        roi_calls=int(plan_meta.get("roiCalls") or sum(1 for u in target_units if u.get("coverageScope") != "full_page")),
+        single_side_calls=int(plan_meta.get("singleSideCalls") or sum(1 for u in target_units if u.get("singleSideSelected"))),
+        dual_side_calls=int(plan_meta.get("dualSideCalls") or sum(1 for u in target_units if not u.get("singleSideSelected"))),
+        manual_review_units=int(plan_meta.get("manualReviewCount") or 0),
+    )
+
     try:
-        for page_spec in target_pages:
-            pno = int(page_spec["pageNumber"])
-            reason = str(page_spec.get("reason") or trigger)
-            for s_name in sides_to_run:
-                if hb.lost_lease or not _renew_job_lease(
-                    svc,
-                    job_id=job_id,
-                    worker_instance_id=worker_id,
-                    fencing_token=fencing_token,
-                    lease_seconds=lease_sec,
-                ):
-                    cancelled = True
-                    break
+        for u_idx, unit in enumerate(target_units):
+            uid = str(unit["unitId"])
+            s_name = str(unit["side"])
+            pno = int(unit["pageNo"])
+            cpno = unit.get("counterpartPageNo")
+            align_type = str(unit.get("alignmentType") or "matched")
+            scope = str(unit.get("coverageScope") or "full_page")
+            raw_bbox = unit.get("bboxPdf")
+            bbox_tuple = tuple(float(v) for v in raw_bbox) if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4 else None
+            reason = str(unit.get("reason") or trigger)
+            is_single_side = bool(unit.get("singleSideSelected", False))
 
-                pdf_file = task_dir / f"{s_name}.pdf"
-                req_id = f"DAI-{task_id[:12]}-{s_name}-P{pno}-{secrets.token_hex(3).upper()}"
-                try:
-                    img_bytes = render_fn(pdf_file, pno, 150, cfg.max_image_pixels)
-                except Exception as render_exc:  # noqa: BLE001
-                    degraded_count += 1
-                    collected.append(
-                        {
-                            "requestId": req_id,
-                            "side": s_name,
-                            "pageNo": pno,
-                            "reason": reason,
-                            "status": "input_rejected",
-                            "ok": False,
-                            "degraded": True,
-                            "degradeReason": "render_failed",
-                            "errorMessage": f"页面图像提取失败：{type(render_exc).__name__}: {render_exc}",
-                            "pages": [],
-                            "elapsedMs": 0.0,
-                        }
-                    )
-                    continue
-
-                req = DocumentAIRequest(
-                    request_id=req_id,
-                    image_bytes=img_bytes,
-                    filename=f"{s_name}_page_{pno}.png",
-                    page_no=pno,
-                    expected_pages=1,
-                    profile=cfg.profile,
-                    mime_type="image/png",
-                    task_id=task_id,
-                    is_batch=False,
-                    reason=reason,
-                )
-                hb.set_active_request_id(req_id)
-                try:
-                    res = svc.parse_page(req, is_sync_interactive=False)
-                finally:
-                    hb.set_active_request_id(None)
-
-                entry = res.to_dict()
-                entry["side"] = s_name
-                entry["pageNo"] = pno
-                entry["reason"] = reason
-                collected.append(entry)
-                if res.ok:
-                    ok_count += 1
-                elif res.degraded:
-                    degraded_count += 1
-
-                with session_factory() as sess:
-                    _persist_ai_invocation_best_effort(
-                        sess,
-                        task_id=task_id,
-                        result=res,
-                        operator=operator,
-                    )
-            if cancelled:
+            if hb.lost_lease or not _renew_job_lease(
+                svc,
+                job_id=job_id,
+                worker_instance_id=worker_id,
+                fencing_token=fencing_token,
+                lease_seconds=lease_sec,
+            ):
+                cancelled = True
                 break
+
+            # P1-4 Checkpoint Resume: reuse already-completed unit from DB without re-invoking model!
+            if resume_enabled and uid in prior_completed_by_unit:
+                reused = copy.deepcopy(prior_completed_by_unit[uid])
+                reused["resumedFromCheckpoint"] = True
+                collected.append(reused)
+                ok_count += 1
+                resumed_count += 1
+                job_telemetry.checkpoint_resumed_units += 1
+                continue
+
+            # P1-3 Runtime extra-budget enforcement (stop subsequent calls gracefully when exceeded)
+            if (
+                cfg.max_task_extra_budget_ms > 0
+                and u_idx > 0
+                and ((time.monotonic() - t_job_start) * 1000.0) >= cfg.max_task_extra_budget_ms
+            ):
+                budget_stopped_count += 1
+                degraded_count += 1
+                collected.append(
+                    {
+                        "unitId": uid,
+                        "requestId": f"BUDGET-{uid}",
+                        "side": s_name,
+                        "pageNo": pno,
+                        "counterpartPageNo": cpno,
+                        "alignmentType": align_type,
+                        "coverageScope": scope,
+                        "reason": reason,
+                        "status": "ai_partial",
+                        "ok": False,
+                        "degraded": True,
+                        "degradeReason": "task_budget_exhausted",
+                        "errorMessage": f"超出单任务推理耗时预算（{cfg.max_task_extra_budget_ms:.0f}ms），已停止后续区域调用并保留已完成结果",
+                        "pages": [],
+                        "elapsedMs": 0.0,
+                    }
+                )
+                continue
+
+            pdf_file = task_dir / f"{s_name}.pdf"
+            req_id = f"DAI-{task_id[:12]}-{s_name}-P{pno}-{secrets.token_hex(3).upper()}"
+            u_tel = UnitStageTelemetry(
+                unit_id=uid,
+                side=s_name,
+                page_no=pno,
+                coverage_scope=scope,
+                profile=cfg.profile.value,
+                tier=str(unit.get("tier") or ""),
+                single_side=is_single_side,
+                client_timeout_sec=cfg.inference_timeout_for(cfg.profile, diagnostic_long_run=diagnostic_long_run),
+            )
+            t_unit_start = time.monotonic()
+
+            rendered_region: RenderedRegion | None = None
+            try:
+                if renderer is not None:
+                    t_r0 = time.monotonic()
+                    img_bytes = renderer(pdf_file, pno, cfg.base_dpi, cfg.max_image_pixels)
+                    u_tel.pdf_render_ms = (time.monotonic() - t_r0) * 1000.0
+                    u_tel.image_bytes_len = len(img_bytes)
+                    u_tel.dpi = cfg.base_dpi
+                else:
+                    rendered_region = render_pdf_region_png(
+                        pdf_file,
+                        pno,
+                        roi_bbox_pdf=bbox_tuple if (cfg.perf_opt_enabled and cfg.roi_enabled) else None,
+                        coverage_scope=scope,
+                        base_dpi=cfg.base_dpi,
+                        adaptive_dpi=bool(cfg.perf_opt_enabled and cfg.adaptive_dpi_enabled),
+                        has_small_font_or_dense_digits=bool(unit.get("hasSmallFontOrDenseDigits", False)),
+                        is_table=bool(unit.get("preserveTableContext", False)),
+                        is_low_quality_scan=("scan" in reason.lower() or "ocr" in reason.lower()),
+                        max_pixels=cfg.max_image_pixels,
+                        max_payload_bytes=cfg.max_payload_bytes,
+                    )
+                    img_bytes = rendered_region.image_bytes
+                    u_tel.pdf_render_ms = rendered_region.render_ms
+                    u_tel.image_bytes_len = len(img_bytes)
+                    u_tel.input_pixels_sent = rendered_region.pixel_count
+                    u_tel.input_pixels_full_page_est = rendered_region.full_page_pixel_estimate
+                    u_tel.dpi = rendered_region.dpi
+            except Exception as render_exc:  # noqa: BLE001
+                degraded_count += 1
+                u_tel.degraded = True
+                u_tel.degrade_reason = "render_failed"
+                u_tel.total_unit_ms = (time.monotonic() - t_unit_start) * 1000.0
+                job_telemetry.degraded_units += 1
+                job_telemetry.units.append(u_tel)
+                collected.append(
+                    {
+                        "unitId": uid,
+                        "requestId": req_id,
+                        "side": s_name,
+                        "pageNo": pno,
+                        "counterpartPageNo": cpno,
+                        "alignmentType": align_type,
+                        "coverageScope": scope,
+                        "reason": reason,
+                        "status": "input_rejected",
+                        "ok": False,
+                        "degraded": True,
+                        "degradeReason": "render_failed",
+                        "errorMessage": f"页面区域图像提取失败：{type(render_exc).__name__}: {render_exc}",
+                        "pages": [],
+                        "elapsedMs": round(u_tel.total_unit_ms, 2),
+                    }
+                )
+                continue
+
+            req = DocumentAIRequest(
+                request_id=req_id,
+                image_bytes=img_bytes,
+                filename=f"{s_name}_page_{pno}_{scope}.png",
+                page_no=pno,
+                expected_pages=1,
+                profile=cfg.profile,
+                mime_type="image/png",
+                task_id=task_id,
+                is_batch=False,
+                reason=reason,
+                coverage_scope=rendered_region.coverage_scope if rendered_region else scope,
+                namespace=namespace,
+                preprocessing_version=PREPROCESSING_VERSION,
+                render_policy_version=RENDER_POLICY_VERSION,
+                diagnostic_long_run=diagnostic_long_run,
+                cancel_check=lambda: hb.lost_lease,
+            )
+            hb.set_active_request_id(req_id)
+            try:
+                res = svc.parse_page(req, is_sync_interactive=False)
+            finally:
+                hb.set_active_request_id(None)
+
+            # Inverse coordinate mapping back to original PDF page space for ROI crops (P0-1)
+            mapped_pages = res.pages
+            if rendered_region is not None and not rendered_region.is_full_page and res.pages:
+                t_map0 = time.monotonic()
+                mapped_pages = map_region_evidence_to_pdf_coords(
+                    res.pages,
+                    region=rendered_region,
+                    target_page_no=pno,
+                )
+                u_tel.response_process_ms += (time.monotonic() - t_map0) * 1000.0
+
+            entry = res.to_dict()
+            entry["pages"] = [p.to_dict() for p in mapped_pages]
+            entry["unitId"] = uid
+            entry["side"] = s_name
+            entry["docRole"] = "baseline" if s_name == "old" else "target"
+            entry["pageNo"] = pno
+            entry["counterpartPageNo"] = cpno
+            entry["alignmentType"] = align_type
+            entry["coverageScope"] = rendered_region.coverage_scope if rendered_region else scope
+            entry["singleSideSelected"] = is_single_side
+            entry["reason"] = reason
+            if rendered_region is not None:
+                entry["regionRender"] = rendered_region.to_metadata_dict()
+
+            collected.append(entry)
+            if res.ok:
+                ok_count += 1
+            elif res.degraded:
+                degraded_count += 1
+                job_telemetry.degraded_units += 1
+
+            # Populate stage telemetry
+            st_map = res.stage_timings_ms or {}
+            u_tel.ok = res.ok
+            u_tel.degraded = res.degraded
+            u_tel.degrade_reason = res.degrade_reason
+            u_tel.cache_tier = res.cache_tier
+            u_tel.coalesced = res.coalesced
+            u_tel.cache_lookup_ms = float(st_map.get("cacheLookupMs") or 0.0)
+            u_tel.single_flight_wait_ms = float(st_map.get("singleFlightWaitMs") or 0.0)
+            u_tel.queue_wait_ms = float(st_map.get("queueWaitMs") or 0.0)
+            u_tel.request_build_ms = float(st_map.get("requestBuildMs") or 0.0)
+            u_tel.network_api_ms = float(st_map.get("networkApiMs") or 0.0)
+            u_tel.response_process_ms += float(st_map.get("responseProcessMs") or 0.0)
+            u_tel.server_telemetry = res.server_telemetry
+            u_tel.remote_execution_state = str((res.metadata or {}).get("remoteExecutionState") or ("not_invoked" if res.cache_hit else "completed"))
+            u_tel.useful_evidence_blocks = sum(len(p.text_blocks) + len(p.tables) for p in mapped_pages)
+
+            if res.cache_hit:
+                job_telemetry.cache_hits += 1
+                if res.cache_tier == "l1":
+                    job_telemetry.l1_cache_hits += 1
+                elif res.cache_tier == "l2":
+                    job_telemetry.l2_cache_hits += 1
+                if res.coalesced:
+                    job_telemetry.single_flight_coalesced += 1
+            elif u_tel.network_api_ms > 0 or res.status.value in {"ok", "ai_timeout", "ai_partial", "ai_unavailable"}:
+                job_telemetry.actual_remote_calls += 1
+
+            # Progressive unit persistence (P1-4): immediately checkpoint completed unit to DB
+            t_pers0 = time.monotonic()
+            with session_factory() as sess:
+                _persist_ai_invocation_best_effort(
+                    sess,
+                    task_id=task_id,
+                    result=res,
+                    operator=operator,
+                )
+                if len(target_units) > 1 and u_idx < len(target_units) - 1:
+                    completed_now = ok_count + degraded_count
+                    atomic_merge_document_ai_section(
+                        sess,
+                        task_id,
+                        lambda prev: {
+                            **(prev or {}),
+                            "enabled": True,
+                            "mode": cfg.effective_mode.value,
+                            "profile": cfg.profile.value,
+                            "applied": bool(collected),
+                            "authoritativeSource": "deterministic_engine",
+                            "verdictMutated": False,
+                            "diffsMutated": False,
+                            "coreChecksMutated": False,
+                            "okCount": ok_count,
+                            "degradedCount": degraded_count,
+                            "results": list(collected),
+                            "job": {
+                                **((prev or {}).get("job") or {}),
+                                "jobId": job_id,
+                                "status": "RUNNING",
+                                "totalUnits": total_units,
+                                "completedUnits": completed_now,
+                                "resumedUnits": resumed_count,
+                                "degradedUnits": degraded_count,
+                                "pendingUnits": max(0, total_units - completed_now),
+                                "updatedAt": _utc_now_iso(),
+                            },
+                        },
+                        model_cls=model_cls,
+                        lock_file_path=lock_file,
+                        expected_job_id=job_id,
+                        expected_fencing_token=fencing_token,
+                        commit=True,
+                    )
+            u_tel.evidence_persist_ms = (time.monotonic() - t_pers0) * 1000.0
+            u_tel.total_unit_ms = (time.monotonic() - t_unit_start) * 1000.0
+            job_telemetry.units.append(u_tel)
+
+            if fault_hook:
+                fault_hook(f"after_unit_{u_idx}_persist")
 
         final_job_status = (
             "CANCELLED"
@@ -735,10 +1029,20 @@ def execute_claimed_document_ai_job(
             advisory_notes.append(
                 f"本次外部文档解析存在 {degraded_count} 项降级/异常，已自动回退至确定性对比引擎，未将降级页判定为一致。"
             )
+        if budget_stopped_count > 0:
+            advisory_notes.append(
+                f"因达到单任务耗时预算上限，已停止后续 {budget_stopped_count} 个区域推理并保留已完成证据，建议人工复核剩余区域。"
+            )
+        if resumed_count > 0:
+            advisory_notes.append(f"本次断点续跑复用了 {resumed_count} 个已完成区域，避免重复模型推理。")
         if cfg.effective_mode == DocumentAIMode.SHADOW:
             advisory_notes.append("当前为 SHADOW 影子模式：仅留存辅助证据，不改变权威裁决。")
         elif cfg.effective_mode == DocumentAIMode.ASSIST:
             advisory_notes.append("当前为 ASSIST 辅助复核模式：确定性差异与核心字段护栏保持权威不可覆写。")
+
+        job_telemetry.task_extra_elapsed_ms = (time.monotonic() - t_job_start) * 1000.0
+        svc.telemetry.record_job_summary(job_telemetry)
+        telemetry_dict = job_telemetry.to_dict()
 
         if fault_hook:
             fault_hook("before_final_db_commit")
@@ -760,6 +1064,7 @@ def execute_claimed_document_ai_job(
                     "degradedCount": degraded_count,
                     "advisoryNotes": advisory_notes,
                     "results": collected,
+                    "telemetry": telemetry_dict,
                     "job": {
                         **((prev or {}).get("job") or {}),
                         "jobId": job_id,
@@ -770,6 +1075,12 @@ def execute_claimed_document_ai_job(
                         "operator": operator,
                         "requestedPages": [int(p["pageNumber"]) for p in target_pages],
                         "side": side,
+                        "totalUnits": total_units,
+                        "completedUnits": ok_count + degraded_count,
+                        "resumedUnits": resumed_count,
+                        "degradedUnits": degraded_count,
+                        "pendingUnits": max(0, total_units - (ok_count + degraded_count)),
+                        "budgetExhausted": budget_stopped_count > 0,
                         "heartbeatRenewCount": hb.renew_count,
                         "leaseExpiresAt": None,
                         "updatedAt": _utc_now_iso(),
@@ -873,6 +1184,9 @@ def trigger_task_document_ai(
     trigger: str = "manual",
     pages: list[int] | None = None,
     side: str = "both",
+    strategy: str = "auto",
+    resume: bool = True,
+    diagnostic_long_run: bool = False,
     is_batch: bool = False,
     async_mode: bool = True,
     service: DocumentAIService | None = None,
@@ -880,7 +1194,7 @@ def trigger_task_document_ai(
     model_cls: Any | None = None,
     fault_hook: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """P0-1 + P0-2: Atomic reserve PENDING_DB -> DB commit QUEUED -> promote QUEUED (with full rollback)."""
+    """P0-1 + P0-2 + V2 Plan: Build aligned/ROI execution plan -> reserve PENDING_DB -> DB commit QUEUED -> promote."""
     svc = service or get_document_ai_service()
     cfg = svc.config
     lock_file = _db_lock_path_for_service(svc)
@@ -912,26 +1226,88 @@ def trigger_task_document_ai(
             "status": "batch_blocked",
             "message": "该任务归属批量核验，默认禁止触发外部 Document AI（防止人工接口绕过批量隔离）",
         }
-    if pages:
-        cleaned_pages = [
-            {"pageNumber": int(p), "priority": 100, "reason": "manual_selected"}
-            for p in dict.fromkeys(int(x) for x in pages if int(x) > 0)
-        ][: cfg.max_pages_per_task]
-    else:
-        cleaned_pages = _extract_candidate_pages_from_task_result(
-            res_peek,
-            max_pages=cfg.max_pages_per_task,
-        )
-    if not cleaned_pages:
+
+    t_plan0 = time.monotonic()
+    doc_type_ns = str(res_peek.get("documentType") or res_peek.get("docType") or "default").strip().lower() or "default"
+    effective_strategy = "full_page" if (not cfg.perf_opt_enabled or not cfg.roi_enabled) else (strategy or "auto")
+
+    exec_plan = build_document_execution_plan(
+        task_id=task_id,
+        result_json=res_peek,
+        mode=cfg.effective_mode,
+        active_profile=cfg.profile,
+        requested_pages=pages,
+        requested_side=side,
+        strategy=effective_strategy,
+        max_pages_per_task=cfg.max_pages_per_task,
+        max_calls_per_task=cfg.max_calls_per_task,
+        max_rois_per_page=cfg.max_rois_per_page,
+        max_roi_area_ratio=cfg.max_roi_area_ratio,
+        max_extra_budget_ms=cfg.max_task_extra_budget_ms if cfg.max_task_extra_budget_ms > 0 else None,
+        is_sync_interactive=not async_mode,
+        vl_allowed_in_sync=cfg.vl_allowed_in_sync,
+        perf_opt_enabled=cfg.perf_opt_enabled,
+        historical_latency_by_key=svc.telemetry.get_historical_samples(),
+    )
+    plan_ms = (time.monotonic() - t_plan0) * 1000.0
+
+    if not exec_plan.units:
+        # Check if manual-review units were emitted due to profile mismatch/budget
+        if exec_plan.manual_review_units:
+            return {
+                "accepted": False,
+                "status": "manual_review_recommended",
+                "message": exec_plan.manual_review_units[0].decision_reason,
+                "plan": exec_plan.to_dict(),
+            }
         return {
             "accepted": False,
             "status": "no_difficult_pages",
             "message": "当前任务无符合条件的困难页或低置信度区域，无需调用外部 Document AI",
         }
 
+    compact_units: list[dict[str, Any]] = []
+    for u in exec_plan.units:
+        compact_units.append(
+            {
+                "unitId": u.unit_id,
+                "side": u.side,
+                "docRole": u.doc_role,
+                "pageNo": u.page_no,
+                "counterpartPageNo": u.counterpart_page_no,
+                "alignmentType": u.alignment_type,
+                "tier": u.tier.value,
+                "coverageScope": u.roi_candidate.coverage_scope,
+                "bboxPdf": list(u.roi_candidate.bbox_pdf) if u.roi_candidate.bbox_pdf is not None else None,
+                "reason": ",".join(u.roi_candidate.reasons) or trigger,
+                "singleSideSelected": u.single_side_selected,
+                "hasSmallFontOrDenseDigits": u.roi_candidate.has_small_font_or_dense_digits,
+                "preserveTableContext": u.roi_candidate.preserve_table_context,
+                "diffIds": list(u.roi_candidate.diff_ids),
+            }
+        )
+
+    cleaned_pages = [
+        {"pageNumber": pno, "priority": 100, "reason": trigger}
+        for pno in dict.fromkeys(int(u["pageNo"]) for u in compact_units)
+    ]
+
     job_id = f"DAJ-{secrets.token_hex(5).upper()}"
     requested_pages = [int(p["pageNumber"]) for p in cleaned_pages]
     max_active = max(1, cfg.queue_maxsize + cfg.max_concurrency)
+    plan_summary = {
+        "candidateGenerationMs": round(plan_ms * 0.5, 2),
+        "routingMs": round(plan_ms * 0.5, 2),
+        "plannedNaiveFullDualCalls": exec_plan.planned_naive_full_dual_calls,
+        "plannedRemoteCalls": exec_plan.planned_remote_calls,
+        "singleSideCalls": exec_plan.single_side_calls,
+        "dualSideCalls": exec_plan.dual_side_calls,
+        "roiCalls": exec_plan.roi_calls,
+        "fullPageCalls": exec_plan.full_page_calls,
+        "manualReviewCount": len(exec_plan.manual_review_units),
+        "budgetTruncated": exec_plan.budget_truncated,
+        "budgetNote": exec_plan.budget_note,
+    }
     job_entry = {
         "jobId": job_id,
         "taskId": task_id,
@@ -939,7 +1315,13 @@ def trigger_task_document_ai(
         "trigger": trigger,
         "operator": operator,
         "side": side,
+        "strategy": effective_strategy,
+        "resume": bool(resume),
+        "diagnosticLongRun": bool(diagnostic_long_run),
+        "namespace": doc_type_ns,
         "targetPages": cleaned_pages,
+        "targetUnits": compact_units,
+        "planSummary": plan_summary,
         "fencingToken": 0,
         "workerInstanceId": None,
         "cancelRequested": False,
@@ -991,6 +1373,11 @@ def trigger_task_document_ai(
                     "operator": operator,
                     "requestedPages": requested_pages,
                     "side": side,
+                    "strategy": effective_strategy,
+                    "totalUnits": len(compact_units),
+                    "completedUnits": 0,
+                    "pendingUnits": len(compact_units),
+                    "planSummary": plan_summary,
                     "queuedAt": job_entry["queuedAt"],
                     "updatedAt": _utc_now_iso(),
                     "startedAt": None,

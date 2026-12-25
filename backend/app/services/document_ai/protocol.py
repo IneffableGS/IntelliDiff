@@ -129,6 +129,13 @@ class DocumentAIRequest:
     is_batch: bool = False
     reason: str = "on_demand"
     remote_url: str | None = None
+    coverage_scope: str = "full_page"
+    namespace: str = "default"
+    preprocessing_version: str = "roi-render-v2"
+    render_policy_version: str = "adaptive-dpi-png-v2"
+    optional_param_overrides: dict[str, Any] | None = None
+    diagnostic_long_run: bool = False
+    cancel_check: Any = None
 
 
 @dataclass(frozen=True)
@@ -178,10 +185,14 @@ class DocumentAIResult:
     config_hash: str = ""
     elapsed_ms: float = 0.0
     cache_hit: bool = False
+    cache_tier: str = "none"
+    coalesced: bool = False
     degraded: bool = False
     degrade_reason: str = ""
     error_message: str = ""
     contract_verified: bool = False
+    stage_timings_ms: dict[str, float] = field(default_factory=dict)
+    server_telemetry: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -204,10 +215,14 @@ class DocumentAIResult:
             "configHash": self.config_hash,
             "elapsedMs": round(float(self.elapsed_ms), 2),
             "cacheHit": self.cache_hit,
+            "cacheTier": self.cache_tier,
+            "coalesced": self.coalesced,
             "degraded": self.degraded,
             "degradeReason": self.degrade_reason,
             "errorMessage": self.error_message,
             "contractVerified": self.contract_verified,
+            "stageTimingsMs": {k: round(float(v), 2) for k, v in self.stage_timings_ms.items()},
+            "serverTelemetry": self.server_telemetry,
             "metadata": self.metadata,
         }
 

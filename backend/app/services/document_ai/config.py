@@ -72,9 +72,17 @@ def compute_contract_fingerprint(
     verification_record_id: str = "",
     request_schema_hash: str = "",
     response_schema_hash: str = "",
+    verified_optional_params: tuple[str, ...] = (),
 ) -> str:
     prof = profile.strip().lower()
-    req_h = request_schema_hash.strip() or _sha256_canonical(REQUEST_SCHEMAS.get(prof, {}))
+    if request_schema_hash.strip():
+        req_h = request_schema_hash.strip()
+    else:
+        base_req = dict(REQUEST_SCHEMAS.get(prof, {}))
+        opt_clean = sorted({str(p).strip() for p in verified_optional_params if str(p).strip()})
+        if opt_clean:
+            base_req["verifiedOptionalParams"] = opt_clean
+        req_h = _sha256_canonical(base_req)
     resp_h = response_schema_hash.strip() or _sha256_canonical(RESPONSE_SCHEMAS.get(prof, {}))
     payload = {
         "schemaVersion": CONTRACT_SCHEMA_VERSION,
@@ -232,6 +240,25 @@ class DocumentAIConfig:
     cache_ttl_seconds: int = 86400
     cache_max_entries: int = 256
 
+    # Performance Optimization V2 controls (all backward-compatible & reversible via perf_opt_enabled=False)
+    perf_opt_enabled: bool = True
+    roi_enabled: bool = True
+    max_rois_per_page: int = 4
+    max_roi_area_ratio: float = 0.65
+    max_calls_per_task: int = 6
+    adaptive_dpi_enabled: bool = True
+    base_dpi: int = 150
+    max_task_extra_budget_ms: float = 0.0
+    vl_diagnostic_timeout_seconds: float = 1800.0
+    persistent_cache_enabled: bool = True
+    cache_db_path: str = ""
+    cache_l2_max_entries: int = 4096
+    cache_max_disk_mb: int = 128
+    single_flight_enabled: bool = True
+    single_flight_wait_timeout_seconds: float = 240.0
+    verified_optional_params: tuple[str, ...] = ()
+    allow_skip_layout_on_single_element: bool = False
+
     contract_verified: bool = False
     contract_verified_profile: str = ""
     contract_verified_model_version: str = ""
@@ -249,6 +276,12 @@ class DocumentAIConfig:
         return _default_persistent_state_file_path()
 
     @property
+    def resolved_cache_db_path(self) -> str:
+        if self.cache_db_path.strip():
+            return self.cache_db_path.strip()
+        return str(Path(self.resolved_state_file_path).with_name("evidence_cache.sqlite3"))
+
+    @property
     def expected_contract_fingerprint(self) -> str:
         return compute_contract_fingerprint(
             provider=self.provider,
@@ -256,6 +289,7 @@ class DocumentAIConfig:
             model_version=self.model_version,
             sample_sha256=self.contract_verified_sample_sha256,
             verification_record_id=self.contract_verified_record_id,
+            verified_optional_params=self.verified_optional_params,
         )
 
     def contract_verification_status(self) -> tuple[bool, str]:
@@ -297,8 +331,10 @@ class DocumentAIConfig:
     def configured(self) -> bool:
         return bool(self.base_url.strip())
 
-    def inference_timeout_for(self, profile: DocumentAIProfile) -> float:
+    def inference_timeout_for(self, profile: DocumentAIProfile, *, diagnostic_long_run: bool = False) -> float:
         if profile == DocumentAIProfile.VL:
+            if diagnostic_long_run:
+                return max(self.vl_timeout_seconds, self.vl_diagnostic_timeout_seconds)
             return self.vl_timeout_seconds
         return self.lightweight_timeout_seconds
 
@@ -346,6 +382,22 @@ class DocumentAIConfig:
             "cacheEnabled": self.cache_enabled,
             "cacheTtlSeconds": self.cache_ttl_seconds,
             "cacheMaxEntries": self.cache_max_entries,
+            "perfOptEnabled": self.perf_opt_enabled,
+            "roiEnabled": self.roi_enabled,
+            "maxRoisPerPage": self.max_rois_per_page,
+            "maxRoiAreaRatio": self.max_roi_area_ratio,
+            "maxCallsPerTask": self.max_calls_per_task,
+            "adaptiveDpiEnabled": self.adaptive_dpi_enabled,
+            "baseDpi": self.base_dpi,
+            "maxTaskExtraBudgetMs": self.max_task_extra_budget_ms,
+            "vlDiagnosticTimeoutSeconds": self.vl_diagnostic_timeout_seconds,
+            "persistentCacheEnabled": self.persistent_cache_enabled,
+            "cacheL2MaxEntries": self.cache_l2_max_entries,
+            "cacheMaxDiskMb": self.cache_max_disk_mb,
+            "singleFlightEnabled": self.single_flight_enabled,
+            "singleFlightWaitTimeoutSeconds": self.single_flight_wait_timeout_seconds,
+            "verifiedOptionalParams": list(self.verified_optional_params),
+            "allowSkipLayoutOnSingleElement": self.allow_skip_layout_on_single_element,
             "configHash": self.config_hash,
             "contractVerification": {
                 "verified": c_ok,
@@ -427,6 +479,35 @@ class DocumentAIConfig:
             cache_enabled=_parse_bool(src.get("DOCUMENT_AI_CACHE_ENABLED"), default=True),
             cache_ttl_seconds=_parse_int(src.get("DOCUMENT_AI_CACHE_TTL_SEC"), 86400, lo=60, hi=604800),
             cache_max_entries=_parse_int(src.get("DOCUMENT_AI_CACHE_MAX_ENTRIES"), 256, lo=8, hi=4096),
+            perf_opt_enabled=_parse_bool(src.get("DOCUMENT_AI_PERF_OPT_ENABLED"), default=True),
+            roi_enabled=_parse_bool(src.get("DOCUMENT_AI_ROI_ENABLED"), default=True),
+            max_rois_per_page=_parse_int(src.get("DOCUMENT_AI_MAX_ROIS_PER_PAGE"), 4, lo=1, hi=12),
+            max_roi_area_ratio=_parse_float(src.get("DOCUMENT_AI_MAX_ROI_AREA_RATIO"), 0.65, lo=0.2, hi=0.95),
+            max_calls_per_task=_parse_int(src.get("DOCUMENT_AI_MAX_CALLS_PER_TASK"), 6, lo=1, hi=40),
+            adaptive_dpi_enabled=_parse_bool(src.get("DOCUMENT_AI_ADAPTIVE_DPI_ENABLED"), default=True),
+            base_dpi=_parse_int(src.get("DOCUMENT_AI_BASE_DPI"), 150, lo=120, hi=300),
+            max_task_extra_budget_ms=_parse_float(src.get("DOCUMENT_AI_MAX_TASK_EXTRA_BUDGET_MS"), 0.0, lo=0.0, hi=7_200_000.0),
+            vl_diagnostic_timeout_seconds=_parse_float(
+                src.get("DOCUMENT_AI_VL_DIAGNOSTIC_TIMEOUT_SEC"), 1800.0, lo=60.0, hi=3600.0
+            ),
+            persistent_cache_enabled=_parse_bool(src.get("DOCUMENT_AI_PERSISTENT_CACHE_ENABLED"), default=True),
+            cache_db_path=str(src.get("DOCUMENT_AI_CACHE_DB_PATH") or "").strip(),
+            cache_l2_max_entries=_parse_int(src.get("DOCUMENT_AI_CACHE_L2_MAX_ENTRIES"), 4096, lo=32, hi=100_000),
+            cache_max_disk_mb=_parse_int(src.get("DOCUMENT_AI_CACHE_MAX_DISK_MB"), 128, lo=4, hi=4096),
+            single_flight_enabled=_parse_bool(src.get("DOCUMENT_AI_SINGLE_FLIGHT_ENABLED"), default=True),
+            single_flight_wait_timeout_seconds=_parse_float(
+                src.get("DOCUMENT_AI_SINGLE_FLIGHT_WAIT_TIMEOUT_SEC"), 240.0, lo=5.0, hi=3600.0
+            ),
+            verified_optional_params=tuple(
+                dict.fromkeys(
+                    part.strip()
+                    for part in str(src.get("DOCUMENT_AI_VERIFIED_OPTIONAL_PARAMS") or "").split(",")
+                    if part.strip()
+                )
+            ),
+            allow_skip_layout_on_single_element=_parse_bool(
+                src.get("DOCUMENT_AI_ALLOW_SKIP_LAYOUT_ON_SINGLE_ELEMENT"), default=False
+            ),
             contract_verified=_parse_bool(src.get("DOCUMENT_AI_CONTRACT_VERIFIED"), default=False),
             contract_verified_profile=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_PROFILE") or "").strip(),
             contract_verified_model_version=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_MODEL_VERSION") or "").strip(),

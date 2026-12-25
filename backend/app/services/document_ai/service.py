@@ -12,12 +12,25 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from app.services.document_ai.cache import DocumentAICache
+from app.services.document_ai.api_capabilities import (
+    build_validated_request_params,
+    compute_semantic_params_hash,
+    get_capability_matrix_snapshot,
+)
+from app.services.document_ai.budget_telemetry import (
+    GlobalTelemetryRegistry,
+    extract_server_telemetry_if_present,
+)
 from app.services.document_ai.circuit_breaker import CircuitBreaker
 from app.services.document_ai.config import DocumentAIConfig
 from app.services.document_ai.limiter import LimiterRejection, SingleFlightConcurrencyLimiter
 from app.services.document_ai.normalizer import SchemaValidationError, normalize_paddle_response
 from app.services.document_ai.paddle_client import PaddleDocumentAIProvider, PaddleTransportError
+from app.services.document_ai.persistent_cache import (
+    NORMALIZER_PROTOCOL_VERSION,
+    EvidenceCacheKey,
+    PersistentEvidenceCache,
+)
 from app.services.document_ai.protocol import (
     DEGRADED_STATUSES,
     DocumentAIHealth,
@@ -33,6 +46,7 @@ from app.services.document_ai.security import (
     redact_document_ai_text,
     validate_document_ai_input,
 )
+from app.services.document_ai.single_flight import CrossProcessSingleFlight
 from app.services.document_ai.state_store import CrossProcessStateStore
 
 logger = logging.getLogger(__name__)
@@ -128,11 +142,30 @@ class DocumentAIService:
             queue_timeout_seconds=self._config.queue_timeout_seconds,
             clock=self._clock,
         )
-        self._cache = DocumentAICache(
-            max_entries=self._config.cache_max_entries,
-            ttl_seconds=self._config.cache_ttl_seconds,
-            clock=self._clock,
+        cache_db = (
+            self._config.cache_db_path.strip()
+            if self._config.cache_db_path.strip()
+            else (
+                str(self._state_store.state_path.with_name("evidence_cache.sqlite3"))
+                if self._config.persistent_cache_enabled
+                else None
+            )
         )
+        self._cache = PersistentEvidenceCache(
+            db_path=cache_db,
+            l1_max_entries=self._config.cache_max_entries,
+            l2_max_entries=self._config.cache_l2_max_entries,
+            max_disk_bytes=self._config.cache_max_disk_mb * 1024 * 1024,
+            ttl_seconds=self._config.cache_ttl_seconds,
+            epoch_clock=epoch_clock or clock or time.time,
+            mono_clock=self._clock,
+        )
+        self._single_flight = CrossProcessSingleFlight(
+            state_store=self._state_store,
+            epoch_clock=self._epoch_clock,
+            mono_clock=self._clock,
+        )
+        self._telemetry = GlobalTelemetryRegistry()
 
         self._metrics_lock = threading.Lock()
         self._total_calls = 0
@@ -151,6 +184,22 @@ class DocumentAIService:
     @property
     def state_store(self) -> CrossProcessStateStore:
         return self._state_store
+
+    @property
+    def evidence_cache(self) -> PersistentEvidenceCache:
+        return self._cache
+
+    @property
+    def single_flight(self) -> CrossProcessSingleFlight:
+        return self._single_flight
+
+    @property
+    def telemetry(self) -> GlobalTelemetryRegistry:
+        return self._telemetry
+
+    def clear_evidence_cache(self) -> dict[str, Any]:
+        removed = self._cache.clear()
+        return {"removedEntries": removed, "cache": self._cache.snapshot()}
 
     def _record_metrics(self, result: DocumentAIResult, *, task_id: str | None = None) -> None:
         with self._metrics_lock:
@@ -341,31 +390,70 @@ class DocumentAIService:
         except InputValidationError as exc:
             return _make_degraded(DocumentAIStatus.INPUT_REJECTED, str(exc))
 
-        if self._config.cache_enabled and content_sha:
-            cached_pages = self._cache.get(
-                content_sha256=content_sha,
-                profile=request.profile.value,
-                model_version=self._config.model_version,
-                config_hash=cfg_hash,
+        try:
+            validated_params = build_validated_request_params(
+                profile=request.profile,
+                coverage_scope=request.coverage_scope,
+                verified_optional_params=self._config.verified_optional_params,
+                requested_overrides=request.optional_param_overrides,
+                allow_skip_layout_on_single_element=self._config.allow_skip_layout_on_single_element,
             )
-            if cached_pages is not None:
+        except ValueError as exc:
+            return _make_degraded(DocumentAIStatus.INPUT_REJECTED, str(exc))
+
+        sem_hash = compute_semantic_params_hash(profile=request.profile, params=validated_params)
+        cache_key = EvidenceCacheKey(
+            input_sha256=content_sha,
+            provider=self._provider.provider_name,
+            profile=request.profile.value,
+            model_version=self._config.model_version,
+            contract_fingerprint=self._config.expected_contract_fingerprint,
+            request_type=request.coverage_scope or "full_page",
+            semantic_params_hash=sem_hash,
+            preprocessing_version=request.preprocessing_version,
+            render_policy_version=request.render_policy_version,
+            normalizer_version=NORMALIZER_PROTOCOL_VERSION,
+            namespace=request.namespace or "default",
+        )
+
+        stage_timings: dict[str, float] = {
+            "cacheLookupMs": 0.0,
+            "singleFlightWaitMs": 0.0,
+            "queueWaitMs": 0.0,
+            "requestBuildMs": 0.0,
+            "networkApiMs": 0.0,
+            "responseProcessMs": 0.0,
+        }
+
+        if self._config.cache_enabled and content_sha:
+            lookup = self._cache.get(cache_key, target_page_no=request.page_no)
+            stage_timings["cacheLookupMs"] = round(lookup.lookup_ms, 2)
+            if lookup.hit and lookup.pages is not None:
                 res = DocumentAIResult(
                     status=DocumentAIStatus.OK,
                     mode=mode,
                     provider=self._provider.provider_name,
                     profile=request.profile.value,
                     request_id=req_id,
-                    pages=cached_pages,
+                    pages=lookup.pages,
                     expected_pages=request.expected_pages,
-                    received_pages=len(cached_pages),
+                    received_pages=len(lookup.pages),
                     model_version=self._config.model_version,
                     content_sha256=content_sha,
                     config_hash=cfg_hash,
-                    elapsed_ms=0.0,
+                    elapsed_ms=lookup.lookup_ms,
                     cache_hit=True,
+                    cache_tier=lookup.tier,
+                    coalesced=False,
                     degraded=False,
                     contract_verified=contract_ok,
-                    metadata={"contractReason": contract_reason},
+                    stage_timings_ms=stage_timings,
+                    metadata={
+                        "contractReason": contract_reason,
+                        "cacheKeyDigest": cache_key.digest[:16],
+                        "coverageScope": request.coverage_scope,
+                        "remoteExecutionState": "not_invoked",
+                    },
                 )
                 self._record_metrics(res, task_id=request.task_id)
                 return res
@@ -382,21 +470,122 @@ class DocumentAIService:
                 f"远端模型服务处于忙碌未确认状态（Fail-Closed）：{snap.get('remoteBusyReason') or '前次超时/中断未确认完成'}",
             )
 
+        inf_timeout = self._config.inference_timeout_for(
+            request.profile,
+            diagnostic_long_run=bool(request.diagnostic_long_run),
+        )
+
+        # Cross-task & cross-process Single-Flight coalescing (P0-5)
+        sf_claim = None
+        if self._config.single_flight_enabled and self._config.cache_enabled and content_sha:
+            sf_claim = self._single_flight.claim_or_join(
+                cache_key=cache_key.digest,
+                request_id=req_id,
+                lease_seconds=max(60.0, inf_timeout + 60.0),
+            )
+            if sf_claim.role == "blocked":
+                st = (
+                    DocumentAIStatus.STATE_STORE_ERROR
+                    if sf_claim.block_code == "state_store_error"
+                    else DocumentAIStatus.SERVER_BUSY
+                )
+                return _make_degraded(st, sf_claim.block_message)
+            if sf_claim.role == "waiter":
+                wait_budget = max(inf_timeout, self._config.single_flight_wait_timeout_seconds)
+                outcome = self._single_flight.wait_for_leader(
+                    claim=sf_claim,
+                    timeout_seconds=wait_budget,
+                    cancel_check=request.cancel_check,
+                )
+                stage_timings["singleFlightWaitMs"] = round(outcome.waited_ms, 2)
+                if outcome.status == "completed":
+                    lookup2 = self._cache.get(cache_key, target_page_no=request.page_no)
+                    stage_timings["cacheLookupMs"] = round(stage_timings["cacheLookupMs"] + lookup2.lookup_ms, 2)
+                    if lookup2.hit and lookup2.pages is not None:
+                        res = DocumentAIResult(
+                            status=DocumentAIStatus.OK,
+                            mode=mode,
+                            provider=self._provider.provider_name,
+                            profile=request.profile.value,
+                            request_id=req_id,
+                            pages=lookup2.pages,
+                            expected_pages=request.expected_pages,
+                            received_pages=len(lookup2.pages),
+                            model_version=self._config.model_version,
+                            content_sha256=content_sha,
+                            config_hash=cfg_hash,
+                            elapsed_ms=outcome.waited_ms,
+                            cache_hit=True,
+                            cache_tier=lookup2.tier,
+                            coalesced=True,
+                            degraded=False,
+                            contract_verified=contract_ok,
+                            stage_timings_ms=stage_timings,
+                            metadata={
+                                "contractReason": contract_reason,
+                                "coalescedWithRequestId": sf_claim.leader_request_id,
+                                "cacheKeyDigest": cache_key.digest[:16],
+                                "coverageScope": request.coverage_scope,
+                                "remoteExecutionState": "not_invoked",
+                            },
+                        )
+                        self._record_metrics(res, task_id=request.task_id)
+                        return res
+                    return _make_degraded(
+                        DocumentAIStatus.AI_UNAVAILABLE,
+                        "在途共享推理已完成但缓存未命中，已安全降级（未重复提交）",
+                        elapsed_ms=outcome.waited_ms,
+                    )
+                if outcome.status == "failed_uncertain":
+                    return _make_degraded(
+                        DocumentAIStatus.SERVER_BUSY,
+                        outcome.error_message,
+                        elapsed_ms=outcome.waited_ms,
+                    )
+                if outcome.status == "wait_timeout":
+                    return _make_degraded(
+                        DocumentAIStatus.AI_TIMEOUT,
+                        outcome.error_message,
+                        elapsed_ms=outcome.waited_ms,
+                    )
+                return _make_degraded(
+                    DocumentAIStatus.AI_UNAVAILABLE,
+                    outcome.error_message or f"在途共享推理未成功（{outcome.status}）",
+                    elapsed_ms=outcome.waited_ms,
+                )
+
+        leader_finished = False
+
+        def _finish_sf(succeeded: bool, *, remote_uncertain: bool = False, err: str = "") -> None:
+            nonlocal leader_finished
+            if sf_claim is not None and sf_claim.role == "leader" and not leader_finished:
+                leader_finished = True
+                self._single_flight.finish_leader(
+                    cache_key=sf_claim.cache_key,
+                    flight_id=sf_claim.flight_id,
+                    succeeded=succeeded,
+                    remote_uncertain=remote_uncertain,
+                    error_message=err,
+                )
+
         allowed, cb_state = self._cb.allow_request()
         if not allowed:
+            _finish_sf(False, err=f"circuit_{cb_state}")
             return _make_degraded(
                 DocumentAIStatus.CIRCUIT_OPEN,
                 f"Document AI 熔断器处于 {cb_state} 状态，已快速降级至确定性引擎",
             )
 
         t0 = self._clock()
-        inf_timeout = self._config.inference_timeout_for(request.profile)
+        t_net_start = t0
         try:
             with self._limiter.acquire(
                 request_id=req_id,
                 profile=request.profile.value,
                 inference_timeout_seconds=inf_timeout,
             ):
+                t_net_start = self._clock()
+                stage_timings["queueWaitMs"] = round(max(0.0, (t_net_start - t0) * 1000.0), 2)
                 try:
                     raw_response = self._provider.parse_page(request, timeout_seconds=inf_timeout)
                 except PaddleTransportError as exc:
@@ -406,8 +595,11 @@ class DocumentAIService:
                             reason=str(exc),
                         )
                     raise
+                t_net_end = self._clock()
+                stage_timings["networkApiMs"] = round(max(0.0, (t_net_end - t_net_start) * 1000.0), 2)
         except LimiterRejection as exc:
             elapsed_ms = (self._clock() - t0) * 1000.0
+            _finish_sf(False, remote_uncertain=(exc.code == "server_busy"), err=exc.message)
             status_map = {
                 "queue_full": DocumentAIStatus.QUEUE_FULL,
                 "queue_timeout": DocumentAIStatus.AI_TIMEOUT,
@@ -421,6 +613,7 @@ class DocumentAIService:
             )
         except PaddleTransportError as exc:
             elapsed_ms = (self._clock() - t0) * 1000.0
+            _finish_sf(False, remote_uncertain=exc.remote_state_uncertain, err=str(exc))
             if exc.is_timeout:
                 self._cb.record_failure(f"timeout:{exc}")
                 return _make_degraded(DocumentAIStatus.AI_TIMEOUT, str(exc), elapsed_ms=elapsed_ms)
@@ -431,6 +624,7 @@ class DocumentAIService:
             return _make_degraded(DocumentAIStatus.AI_UNAVAILABLE, str(exc), elapsed_ms=elapsed_ms)
         except Exception as exc:  # noqa: BLE001
             elapsed_ms = (self._clock() - t0) * 1000.0
+            _finish_sf(False, remote_uncertain=False, err=f"{type(exc).__name__}:{exc}")
             self._cb.record_failure(f"{type(exc).__name__}:{exc}")
             return _make_degraded(
                 DocumentAIStatus.AI_UNAVAILABLE,
@@ -438,7 +632,8 @@ class DocumentAIService:
                 elapsed_ms=elapsed_ms,
             )
 
-        elapsed_ms = (self._clock() - t0) * 1000.0
+        t_proc_start = self._clock()
+        server_telemetry = extract_server_telemetry_if_present(raw_response)
 
         try:
             pages, is_partial, partial_reason = normalize_paddle_response(
@@ -448,10 +643,17 @@ class DocumentAIService:
                 expected_pages=request.expected_pages,
             )
         except SchemaValidationError as exc:
+            elapsed_ms = (self._clock() - t0) * 1000.0
+            _finish_sf(False, err=str(exc))
             self._cb.record_failure(f"schema:{exc}")
             return _make_degraded(DocumentAIStatus.AI_UNAVAILABLE, str(exc), elapsed_ms=elapsed_ms)
 
+        stage_timings["responseProcessMs"] = round(max(0.0, (self._clock() - t_proc_start) * 1000.0), 2)
+        elapsed_ms = (self._clock() - t0) * 1000.0
+
         if is_partial:
+            # NEVER cache partial/truncated outputs!
+            _finish_sf(False, err=partial_reason)
             self._cb.record_failure(f"partial:{partial_reason}")
             return _make_degraded(
                 DocumentAIStatus.AI_PARTIAL,
@@ -461,14 +663,20 @@ class DocumentAIService:
             )
 
         self._cb.record_success()
+        self._telemetry.record_remote_latency(
+            profile=request.profile.value,
+            is_full_page=(request.coverage_scope == "full_page"),
+            elapsed_ms=stage_timings["networkApiMs"] or elapsed_ms,
+        )
         if self._config.cache_enabled and content_sha:
             self._cache.put(
-                content_sha256=content_sha,
-                profile=request.profile.value,
-                model_version=self._config.model_version,
-                config_hash=cfg_hash,
+                cache_key,
                 pages=pages,
+                observed_elapsed_ms=stage_timings["networkApiMs"] or elapsed_ms,
+                is_complete_and_valid=True,
             )
+        # Wake any waiting single-flight tasks AFTER L2 cache is durably populated!
+        _finish_sf(True)
 
         res = DocumentAIResult(
             status=DocumentAIStatus.OK,
@@ -484,9 +692,18 @@ class DocumentAIService:
             config_hash=cfg_hash,
             elapsed_ms=elapsed_ms,
             cache_hit=False,
+            cache_tier="none",
+            coalesced=False,
             degraded=False,
             contract_verified=contract_ok,
-            metadata={"contractReason": contract_reason},
+            stage_timings_ms=stage_timings,
+            server_telemetry=server_telemetry,
+            metadata={
+                "contractReason": contract_reason,
+                "cacheKeyDigest": cache_key.digest[:16],
+                "coverageScope": request.coverage_scope,
+                "remoteExecutionState": "completed",
+            },
         )
         self._record_metrics(res, task_id=request.task_id)
         return res
@@ -557,6 +774,8 @@ class DocumentAIService:
                 "latencyMs": {"avg": avg, "p50": p50, "p95": p95},
                 "degradeReasons": dict(self._degrade_reasons),
                 "cache": self._cache.snapshot(),
+                "singleFlight": self._single_flight.snapshot(),
+                "telemetry": self._telemetry.snapshot(),
                 "recentTraces": list(self._recent_traces)[:20],
             }
 
@@ -568,6 +787,8 @@ class DocumentAIService:
             "circuitBreaker": self._cb.snapshot(),
             "limiter": self._limiter.snapshot(),
             "cache": self._cache.snapshot(),
+            "singleFlight": self._single_flight.snapshot(),
+            "apiCapabilities": get_capability_matrix_snapshot(self._config.verified_optional_params),
             "observability": self.get_observability_snapshot(),
             "generatedAt": _utc_now_iso(),
         }
