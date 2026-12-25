@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -33,6 +33,11 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
   const [cancelling, setCancelling] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const activeTaskIdRef = useRef<string | undefined>(taskId);
+
+  useEffect(() => {
+    activeTaskIdRef.current = taskId;
+  }, [taskId]);
 
   useEffect(() => {
     setOverlay(initialOverlay ?? null);
@@ -40,10 +45,12 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
 
   const fetchTaskOverlay = useCallback(async () => {
     if (!taskId) return;
+    const requestedTaskId = taskId;
     try {
       const { response, data } = await apiJson<{
         data?: { documentAi?: DocumentAIOverlayPayload | null };
-      }>(`/api/v1/document-ai/tasks/${encodeURIComponent(taskId)}`);
+      }>(`/api/v1/document-ai/tasks/${encodeURIComponent(requestedTaskId)}`);
+      if (activeTaskIdRef.current !== requestedTaskId) return;
       if (response.ok && data?.data) {
         const next = data.data.documentAi ?? null;
         setOverlay(next);
@@ -229,7 +236,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
 
       {expanded && (
         <div className="p-4 space-y-3">
-          <div className="flex items-center gap-2 text-[12px] text-ink-600 bg-surface-1 border border-border-subtle rounded-[2px] px-3 py-2">
+          <div className="flex items-center gap-2 text-[12px] text-ink-600 bg-surface-1 border border-border-subtle rounded-none px-3 py-2">
             <ShieldCheck className="w-4 h-4 text-brand-600 shrink-0" />
             <span>
               权威来源：确定性 PDF 对比引擎。以下识别结果仅用于困难页/表格人工复核，不修改主裁决、核心字段矩阵或确定性差异列表。
@@ -237,12 +244,12 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
           </div>
 
           {actionErr && (
-            <div role="alert" className="rounded-[3px] border border-danger-line bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
+            <div role="alert" className="rounded-none border border-danger-line bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
               {actionErr}
             </div>
           )}
           {actionMsg && (
-            <div className="rounded-[3px] border border-brand-200 bg-brand-50/60 px-3 py-2 text-[12.5px] text-brand-800">
+            <div className="rounded-none border border-brand-200 bg-brand-50/60 px-3 py-2 text-[12.5px] text-brand-800">
               {actionMsg}
             </div>
           )}
@@ -252,7 +259,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
               {overlay.advisoryNotes.map((note, idx) => (
                 <div
                   key={idx}
-                  className="flex items-start gap-2 rounded-[2px] border border-warning-line bg-warning-soft px-3 py-2 text-[12.5px] text-warning"
+                  className="flex items-start gap-2 rounded-none border border-warning-line bg-warning-soft px-3 py-2 text-[12.5px] text-warning"
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{note}</span>
@@ -272,7 +279,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
               {results.map((item) => (
                 <div
                   key={item.requestId}
-                  className="bg-white/90 border border-border-subtle rounded-[3px] p-3 space-y-2"
+                  className="bg-white/90 border border-border-subtle rounded-none p-3 space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
                     <div className="flex flex-wrap items-center gap-2">
@@ -301,7 +308,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                         {pg.avgConfidence != null ? ` · 平均置信度 ${(pg.avgConfidence * 100).toFixed(1)}%` : ''}
                       </div>
                       {pg.rawText && (
-                        <pre className="bg-surface-1 border border-border-subtle rounded-[2px] p-2.5 text-[12px] wb-mono text-ink-800 whitespace-pre-wrap max-h-48 overflow-auto">
+                        <pre className="bg-surface-1 border border-border-subtle rounded-none p-2.5 text-[12px] wb-mono text-ink-800 whitespace-pre-wrap max-h-48 overflow-auto">
                           {pg.rawText}
                         </pre>
                       )}
@@ -310,7 +317,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                           {pg.tables.map((tbl, tIdx) => (
                             <pre
                               key={tIdx}
-                              className="bg-brand-50/30 border border-brand-200/60 rounded-[2px] p-2 text-[12px] wb-mono text-ink-800 whitespace-pre-wrap max-h-40 overflow-auto"
+                              className="bg-brand-50/30 border border-brand-200/60 rounded-none p-2 text-[12px] wb-mono text-ink-800 whitespace-pre-wrap max-h-40 overflow-auto"
                             >
                               {tbl.markdown || tbl.html || '[结构化表格已提取]'}
                             </pre>

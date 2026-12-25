@@ -196,12 +196,12 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
       </div>
 
       {error && (
-        <div role="alert" className="rounded-[3px] border border-danger-line bg-danger-soft px-3.5 py-2.5 text-[13px] text-danger">
+        <div role="alert" className="rounded-none border border-danger-line bg-danger-soft px-3.5 py-2.5 text-[13px] text-danger">
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-[3px] border border-brand-200 bg-brand-50/70 px-3.5 py-2.5 text-[13px] text-brand-800">
+        <div className="rounded-none border border-brand-200 bg-brand-50/70 px-3.5 py-2.5 text-[13px] text-brand-800">
           {notice}
         </div>
       )}

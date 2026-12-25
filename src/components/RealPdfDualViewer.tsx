@@ -514,7 +514,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   workspaceMode = 'generic-pdf',
   onExportHtmlReport,
   verifyDone = false,
-  canTriggerDocumentAi = true,
+  canTriggerDocumentAi = false,
 }) => {
   const isGenericPdf = !isBusinessVerifyMode(workspaceMode);
   const liveClockMs = useLiveNow(enginePhase === 'running', 1000);
