@@ -70,6 +70,7 @@
 | `EK-AI-03` | AI 基座 `code=400` 参模失配与「AI 调用情况」面板长期空白 | OCR 与 AI | P1 | 2026-12-10 | 是（3 轮） | `[已修复·待内网核验]` | A 级 |
 | `EK-AI-04` | 早期 AI 外发面失控（硬编码凭证/整页传图）与 Matrix-Only 收敛 | OCR 与 AI | P0 | 2026-11-25 | 否 | `[已修复并验证]` | A 级 |
 | `EK-AI-05` | Document AI 跨平台 `os.kill(pid,0)` 误杀控制台、日志事务污染与批量隔离绕过 | OCR 与 AI | P0 | 2026-12-25 | 否 | `[已修复·待内网核验]` | A 级 |
+| `EK-AI-06` | Benchmark 真值信号泄漏、模拟回退误标真实证据与回放耗时失真治理 | 评估与治理 | P0 | 2026-12-25 | 否 | `[已修复并验证]` | A 级 |
 | `EK-DEP-01` | 麒麟 V10 `pidfd_open ENOSYS`、8011 端口冲突与 `200/CHDIR` | 部署与运维 | P0 | 2026-12-11 | 是（2 轮） | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-02` | Oracle 11.2 `DPY-3010` 与离线 Thick 缺 `libnsl.so.1` / 升级错序 | 部署与运维 | P0 | 2026-12-11 | 否 | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-03` | 离线打包清单漂移、`glibc >= 2.27` 门槛与 `/civs → /idiff` 迁移坑 | 部署与运维 | P1 | 2026-12-07 | 是（3 轮） | `[已修复·待合入]` | A 级 |
@@ -445,6 +446,15 @@
 - **关联变更与文档**：`feat/paddleocr-vl-document-ai`（Draft PR #7）、`docs/PADDLEOCR_VL_INTEGRATION.md`。
 - **验证证据与状态**：`[已修复·待内网核验]` — 后端全量 `pytest`、前端 `npm run check` 与真实本地进程 + 浏览器场景 A–F 全量通过；真实内网 Paddle 接口/MySQL/Linux `fcntl.flock` 待内网验收。
 - **来源与可信度**：本地全量回归与真实浏览器 E2E 实证 ｜ **A 级（本地代码与 Mock E2E），内网实机 DEFERRED** ｜ v3.1+。
+
+#### `EK-AI-06` Benchmark 真值信号泄漏、模拟回退误标真实证据与回放耗时失真治理
+- **首次发现与演进**：2026-12-25 在 Phase 4-Final 评估真实性治理中一次性根治 4 项 P0 评估完整性缺陷。
+- **分类 / 严重度 / 模块**：评估科学性与溯源治理 ｜ **P0** ｜ `document_ai/evaluation/providers.py`、`experiment_runner.py`、`scripts/run_document_ai_benchmark.py`
+- **环境、触发条件与现象**：(1) 早期实验运行器从 Ground Truth 注入页面信号/本地 OCR 块，并以 GT 预期 Token 反查覆盖情况，导致存在真值泄漏与虚高准确率；(2) `isRealModelEvidence` 仅按枚举判断，且真实/回放模式缺少 Provider 时可能静默退回 Mock；(3) 历史回放缺少 SHA-256/契约校验且可能混淆回放耗时与真实推理耗时。
+- **解决方案**：建立「盲特征提取 → 冻结路由决策 → 实际引擎执行 → 独立盲差异候选生成 → `predictionSha256` 冻结 → 独立 GT 评分」双阶段无泄漏流水线（附真值篡改零影响专项单测）；实现 `RealDocumentAIProviderAdapter`、`RecordedReplayProvider`（严格 SHA-256 与身份校验，独立保留 `recordedInferenceMs`）与 `evaluate_evidence_provenance` 不可伪造溯源校验（本地回环 Mock 强制降级为 `LOCAL_HTTP_MOCK_E2E`, `isRealModelEvidence=False`）；补齐全量内网独立验收工具包。
+- **关联变更与文档**：`feat/phase4a-intelligent-verification-eval`、`docs/phase4a/*`、`backend/tests/test_phase4_final_integrity.py`。
+- **验证证据与状态**：`[已修复并验证]` — 防篡改抗泄漏、真实 HTTP 链路、回放完整性与全量回归全部通过；真实内网模型指标保持 `DEFERRED`。
+- **来源与可信度**：自动化抗泄漏测试 + 本地 HTTP 真链路实测 ｜ **A 级（工具与防泄漏机制），真实模型 DEFERRED** ｜ v3.1+。
 
 ---
 

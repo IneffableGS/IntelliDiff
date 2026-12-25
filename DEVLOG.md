@@ -10,6 +10,18 @@
 
 ## 2026-12-25（周五）
 
+### IntelliDiff Phase 4A / Phase 4-Final：多引擎智能核验策略、无泄漏评估基准与内网独立验收工具包收口（`本地研发收口完成 · 真实内网模型 DEFERRED`）
+
+> 位于独立研究分支 `feat/phase4a-intelligent-verification-eval`（基于 Phase 2-QA 稳定候选基线 `dba8cad`，完全保护 `feat/paddleocr-vl-document-ai` 与 Draft PR #7 及冻结核心零修改）；同步沉淀 `EK-AI-06` 至 `ENGINEERING_KNOWLEDGE.md`。
+
+- **策略与交叉验证建设**：新增独立可插拔包 `backend/app/services/document_ai/strategy/`（`page_router.py` 5 维盲困难页评估与成本路由、`evidence_cross_verifier.py` 四态交叉对齐与潜在漏检告警、`insurance_domain.py` 26 项保险核心字段适用边界与数字护栏）。
+- **评估真实性 P0-1 ~ P0-4 集中治理**：
+  1. **P0-1（真实模式全链路）**：实现 `RealDocumentAIProviderAdapter` 与 `scripts/run_document_ai_benchmark.py --mode real`，复用 `DocumentAIService` 单并发/跨进程锁/远端忙碌 Fail-Closed/TLS/SSRF 保护，支持仓库外样本目录、断点续跑与跨档位汇总。
+  2. **P0-2（独立回放 Provider）**：实现 `RecordedReplayProvider`，严格校验 `sampleSha256`、`pageNo`、`side`、`profile`、`modelVersion`、`contractFingerprint` 与 `responseSha256`，禁止缺失退回 Mock、禁止回放耗时充当真实推理耗时。
+  3. **P0-3（不可伪造证据溯源）**：`evaluate_evidence_provenance()` 基于实际调用回执核验真实性，本地回环 Mock 自动归类 `LOCAL_HTTP_MOCK_E2E`（`isRealModelEvidence=false`），缺有效 Provider 强制 Fail-Closed。
+  4. **P0-4（彻底消除真值泄漏）**：建立「盲特征提取 → 冻结路由 → 实际本地/辅助引擎执行 → 独立盲差异候选生成 → `predictionSha256` 冻结 → 独立 GT 评分」双阶段架构与 4 层分列指标；通过真值全量篡改零影响专项单测验证。
+- **内网独立验收工具包**：新增 `scripts/import_benchmark_samples.py`、`scripts/verify_intranet_linux_mysql.py`、`scripts/collect_host_telemetry.py`、`scripts/build_intranet_acceptance_kit.py` 及 `docs/phase4a/` 5 份完整设计/基准/实验/门禁/模板文档，打包生成 `dist-offline/idiff-phase4-intranet-acceptance-kit.tar.gz`（含 `SHA256SUMS`）。
+
 ### IntelliDiff × PaddleOCR-VL-1.8 Phase 2-QA：全系统回归、缺陷收敛、真实浏览器 E2E 与内网离线 RC 候选验收（`已知限制通过 / PASS WITH CONDITIONS`）
 
 > 分支 `feat/paddleocr-vl-document-ai`（Draft PR #7，基于 `main` `8dae2a8`），冻结核心目录 `backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**；同步沉淀 `EK-AI-05` 至 `ENGINEERING_KNOWLEDGE.md`，更新 `docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DEPLOY_OFFLINE_LINUX.md`、`deploy/document-ai.env.example` 与 `.env.example`。

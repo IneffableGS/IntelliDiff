@@ -10,10 +10,10 @@
 |---|---|---|---|
 | `IV-01` | PP-OCRv5 (`/ocr`) 真实接口契约与字段映射 | 在目标内网运行 `scripts/verify_document_ai_intranet.py --profile lightweight` 生成真实契约指纹 | `DEFERRED` |
 | `IV-02` | PaddleOCR-VL-1.8 (`/layout-parsing`) 真实接口契约与 HTML/Markdown 表格格式 | 在模型机切换 `ACTIVE_PROFILE=vl` 后使用 `--profile vl --timeout 1800` 验证响应结构与 `returnMarkdownImages=false` | `DEFERRED` |
-| `IV-03` | 4C8G 纯 CPU 冷启动与热推理真实耗时（P50 / P95 / P99） | 分别采集 PP-OCRv5 与 VL-1.8 在 150 DPI 典型保单页/现金价值表页的单页耗时、CPU 占用、RSS 与 Swap 增量 | `DEFERRED` |
-| `IV-04` | 授权脱敏真实保险文档 A/B/C/D/E 对照实验 | 至少覆盖 20 份授权脱敏保单/产品说明书（含正常原生件、扫描件、现金价值表、利益演示表、乱码样本），计算真实 CER、数字准确率、表格格准与差异 Recall | `DEFERRED` |
-| `IV-05` | 相对现有本地 OCR（组 B）的净有效证据增量 | 核实 C/D/E 相对 B 组是否确实检出本地 OCR 漏检或错识的高风险金额/表格/条款差异，且无高误报噪音 | `DEFERRED` |
-| `IV-06` | Linux 麒麟 V10 真机 `fcntl.flock`、`0700` 目录权限与 MySQL 并发事务 | 在目标离线测试机运行 `test_document_ai_phase2*.py` 与测试 MySQL 并发写入/故障注入 | `DEFERRED` |
+| `IV-03` | 4C8G 纯 CPU 冷启动与热推理真实耗时（P50 / P95 / P99） | 使用 `scripts/collect_host_telemetry.py` 与 `run_document_ai_benchmark.py --mode real` 分别采集 PP-OCRv5 与 VL-1.8 在 150 DPI 典型保单页/现金价值表页的单页耗时、CPU 占用、RSS 与 Swap 增量 | `DEFERRED` |
+| `IV-04` | 授权脱敏真实保险文档 A/B/C/D/E 对照实验 | 使用 `scripts/import_benchmark_samples.py` 导入至少 20 份授权脱敏保单/产品说明书并执行 `run_document_ai_benchmark.py --mode real`，产出无泄漏 4 层指标与 `isRealModelEvidence=true` 报告 | `DEFERRED` |
+| `IV-05` | 相对现有本地 OCR（组 B）的净有效证据增量 | 核实 C/D/E 相对主生产基线 B 组是否确实检出本地 OCR 漏检或错识的高风险金额/表格/条款差异，且无高误报噪音 | `DEFERRED` |
+| `IV-06` | Linux 麒麟 V10 真机 `fcntl.flock`、`0700` 目录权限与 MySQL 并发事务 | 在目标离线测试机运行 `scripts/verify_intranet_linux_mysql.py --test-mysql-url <TEST_MYSQL_URL>` 完成多进程原子占位、`0700`/`0600` 权限与 MySQL `FOR UPDATE` 并发实测 | `DEFERRED` |
 | `IV-07` | 超时/断网/重启恢复与管理员 `ack-idle` 运维演练 | 在内网测试机模拟长耗时超时触发 `remoteBusyUncertain`，实测模型机状态核查与 `ack-idle` 审计闭环 | `DEFERRED` |
 
 ---
