@@ -243,7 +243,7 @@ class TestPhase4FinalIntegrity(unittest.TestCase):
         self.assertFalse(miss_receipt.ok)
         self.assertEqual(miss_receipt.status, "recording_missing")
 
-        # Tampered responseSha256 MUST fail closed!
+        # Tampered responseSha256 MUST fail closed both directly AND through run_controlled_ablation_suite!
         good_rec["rawResponse"]["result"]["ocrResults"][0]["prunedResult"]["rec_texts"][0] = "TAMPERED"
         rec_path.write_text(json.dumps(good_rec, ensure_ascii=False), encoding="utf-8")
         with self.assertRaises(RecordingIntegrityError):
@@ -254,6 +254,22 @@ class TestPhase4FinalIntegrity(unittest.TestCase):
                 page_no=2,
                 side="old",
                 requested_profile=DocumentAIProfile.LIGHTWEIGHT,
+            )
+        mini_reg = self.tmp_dir / "tamper_registry.json"
+        full_reg = json.loads((BENCHMARK_ROOT / "registry.json").read_text(encoding="utf-8"))
+        mini_reg.write_text(
+            json.dumps({**full_reg, "samples": [full_reg["samples"][1]]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        with self.assertRaises(RecordingIntegrityError):
+            run_controlled_ablation_suite(
+                benchmark_dir=BENCHMARK_ROOT,
+                pdf_dir=self.pdf_dir,
+                execution_mode=ExperimentExecutionMode.RECORDED_REPLAY,
+                aux_provider=provider,
+                local_ocr_fn=lambda _p, _n: [],
+                groups=("C",),
+                registry_path=mini_reg,
             )
 
     def test_p0_1_real_mode_http_chain_provenance_remote_busy_profile_guard_and_checkpoint(self) -> None:

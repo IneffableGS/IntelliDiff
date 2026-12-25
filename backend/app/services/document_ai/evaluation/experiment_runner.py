@@ -47,6 +47,7 @@ from app.services.document_ai.evaluation.providers import (
     AuxiliaryCallReceipt,
     BenchmarkAuxiliaryProvider,
     ProviderConfigurationError,
+    RecordingIntegrityError,
     SimulatedMockProvider,
     compute_file_sha256,
     evaluate_evidence_provenance,
@@ -836,7 +837,7 @@ def run_controlled_ablation_suite(
                 ckpt["failed"] = failed_samples
                 _save_checkpoint(checkpoint_path, ckpt)
                 # Re-raise configuration/integrity errors Fail-Closed so broken runs cannot pass silently
-                if isinstance(exc, ProviderConfigurationError):
+                if isinstance(exc, (ProviderConfigurationError, RecordingIntegrityError)):
                     raise
         per_group_records[gid] = records
 

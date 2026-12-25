@@ -67,19 +67,62 @@ def verify_posix_flock_and_permissions(work_dir: Path) -> dict[str, Any]:
     }
 
 
+def _resolve_pdf_compare_model() -> tuple[Any, Any, str]:
+    """Use full repo ORM when present; fall back to schema-identical standalone model in extracted kit."""
+    try:
+        from app.models.pdf_compare import PdfCompareTaskRow
+        from app.models.records import Base
+
+        return Base, PdfCompareTaskRow, "app.models.pdf_compare.PdfCompareTaskRow"
+    except ModuleNotFoundError:
+        from sqlalchemy import JSON, Column, DateTime, Integer, String, Text
+        from sqlalchemy.orm import DeclarativeBase
+
+        class _StandaloneBase(DeclarativeBase):
+            pass
+
+        class _StandalonePdfCompareTaskRow(_StandaloneBase):
+            __tablename__ = "pdf_compare_tasks"
+
+            id = Column(String(32), primary_key=True)
+            created_at = Column(DateTime(timezone=True), nullable=False)
+            updated_at = Column(DateTime(timezone=True), nullable=False)
+            finished_at = Column(DateTime(timezone=True), nullable=True)
+            status = Column(String(32), nullable=False)
+            verdict = Column(String(32), nullable=False, default="无法判定")
+            old_file_name = Column(String(300), nullable=False, default="")
+            new_file_name = Column(String(300), nullable=False, default="")
+            old_size = Column(Integer, nullable=False, default=0)
+            new_size = Column(Integer, nullable=False, default=0)
+            old_sha256 = Column(String(64), nullable=False, default="")
+            new_sha256 = Column(String(64), nullable=False, default="")
+            old_path = Column(String(1024), nullable=False, default="")
+            new_path = Column(String(1024), nullable=False, default="")
+            error_message = Column(Text, nullable=False, default="")
+            result_json = Column(JSON, nullable=True)
+            reviews_json = Column(JSON, nullable=False, default=dict)
+            worker_instance_id = Column(String(128), nullable=True)
+            lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+            heartbeat_at = Column(DateTime(timezone=True), nullable=True)
+            fencing_token = Column(Integer, nullable=False, default=0)
+            cancel_requested_at = Column(DateTime(timezone=True), nullable=True)
+            active_artifact_ref = Column(String(512), nullable=True)
+
+        return _StandaloneBase, _StandalonePdfCompareTaskRow, "standalone_pdf_compare_tasks_model"
+
+
 def verify_mysql_concurrency(mysql_url: str, work_dir: Path) -> dict[str, Any]:
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    from app.models.pdf_compare import PdfCompareTaskRow
-    from app.models.records import Base
     from app.services.document_ai.orchestrator import atomic_merge_document_ai_section
 
     if not mysql_url.lower().startswith("mysql"):
         raise ValueError("必须传入测试 MySQL 连接串（mysql+pymysql://...），禁止使用 SQLite 替代 MySQL 验收")
 
+    base_cls, task_model_cls, model_source = _resolve_pdf_compare_model()
     engine = create_engine(mysql_url, pool_pre_ping=True)
-    Base.metadata.create_all(engine)
+    base_cls.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
     task_id = f"PC-IV06-{datetime.now(timezone.utc):%H%M%S}"
@@ -87,7 +130,7 @@ def verify_mysql_concurrency(mysql_url: str, work_dir: Path) -> dict[str, Any]:
     try:
         with factory() as s:
             s.add(
-                PdfCompareTaskRow(
+                task_model_cls(
                     id=task_id,
                     created_at=now,
                     updated_at=now,
@@ -112,6 +155,7 @@ def verify_mysql_concurrency(mysql_url: str, work_dir: Path) -> dict[str, Any]:
                             "counter": int((prev or {}).get("counter") or 0) + 1,
                             "lastWorker": idx,
                         },
+                        model_cls=task_model_cls,
                         lock_file_path=lock_path,
                         commit=True,
                     )
@@ -125,7 +169,7 @@ def verify_mysql_concurrency(mysql_url: str, work_dir: Path) -> dict[str, Any]:
             t.join(timeout=30.0)
 
         with factory() as s:
-            row = s.get(PdfCompareTaskRow, task_id)
+            row = s.get(task_model_cls, task_id)
             counter = int(((row.result_json or {}).get("documentAi") or {}).get("counter") or 0) if row else 0
             verdict_ok = bool(row and (row.result_json or {}).get("verdict") == "不一致")
             if row is not None:
@@ -134,6 +178,7 @@ def verify_mysql_concurrency(mysql_url: str, work_dir: Path) -> dict[str, Any]:
 
         return {
             "taskId": task_id,
+            "modelSource": model_source,
             "threads": 6,
             "finalCounter": counter,
             "verdictPreserved": verdict_ok,

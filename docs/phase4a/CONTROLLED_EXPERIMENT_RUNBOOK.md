@@ -14,13 +14,29 @@
 
 ---
 
-## 二、三类执行模式与可复现 CLI 命令（`scripts/run_document_ai_benchmark.py`）
+## 二、独立验收工具包解压、校验与运行依赖说明（`idiff-phase4-intranet-acceptance-kit.tar.gz`）
+
+本手册配套的离线验收工具包（`schemaVersion: idiff-intranet-acceptance-kit-v1.1`，共 49 个归档文件）已在脱离源码仓库的隔离环境中完成端到端实测验证：
+
+1. **零侵入代码自包含**：归档内已完整封装 5 个验收 CLI、12 个 Document AI 核心适配模块、策略与无泄漏评估模块、合成基准元数据、解耦后的命名空间包标记（不依赖 `pdf_compare` 冻结引擎）及全部文档，**无需也不应将研究分支代码覆盖部署至 `/idiff/backend/app`**。
+2. **运行环境与离线依赖边界**：仅复用已部署测试机上的 Python 虚拟环境 `/idiff/backend/.venv/bin/python`（Python ≥ 3.11），所需的 5 个第三方库（`pymupdf`、`Pillow`、`rapidocr-onnxruntime`、`sqlalchemy`、`pymysql`）**已全部包含在 IntelliDiff 标准离线全量包 `backend/vendor/wheels/` 中，零新增 wheel 依赖**。
+3. **解压与 SHA-256 完整性核验**：
+```bash
+sha256sum -c idiff-phase4-intranet-acceptance-kit.tar.gz.sha256
+mkdir -p /data/phase4_kit && tar -xzf idiff-phase4-intranet-acceptance-kit.tar.gz -C /data/phase4_kit
+cd /data/phase4_kit/idiff-phase4-intranet-acceptance-kit
+sha256sum -c SHA256SUMS
+```
+
+---
+
+## 三、三类执行模式与可复现 CLI 命令（`scripts/run_document_ai_benchmark.py`）
 
 > **无泄漏评估架构（Phase 4-Final v2.0）**：所有模式强制执行「PDF 盲特征提取 → 冻结路由决策 → 实际引擎执行 → 独立盲差异候选生成 → 计算 `predictionSha256` 冻结 → 独立读取真值评分」，**彻底消除任何 Ground Truth 信号注入**；4 层指标（识别准确率、证据/路由覆盖率、盲差异候选 P/R/F1、确定性权威不可变检查）严格分列，业务净收益以现有完整本地引擎（组 B）为主要对照基准。
 
 ### 1. 离线模拟机制演练（`--mode simulated`，`isRealModelEvidence=false`）
 ```bash
-backend/.venv/Scripts/python.exe scripts/run_document_ai_benchmark.py \
+/idiff/backend/.venv/bin/python scripts/run_document_ai_benchmark.py \
   --mode simulated \
   --profile lightweight \
   --out ./tmp_eval_runs/sim_v2_lightweight
@@ -28,8 +44,8 @@ backend/.venv/Scripts/python.exe scripts/run_document_ai_benchmark.py \
 
 ### 2. 历史授权响应回放模式（`--mode recorded`，严格校验 SHA-256 与身份一致性）
 ```bash
-# 严禁缺失时退回 Mock；严禁将回放耗时充当真实推理耗时
-backend/.venv/Scripts/python.exe scripts/run_document_ai_benchmark.py \
+# 严禁缺失时退回 Mock；严禁将回放耗时充当真实推理耗时；任意 SHA-256 或元数据篡改立即 Fail-Closed（退出码 2）
+/idiff/backend/.venv/bin/python scripts/run_document_ai_benchmark.py \
   --mode recorded \
   --profile lightweight \
   --recordings-dir /path/to/authorized_recordings \
@@ -39,14 +55,14 @@ backend/.venv/Scripts/python.exe scripts/run_document_ai_benchmark.py \
 
 ### 3. 内网真实模型对照实验（`--mode real`，支持外部样本目录、断点续跑与跨档位合并）
 ```bash
-# 步骤 1：导入仓库外授权脱敏样本并生成 SHA-256 注册表与真值标注模板
-/idiff/backend/.venv/bin/python /idiff/scripts/import_benchmark_samples.py \
+# 步骤 1：在解压后的工具包根目录导入仓库外授权脱敏样本并生成 SHA-256 注册表与真值标注模板
+/idiff/backend/.venv/bin/python scripts/import_benchmark_samples.py \
   --samples-dir /data/authorized_eval_pdfs \
   --out-dir /data/eval_workspace \
   --doc-type policy_contract
 
 # 步骤 2：在模型机 ACTIVE_PROFILE=lightweight 下执行组 A,B,C,E（支持 --resume 断点续跑）
-/idiff/backend/.venv/bin/python /idiff/scripts/run_document_ai_benchmark.py \
+/idiff/backend/.venv/bin/python scripts/run_document_ai_benchmark.py \
   --mode real --profile lightweight --groups A,B,C,E --resume \
   --samples-dir /data/authorized_eval_pdfs \
   --gt-dir /data/eval_workspace/ground_truth \
@@ -60,7 +76,7 @@ backend/.venv/Scripts/python.exe scripts/run_document_ai_benchmark.py \
   --timeout 30 --out /data/eval_runs/real_lightweight
 
 # 步骤 3：在模型机切换 ACTIVE_PROFILE=vl 后独立执行组 D,E（严禁自动切换档位）
-/idiff/backend/.venv/bin/python /idiff/scripts/run_document_ai_benchmark.py \
+/idiff/backend/.venv/bin/python scripts/run_document_ai_benchmark.py \
   --mode real --profile vl --groups D,E --resume \
   --samples-dir /data/authorized_eval_pdfs \
   --gt-dir /data/eval_workspace/ground_truth \
@@ -74,7 +90,7 @@ backend/.venv/Scripts/python.exe scripts/run_document_ai_benchmark.py \
   --timeout 1800 --out /data/eval_runs/real_vl
 
 # 步骤 4：跨档位汇总生成统一对照报告
-/idiff/backend/.venv/bin/python /idiff/scripts/run_document_ai_benchmark.py \
+/idiff/backend/.venv/bin/python scripts/run_document_ai_benchmark.py \
   --merge-runs /data/eval_runs/real_lightweight/experiment_report.json \
                /data/eval_runs/real_vl/experiment_report.json \
   --out /data/eval_runs/merged

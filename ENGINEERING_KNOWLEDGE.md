@@ -447,14 +447,15 @@
 - **验证证据与状态**：`[已修复·待内网核验]` — 后端全量 `pytest`、前端 `npm run check` 与真实本地进程 + 浏览器场景 A–F 全量通过；真实内网 Paddle 接口/MySQL/Linux `fcntl.flock` 待内网验收。
 - **来源与可信度**：本地全量回归与真实浏览器 E2E 实证 ｜ **A 级（本地代码与 Mock E2E），内网实机 DEFERRED** ｜ v3.1+。
 
-#### `EK-AI-06` Benchmark 真值信号泄漏、模拟回退误标真实证据与回放耗时失真治理
-- **首次发现与演进**：2026-12-25 在 Phase 4-Final 评估真实性治理中一次性根治 4 项 P0 评估完整性缺陷。
-- **分类 / 严重度 / 模块**：评估科学性与溯源治理 ｜ **P0** ｜ `document_ai/evaluation/providers.py`、`experiment_runner.py`、`scripts/run_document_ai_benchmark.py`
-- **环境、触发条件与现象**：(1) 早期实验运行器从 Ground Truth 注入页面信号/本地 OCR 块，并以 GT 预期 Token 反查覆盖情况，导致存在真值泄漏与虚高准确率；(2) `isRealModelEvidence` 仅按枚举判断，且真实/回放模式缺少 Provider 时可能静默退回 Mock；(3) 历史回放缺少 SHA-256/契约校验且可能混淆回放耗时与真实推理耗时。
-- **解决方案**：建立「盲特征提取 → 冻结路由决策 → 实际引擎执行 → 独立盲差异候选生成 → `predictionSha256` 冻结 → 独立 GT 评分」双阶段无泄漏流水线（附真值篡改零影响专项单测）；实现 `RealDocumentAIProviderAdapter`、`RecordedReplayProvider`（严格 SHA-256 与身份校验，独立保留 `recordedInferenceMs`）与 `evaluate_evidence_provenance` 不可伪造溯源校验（本地回环 Mock 强制降级为 `LOCAL_HTTP_MOCK_E2E`, `isRealModelEvidence=False`）；补齐全量内网独立验收工具包。
-- **关联变更与文档**：`feat/phase4a-intelligent-verification-eval`、`docs/phase4a/*`、`backend/tests/test_phase4_final_integrity.py`。
-- **验证证据与状态**：`[已修复并验证]` — 防篡改抗泄漏、真实 HTTP 链路、回放完整性与全量回归全部通过；真实内网模型指标保持 `DEFERRED`。
-- **来源与可信度**：自动化抗泄漏测试 + 本地 HTTP 真链路实测 ｜ **A 级（工具与防泄漏机制），真实模型 DEFERRED** ｜ v3.1+。
+#### `EK-AI-06` Benchmark 真值信号泄漏、模拟回退误标真实证据、回放耗时失真与独立工具包隔离缺陷治理
+- **首次发现与演进**：2026-12-25 在 Phase 4-Final 评估真实性治理中一次性根治 4 项 P0 评估完整性缺陷；随后在最终工程封存与脱离仓库隔离实测中补齐 4 项交付缺陷（`ctypes.WinDLL` 隔离、工具包自包含核心模块与解耦包标记、独立 ORM 回退与 `RecordingIntegrityError` Fail-Closed 传播）。
+- **分类 / 严重度 / 模块**：评估科学性与离线交付治理 ｜ **P0** ｜ `document_ai/evaluation/{providers,experiment_runner,metrics}.py`、`scripts/{run_document_ai_benchmark,verify_intranet_linux_mysql,build_intranet_acceptance_kit}.py`
+- **环境、触发条件与现象**：(1) 早期实验运行器从 Ground Truth 注入页面信号/本地 OCR 块，并以 GT 预期 Token 反查覆盖情况，导致存在真值泄漏与虚高准确率；(2) `isRealModelEvidence` 仅按枚举判断，且真实/回放模式缺少 Provider 时可能静默退回 Mock；(3) 历史回放缺少 SHA-256/契约校验且 `run_controlled_ablation_suite` 曾吞噬 `RecordingIntegrityError` 返回 0；(4) `metrics.py` 修改全局 `ctypes.windll.psapi` 导致同进程 `test_win_job_governance.py` 失败；(5) v1.0 工具包漏打核心 `document_ai/*.py` 模块，且主仓 `backend/app/services/__init__.py` 会强制导入冻结 `pdf_compare` 引擎，另在 `from __future__ import annotations` 下函数内 `Mapped[...]` 触发 SQLAlchemy 2.x `MappedAnnotationError`。
+- **解决方案**：(1) 建立「盲特征提取 → 冻结路由决策 → 实际引擎执行 → 独立盲差异候选生成 → `predictionSha256` 冻结 → 独立 GT 评分」双阶段无泄漏流水线；(2) 实现 `RealDocumentAIProviderAdapter`、`RecordedReplayProvider` 与 `evaluate_evidence_provenance`（本地回环 Mock 强制归类 `LOCAL_HTTP_MOCK_E2E` / `isRealModelEvidence=False`），并在 `experiment_runner.py` 中对 `(ProviderConfigurationError, RecordingIntegrityError)` 双重 Fail-Closed 重抛；(3) `metrics.py` 改为隔离实例化 `ctypes.WinDLL("psapi", use_last_error=True)`；(4) `build_intranet_acceptance_kit.py` v1.1 打包全部 12 个核心模块并生成解耦命名空间 `__init__.py`、`verify_intranet_linux_mysql.py` 改为 `Column(...)` 独立 ORM 回退，实现脱离源码仓 100% 独立执行。
+- **关联变更与文档**：`feat/phase4a-intelligent-verification-eval`（Tag: `phase4-final-eval-20261225`）、`docs/phase4a/*`、`backend/tests/test_phase4_final_integrity.py`。
+- **验证证据与状态**：`[已修复并验证]` — 完整非拼接后端回归 `623 passed, 4 skipped, 0 failed`（`379.47s`）、前端 `npm run check` `117/117 PASS`（`7.55s`）及脱离源码仓库隔离环境 8 项端到端校验全绿；真实内网模型 `IV-01 ~ IV-07` 保持 `DEFERRED`。
+- **工程经验**：(1) 离线工具包必须在**脱离开发仓库的独立临时目录且清空 `PYTHONPATH` / 屏蔽 editable finder** 下实际执行全部 CLI 才算真正可交付；(2) Windows `ctypes` 禁止修改 `ctypes.windll.*` 全局单例的 `argtypes`，必须使用独立 `ctypes.WinDLL(...)` 实例。
+- **来源与可信度**：全量回归 + 隔离工具包 E2E 实测 ｜ **A 级（工具与防泄漏机制），真实模型 DEFERRED** ｜ v3.1+。
 
 ---
 

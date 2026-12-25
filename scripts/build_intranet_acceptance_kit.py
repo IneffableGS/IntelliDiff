@@ -30,7 +30,20 @@ KIT_FILES: tuple[str, ...] = (
     "scripts/collect_host_telemetry.py",
     # 6. Env template (default OFF)
     "deploy/document-ai.env.example",
-    # 7. Strategy, evaluation & benchmark metadata (standalone Python modules & synthetic spec)
+    # 7. Core Document AI adapter layer (self-contained in kit; decoupled from frozen pdf_compare)
+    "backend/app/services/document_ai/__init__.py",
+    "backend/app/services/document_ai/cache.py",
+    "backend/app/services/document_ai/circuit_breaker.py",
+    "backend/app/services/document_ai/config.py",
+    "backend/app/services/document_ai/limiter.py",
+    "backend/app/services/document_ai/normalizer.py",
+    "backend/app/services/document_ai/orchestrator.py",
+    "backend/app/services/document_ai/paddle_client.py",
+    "backend/app/services/document_ai/protocol.py",
+    "backend/app/services/document_ai/security.py",
+    "backend/app/services/document_ai/service.py",
+    "backend/app/services/document_ai/state_store.py",
+    # 8. Strategy, evaluation & benchmark metadata (standalone Python modules & synthetic spec)
     "backend/app/services/document_ai/strategy/__init__.py",
     "backend/app/services/document_ai/strategy/page_router.py",
     "backend/app/services/document_ai/strategy/insurance_domain.py",
@@ -52,7 +65,7 @@ KIT_FILES: tuple[str, ...] = (
     "backend/benchmarks/document_ai_benchmark/ground_truth/DAI-BM-006.json",
     "backend/benchmarks/document_ai_benchmark/ground_truth/DAI-BM-007.json",
     "backend/benchmarks/document_ai_benchmark/ground_truth/DAI-BM-008.json",
-    # 8. Complete docs, templates & IV-01..IV-07 acceptance checklist
+    # 9. Complete docs, templates & IV-01..IV-07 acceptance checklist
     "docs/PADDLEOCR_VL_INTEGRATION.md",
     "docs/phase4a/INTELLIGENT_VERIFICATION_STRATEGY.md",
     "docs/phase4a/DOCUMENT_AI_BENCHMARK_SPEC.md",
@@ -60,6 +73,15 @@ KIT_FILES: tuple[str, ...] = (
     "docs/phase4a/INTRANET_MODEL_VALIDATION_CHECKLIST.md",
     "docs/phase4a/AI_BUSINESS_VALUE_REPORT_TEMPLATE.md",
 )
+
+# Minimal decoupled package markers emitted into the staged kit so standalone scripts
+# import `app.services.document_ai.*` without pulling in `app.services.compare_engines.*`.
+KIT_GENERATED_FILES: dict[str, str] = {
+    "backend/app/__init__.py": "",
+    "backend/app/services/__init__.py": (
+        '"""Standalone Intranet Acceptance Kit package marker (decoupled from frozen pdf_compare)."""\n'
+    ),
+}
 
 
 def _sha256(path: Path) -> str:
@@ -82,6 +104,7 @@ def build_kit(out_dir: Path | None = None) -> dict[str, object]:
         stage.mkdir(parents=True, exist_ok=True)
 
         sum_lines: list[str] = []
+        staged_files: list[str] = []
         for rel in KIT_FILES:
             src = REPO_ROOT / rel
             if not src.is_file():
@@ -91,13 +114,40 @@ def build_kit(out_dir: Path | None = None) -> dict[str, object]:
             data = src.read_bytes().replace(b"\r\n", b"\n")
             dst.write_bytes(data)
             sum_lines.append(f"{_sha256(dst)}  {rel}")
+            staged_files.append(rel)
+
+        for rel, content in KIT_GENERATED_FILES.items():
+            dst = stage / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(content.encode("utf-8"))
+            sum_lines.append(f"{_sha256(dst)}  {rel}")
+            staged_files.append(rel)
 
         manifest = {
-            "schemaVersion": "idiff-intranet-acceptance-kit-v1.0",
+            "schemaVersion": "idiff-intranet-acceptance-kit-v1.1",
             "builtAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "fileCount": len(KIT_FILES),
+            "fileCount": len(staged_files),
             "defaultDocumentAiEnabled": False,
-            "files": list(KIT_FILES),
+            "standaloneCodeSelfContained": True,
+            "requiresResearchBranchDeployment": False,
+            "runtimeRequirements": {
+                "recommendedPython": "/idiff/backend/.venv/bin/python",
+                "minimumPythonVersion": "3.11",
+                "offlineWheelDependencies": [
+                    "pymupdf",
+                    "Pillow",
+                    "rapidocr-onnxruntime",
+                    "sqlalchemy",
+                    "pymysql",
+                ],
+                "notes": (
+                    "All Python dependencies are already bundled in IntelliDiff's standard offline wheelhouse "
+                    "(/idiff/backend/.venv). This kit is self-contained for scripts/modules and does NOT require "
+                    "deploying the research branch into /idiff/backend/app."
+                ),
+            },
+            "generatedPackageMarkers": sorted(KIT_GENERATED_FILES.keys()),
+            "files": sorted(staged_files),
         }
         manifest_path = stage / "KIT_MANIFEST.json"
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -114,7 +164,7 @@ def build_kit(out_dir: Path | None = None) -> dict[str, object]:
         "sha256Path": str(sha_path),
         "sizeBytes": archive_path.stat().st_size,
         "sha256": digest,
-        "fileCount": len(KIT_FILES) + 2,
+        "fileCount": len(staged_files) + 2,
     }
 
 

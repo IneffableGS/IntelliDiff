@@ -1,6 +1,16 @@
-# 真实内网模型待验证清单与生产策略启用门禁（Phase 4A）
+# 真实内网模型待验证清单与生产策略启用门禁（Phase 4A / Phase 4-Final）
 
-> **当前结论**：本地策略代码、交叉验证引擎、独立基准与模拟 A/B/C/D/E 演练已完成验证，但**所有真实模型指标均未获取**，当前处于 **`DEFERRED / 未具备生产启用条件`** 状态。
+> **当前结论**：本地全量回归（`623 passed, 4 skipped, 0 failed`、`npm run check` `117/117 PASS`）、独立验收工具包隔离自检及防泄漏机制验收均已通过，但**所有内网真实模型/真机指标均未获取**，当前处于 **`DEFERRED / 未具备生产启用条件`** 状态，本地研发阶段正式封存停靠。
+
+---
+
+## 零、稳定候选版本与 Phase 4 研究版本部署边界
+
+| 版本线 | Git 分支 / 标识 | 对应交付产物 | 内网部署与使用边界 | 禁止事项 |
+|---|---|---|---|---|
+| **主干基线** | `main` (`8dae2a8`) | 现网稳定基线 | 生产已验收基线 | 禁止在未完成内网验收前合入 Draft PR #7 或研究分支 |
+| **Phase 2-QA 稳定测试候选版（RC）** | `feat/paddleocr-vl-document-ai` (`dba8cad`, Draft PR #7) | `idiff-1.0.0-linux-x86_64-offline-{full,upgrade}.tar.gz` | **唯一允许部署至内网测试机 `/idiff` 的系统应用包**；默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false` | 禁止未经授权部署至生产环境或开启生产外部模型调用 |
+| **Phase 4 独立评估与研究版（已封存）** | `feat/phase4a-intelligent-verification-eval`（Tag: `phase4-final-eval-20261225`） | `idiff-phase4-intranet-acceptance-kit.tar.gz`（v1.1，49 文件） | **仅用于在内网测试机独立临时目录解压执行 `IV-01 ~ IV-07` 验收与 A/B/C/D/E 实测**；工具包代码完全自包含，仅复用 `/idiff/backend/.venv/bin/python` 既有离线依赖 | **严禁将研究分支直接覆盖部署至 `/idiff/backend/app` 或合入稳定候选分支 / `main`** |
 
 ---
 
