@@ -11,7 +11,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.deps import get_operator, get_session, require_admin_access
 from app.models.pdf_compare import PdfCompareTaskRow
 from app.services.audit_logs import record_audit_log
-from app.services.document_ai import get_document_ai_service, trigger_task_document_ai
+from app.services.document_ai import (
+    cancel_task_document_ai,
+    get_document_ai_service,
+    trigger_task_document_ai,
+)
 from app.services.records import ApiError
 
 router = APIRouter(prefix="/document-ai", tags=["document-ai"])
@@ -66,6 +70,7 @@ def reset_document_ai_circuit_breaker(
         target_id="circuit_breaker",
         detail={
             "remoteBusyUncertainPreserved": bool(result.get("remoteBusyUncertain")),
+            "stateIntegrityErrorPreserved": bool(result.get("stateIntegrityError")),
         },
     )
     session.commit()
@@ -105,6 +110,7 @@ def acknowledge_document_ai_remote_idle(
             "reason": ack_record["reason"],
             "evidence": ack_record["evidence"],
             "previousRequestId": ack_record.get("previousRequestId") or "",
+            "previousIntegrityError": ack_record.get("previousIntegrityError") or "",
             "wasUncertain": ack_record.get("wasUncertain"),
         },
     )
@@ -180,6 +186,26 @@ def run_task_document_ai(
             "side": side,
             "async": async_mode,
         },
+    )
+    session.commit()
+    return {"data": outcome}
+
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel_document_ai_for_task(
+    task_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    operator = get_operator(request)
+    outcome = cancel_task_document_ai(session, task_id=task_id)
+    record_audit_log(
+        session,
+        operator=operator,
+        action="DOCUMENT_AI_TASK_CANCELLED",
+        target_type="pdf_compare_task",
+        target_id=task_id,
+        detail=outcome,
     )
     session.commit()
     return {"data": outcome}

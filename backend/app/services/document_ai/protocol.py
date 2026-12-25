@@ -1,12 +1,4 @@
-"""Unified Document AI Provider protocol, canonical evidence models & Fail-Closed contracts.
-
-Design invariants:
-- Deterministic PDF comparison engine (`backend/app/services/pdf_compare/*`) remains
-  the sole authoritative diff and verdict source (AGENTS.md frozen-engine invariant).
-- Document AI is strictly additive/advisory: `OFF`, `SHADOW`, or authorized `ASSIST`.
-- Fail-Closed: unavailable, timed-out, circuit-open, profile-mismatched, or partial
-  outputs NEVER imply document consistency (`PASS` / `MATCH`).
-"""
+"""Unified Document AI Provider protocol, canonical evidence models & Fail-Closed contracts."""
 
 from __future__ import annotations
 
@@ -16,23 +8,17 @@ from typing import Any, Protocol, runtime_checkable
 
 
 class DocumentAIMode(str, Enum):
-    """Execution mode governing how Document AI interacts with deterministic comparison."""
-
     OFF = "off"
     SHADOW = "shadow"
     ASSIST = "assist"
 
 
 class DocumentAIProfile(str, Enum):
-    """Mutually exclusive serving profiles on the 4C8G pure-CPU Paddle host."""
-
-    LIGHTWEIGHT = "lightweight"  # PP-OCRv5_mobile_det + PP-OCRv5_mobile_rec (POST /ocr)
-    VL = "vl"  # PP-DocLayoutV4 + PaddleOCR-VL-1.8-0.9B (POST /layout-parsing)
+    LIGHTWEIGHT = "lightweight"
+    VL = "vl"
 
 
 class DocumentAIStatus(str, Enum):
-    """Normalized execution outcome codes (Fail-Closed aligned)."""
-
     OK = "ok"
     DISABLED = "disabled"
     BATCH_BLOCKED = "batch_blocked"
@@ -43,6 +29,7 @@ class DocumentAIStatus(str, Enum):
     CIRCUIT_OPEN = "circuit_open"
     QUEUE_FULL = "queue_full"
     SERVER_BUSY = "server_busy"
+    STATE_STORE_ERROR = "state_store_error"
     INPUT_REJECTED = "input_rejected"
 
 
@@ -55,6 +42,7 @@ DEGRADED_STATUSES: frozenset[DocumentAIStatus] = frozenset(
         DocumentAIStatus.CIRCUIT_OPEN,
         DocumentAIStatus.QUEUE_FULL,
         DocumentAIStatus.SERVER_BUSY,
+        DocumentAIStatus.STATE_STORE_ERROR,
         DocumentAIStatus.INPUT_REJECTED,
     }
 )
@@ -62,8 +50,6 @@ DEGRADED_STATUSES: frozenset[DocumentAIStatus] = frozenset(
 
 @dataclass(frozen=True)
 class TextBlock:
-    """Normalized OCR / layout text line or paragraph with bounding box & confidence."""
-
     text: str
     page_no: int
     bbox: list[float] | None = None
@@ -88,8 +74,6 @@ class TextBlock:
 
 @dataclass(frozen=True)
 class TableBlock:
-    """Normalized structured table extracted by VL layout-parsing."""
-
     page_no: int
     html: str = ""
     markdown: str = ""
@@ -112,8 +96,6 @@ class TableBlock:
 
 @dataclass(frozen=True)
 class PageParseEvidence:
-    """Per-page normalized evidence produced by a Document AI provider."""
-
     page_no: int
     text_blocks: list[TextBlock] = field(default_factory=list)
     tables: list[TableBlock] = field(default_factory=list)
@@ -136,8 +118,6 @@ class PageParseEvidence:
 
 @dataclass(frozen=True)
 class DocumentAIRequest:
-    """Standardized input request for a single page or document asset (Base64/bytes only)."""
-
     request_id: str
     image_bytes: bytes
     filename: str
@@ -153,8 +133,6 @@ class DocumentAIRequest:
 
 @dataclass(frozen=True)
 class DocumentAIHealth:
-    """Health probe response from a Document AI provider."""
-
     reachable: bool
     healthy: bool
     provider: str
@@ -187,8 +165,6 @@ class DocumentAIHealth:
 
 @dataclass(frozen=True)
 class DocumentAIResult:
-    """Canonical result returned by DocumentAIService with Fail-Closed provenance."""
-
     status: DocumentAIStatus
     mode: DocumentAIMode
     provider: str
@@ -238,8 +214,6 @@ class DocumentAIResult:
 
 @runtime_checkable
 class DocumentAIProvider(Protocol):
-    """Extensible provider contract for PaddleOCR-VL, PP-OCRv5, or future VLM/OCR engines."""
-
     provider_name: str
 
     def health_check(self, *, timeout_seconds: float) -> DocumentAIHealth:

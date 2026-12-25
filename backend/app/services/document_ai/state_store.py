@@ -1,15 +1,13 @@
-"""Atomic cross-process shared state store for Document AI resource & safety governance.
+"""Atomic cross-process shared state store with strict Fail-Closed corruption & storage governance.
 
-Solves multi-worker / multi-process safety on the 4C8G pure-CPU Paddle host:
-- Persists `inFlight` reservation BEFORE dispatching any remote HTTP request.
-- Persists `remoteBusyUncertain` across all Uvicorn/ProcessPool workers and restarts.
-- Detects dead local worker PIDs that crashed while `inFlight` was active and
-  transitions Fail-Closed into `remoteBusyUncertain=True` (because the remote
-  Paddle host may still be computing).
-- Decouples `circuitBreaker` state from `remoteBusyUncertain`: resetting the
-  circuit breaker NEVER clears `remoteBusyUncertain`.
-- Atomic JSON writes (`tmp` + `fsync` + `os.replace`) protected by POSIX `fcntl.flock`
-  and `0o600` file permissions.
+P0-1 & P1-2 guarantees:
+- Distinguishes verified first initialization (neither state file nor `.initialized` marker exists)
+  from post-init state file loss, JSON corruption, schema corruption, or OS permission/read errors.
+- NEVER silently resets corrupted/unreadable/missing-after-init state to idle: immediately enters
+  Fail-Closed `stateStoreError` + `remoteBusyUncertain=True`, blocking all new remote inference
+  until an administrator verifies the remote host and explicitly runs `ack-idle`.
+- NEVER silently falls back to `/tmp` when the configured persistent state directory is unwritable.
+- Protected by POSIX `fcntl.flock`, `0o700` dir / `0o600` file permissions, `fsync` + `os.replace`.
 """
 
 from __future__ import annotations
@@ -22,6 +20,14 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
+
+
+class StateStoreFailClosedError(RuntimeError):
+    """Raised when persistent state cannot be trusted (corrupted, missing-after-init, or unwritable)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _utc_now_iso() -> str:
@@ -46,13 +52,15 @@ def _pid_alive(pid: int | None) -> bool:
 
 def _default_state() -> dict[str, Any]:
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
+        "initialized": True,
         "inFlight": None,
         "remoteBusyUncertain": False,
         "remoteBusyReason": "",
         "remoteBusyRequestId": "",
         "remoteBusySince": "",
         "remoteBusyPid": None,
+        "stateIntegrityError": "",
         "lastAckIdle": None,
         "circuitBreaker": {
             "state": "closed",
@@ -68,13 +76,22 @@ def _default_state() -> dict[str, Any]:
             "rejectedQueueTimeout": 0,
             "rejectedServerBusy": 0,
         },
+        "persistentJobs": {},
         "lastHealthProbeEpoch": 0.0,
         "updatedAt": _utc_now_iso(),
     }
 
 
+def _fail_closed_snapshot(code: str, reason: str) -> dict[str, Any]:
+    st = _default_state()
+    st["remoteBusyUncertain"] = True
+    st["remoteBusyReason"] = reason[:300]
+    st["stateIntegrityError"] = f"{code}: {reason}"[:360]
+    return st
+
+
 class CrossProcessStateStore:
-    """Thread-safe and process-safe JSON state store backed by POSIX flock + atomic replace."""
+    """Thread-safe & process-safe JSON state store backed by POSIX flock + atomic replace."""
 
     def __init__(
         self,
@@ -84,6 +101,7 @@ class CrossProcessStateStore:
     ) -> None:
         self._state_path = Path(state_path)
         self._lock_path = self._state_path.with_suffix(self._state_path.suffix + ".lock")
+        self._init_marker_path = self._state_path.with_suffix(self._state_path.suffix + ".initialized")
         self._thread_lock = threading.RLock()
         self._epoch_clock = epoch_clock or time.time
 
@@ -91,18 +109,30 @@ class CrossProcessStateStore:
     def state_path(self) -> Path:
         return self._state_path
 
-    def _ensure_parent(self) -> None:
-        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+    def _ensure_parent_strict(self) -> None:
         try:
-            os.chmod(self._state_path.parent, 0o700)
-        except OSError:
-            pass
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(self._state_path.parent, 0o700)
+            except OSError:
+                pass
+        except OSError as exc:
+            raise StateStoreFailClosedError(
+                "state_dir_unavailable",
+                f"持久化状态目录不可创建或无权限（{self._state_path.parent}）：{exc}；禁止退回临时目录，已阻断外部推理",
+            ) from exc
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
-        self._ensure_parent()
+        self._ensure_parent_strict()
         with self._thread_lock:
-            fh = open(self._lock_path, "a+b")
+            try:
+                fh = open(self._lock_path, "a+b")
+            except OSError as exc:
+                raise StateStoreFailClosedError(
+                    "state_lock_unavailable",
+                    f"无法打开跨进程状态锁文件（{self._lock_path}）：{exc}",
+                ) from exc
             try:
                 try:
                     os.chmod(self._lock_path, 0o600)
@@ -123,38 +153,92 @@ class CrossProcessStateStore:
                         pass
                 fh.close()
 
-    def _read_unlocked(self) -> dict[str, Any]:
-        if not self._state_path.is_file():
-            return _default_state()
+    def _touch_init_marker(self) -> None:
+        if not self._init_marker_path.exists():
+            fd = os.open(str(self._init_marker_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, f"initialized_at={_utc_now_iso()}\n".encode("utf-8"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+    def _read_unlocked(self) -> tuple[dict[str, Any], bool]:
+        exists = self._state_path.exists()
+        marker_exists = self._init_marker_path.exists()
+
+        if not exists:
+            if marker_exists:
+                return (
+                    _fail_closed_snapshot(
+                        "state_file_missing_after_init",
+                        "持久化状态文件在初始化后丢失，无法确认远端推理是否仍在运行，已 Fail-Closed 阻断新推理（需管理员核实后 ack-idle）",
+                    ),
+                    False,
+                )
+            st = _default_state()
+            self._touch_init_marker()
+            return st, True
+
         try:
-            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                return _default_state()
-            base = _default_state()
-            base.update(raw)
-            if not isinstance(base.get("circuitBreaker"), dict):
-                base["circuitBreaker"] = _default_state()["circuitBreaker"]
-            if not isinstance(base.get("queue"), dict):
-                base["queue"] = _default_state()["queue"]
-            return base
-        except Exception:
-            return _default_state()
+            raw_text = self._state_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return (
+                _fail_closed_snapshot(
+                    "state_file_read_error",
+                    f"无法读取持久化状态文件（权限或 I/O 异常）：{exc}；已 Fail-Closed 阻断新推理",
+                ),
+                False,
+            )
+
+        try:
+            parsed = json.loads(raw_text)
+        except Exception as exc:
+            return (
+                _fail_closed_snapshot(
+                    "state_file_corrupted_json",
+                    f"持久化状态文件 JSON 损坏（{type(exc).__name__}），无法确认远端推理状态，已 Fail-Closed 阻断新推理（需管理员核实后 ack-idle）",
+                ),
+                False,
+            )
+
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("circuitBreaker"), dict) or not isinstance(parsed.get("queue"), dict):
+            return (
+                _fail_closed_snapshot(
+                    "state_file_invalid_schema",
+                    "持久化状态文件结构损坏（缺少核心字段），无法确认远端推理状态，已 Fail-Closed 阻断新推理",
+                ),
+                False,
+            )
+
+        base = _default_state()
+        base.update(parsed)
+        if not isinstance(base.get("persistentJobs"), dict):
+            base["persistentJobs"] = {}
+        self._touch_init_marker()
+        return base, False
 
     def _write_unlocked(self, state: dict[str, Any]) -> None:
         state["updatedAt"] = _utc_now_iso()
         tmp_path = self._state_path.with_name(f".{self._state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         data = json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8")
-        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(str(tmp_path), str(self._state_path))
-        try:
-            os.chmod(self._state_path, 0o600)
-        except OSError:
-            pass
+            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(str(tmp_path), str(self._state_path))
+            try:
+                os.chmod(self._state_path, 0o600)
+            except OSError:
+                pass
+            self._touch_init_marker()
+        except OSError as exc:
+            raise StateStoreFailClosedError(
+                "state_file_write_error",
+                f"持久化状态文件原子写入失败：{exc}",
+            ) from exc
 
     def _reconcile_crashed_in_flight(self, state: dict[str, Any]) -> bool:
         in_flight = state.get("inFlight")
@@ -183,15 +267,24 @@ class CrossProcessStateStore:
         return False
 
     def read_snapshot(self) -> dict[str, Any]:
-        with self._locked():
-            state = self._read_unlocked()
-            if self._reconcile_crashed_in_flight(state):
-                self._write_unlocked(state)
-            return json.loads(json.dumps(state))
+        try:
+            with self._locked():
+                state, needs_persist = self._read_unlocked()
+                reconciled = self._reconcile_crashed_in_flight(state)
+                if (needs_persist or reconciled) and not state.get("stateIntegrityError"):
+                    self._write_unlocked(state)
+                return json.loads(json.dumps(state))
+        except StateStoreFailClosedError as exc:
+            return _fail_closed_snapshot(exc.code, str(exc))
 
-    def mutate(self, fn: Callable[[dict[str, Any]], Any]) -> Any:
+    def mutate(self, fn: Callable[[dict[str, Any]], Any], *, allow_when_corrupted: bool = False) -> Any:
         with self._locked():
-            state = self._read_unlocked()
+            state, _ = self._read_unlocked()
+            if state.get("stateIntegrityError") and not allow_when_corrupted:
+                raise StateStoreFailClosedError(
+                    "state_corrupted_blocked",
+                    str(state["stateIntegrityError"]),
+                )
             self._reconcile_crashed_in_flight(state)
             result = fn(state)
             self._write_unlocked(state)
@@ -204,35 +297,38 @@ class CrossProcessStateStore:
         profile: str,
         lease_seconds: float,
     ) -> tuple[bool, str, str]:
-        def _op(state: dict[str, Any]) -> tuple[bool, str, str]:
-            if state.get("remoteBusyUncertain"):
-                reason = str(state.get("remoteBusyReason") or "远端模型服务状态未知")
-                state["queue"]["rejectedServerBusy"] = int(state["queue"].get("rejectedServerBusy") or 0) + 1
-                return (
-                    False,
-                    "server_busy",
-                    f"远端模型服务处于忙碌未确认状态（Fail-Closed）：{reason}；须由管理员确认模型机空闲后通过 ack-idle 解除",
-                )
-            cur = state.get("inFlight")
-            if isinstance(cur, dict):
-                return (
-                    False,
-                    "busy_in_flight",
-                    f"全局推理槽位已被占用（requestId={cur.get('requestId')}，PID={cur.get('pid')}）",
-                )
-            now_ep = self._epoch_clock()
-            state["inFlight"] = {
-                "requestId": request_id,
-                "profile": profile,
-                "pid": os.getpid(),
-                "threadId": threading.get_ident(),
-                "startedAt": _utc_now_iso(),
-                "startedAtEpoch": now_ep,
-                "expiresAtEpoch": now_ep + max(10.0, float(lease_seconds)),
-            }
-            return True, "reserved", ""
+        try:
+            def _op(state: dict[str, Any]) -> tuple[bool, str, str]:
+                if state.get("remoteBusyUncertain"):
+                    reason = str(state.get("remoteBusyReason") or "远端模型服务状态未知")
+                    state["queue"]["rejectedServerBusy"] = int(state["queue"].get("rejectedServerBusy") or 0) + 1
+                    return (
+                        False,
+                        "server_busy",
+                        f"远端模型服务处于忙碌未确认状态（Fail-Closed）：{reason}；须由管理员确认模型机空闲后通过 ack-idle 解除",
+                    )
+                cur = state.get("inFlight")
+                if isinstance(cur, dict):
+                    return (
+                        False,
+                        "busy_in_flight",
+                        f"全局推理槽位已被占用（requestId={cur.get('requestId')}，PID={cur.get('pid')}）",
+                    )
+                now_ep = self._epoch_clock()
+                state["inFlight"] = {
+                    "requestId": request_id,
+                    "profile": profile,
+                    "pid": os.getpid(),
+                    "threadId": threading.get_ident(),
+                    "startedAt": _utc_now_iso(),
+                    "startedAtEpoch": now_ep,
+                    "expiresAtEpoch": now_ep + max(10.0, float(lease_seconds)),
+                }
+                return True, "reserved", ""
 
-        return self.mutate(_op)
+            return self.mutate(_op)
+        except StateStoreFailClosedError as exc:
+            return False, "state_store_error", str(exc)
 
     def release_in_flight(
         self,
@@ -241,20 +337,23 @@ class CrossProcessStateStore:
         mark_remote_busy_uncertain: bool = False,
         uncertain_reason: str = "",
     ) -> None:
-        def _op(state: dict[str, Any]) -> None:
-            cur = state.get("inFlight")
-            if isinstance(cur, dict) and str(cur.get("requestId") or "") == request_id:
-                state["inFlight"] = None
-            if mark_remote_busy_uncertain:
-                state["remoteBusyUncertain"] = True
-                state["remoteBusyReason"] = (
-                    uncertain_reason or "客户端请求超时或网络中断，远端模型服务可能仍在推理"
-                )[:300]
-                state["remoteBusyRequestId"] = request_id
-                state["remoteBusySince"] = _utc_now_iso()
-                state["remoteBusyPid"] = os.getpid()
+        try:
+            def _op(state: dict[str, Any]) -> None:
+                cur = state.get("inFlight")
+                if isinstance(cur, dict) and str(cur.get("requestId") or "") == request_id:
+                    state["inFlight"] = None
+                if mark_remote_busy_uncertain:
+                    state["remoteBusyUncertain"] = True
+                    state["remoteBusyReason"] = (
+                        uncertain_reason or "客户端请求超时或网络中断，远端模型服务可能仍在推理"
+                    )[:300]
+                    state["remoteBusyRequestId"] = request_id
+                    state["remoteBusySince"] = _utc_now_iso()
+                    state["remoteBusyPid"] = os.getpid()
 
-        self.mutate(_op)
+            self.mutate(_op)
+        except StateStoreFailClosedError:
+            pass
 
     def acknowledge_remote_idle(
         self,
@@ -271,6 +370,7 @@ class CrossProcessStateStore:
                 "wasUncertain": bool(state.get("remoteBusyUncertain")),
                 "previousReason": str(state.get("remoteBusyReason") or ""),
                 "previousRequestId": str(state.get("remoteBusyRequestId") or ""),
+                "previousIntegrityError": str(state.get("stateIntegrityError") or ""),
             }
             ack_rec = {
                 "operator": operator[:120],
@@ -285,10 +385,11 @@ class CrossProcessStateStore:
             state["remoteBusyRequestId"] = ""
             state["remoteBusySince"] = ""
             state["remoteBusyPid"] = None
+            state["stateIntegrityError"] = ""
             state["lastAckIdle"] = ack_rec
             return ack_rec
 
-        return self.mutate(_op)
+        return self.mutate(_op, allow_when_corrupted=True)
 
     def reset_circuit_breaker_only(self) -> dict[str, Any]:
         def _op(state: dict[str, Any]) -> dict[str, Any]:
@@ -302,18 +403,22 @@ class CrossProcessStateStore:
                 "circuitBreaker": dict(cb),
                 "remoteBusyUncertain": bool(state.get("remoteBusyUncertain")),
                 "remoteBusyReason": str(state.get("remoteBusyReason") or ""),
+                "stateIntegrityError": str(state.get("stateIntegrityError") or ""),
             }
 
         return self.mutate(_op)
 
     def try_claim_health_probe_slot(self, *, min_interval_seconds: float) -> tuple[bool, float]:
-        def _op(state: dict[str, Any]) -> tuple[bool, float]:
-            now_ep = self._epoch_clock()
-            last_ep = float(state.get("lastHealthProbeEpoch") or 0.0)
-            wait_rem = (last_ep + min_interval_seconds) - now_ep
-            if min_interval_seconds > 0 and wait_rem > 0:
-                return False, round(wait_rem, 2)
-            state["lastHealthProbeEpoch"] = now_ep
-            return True, 0.0
+        try:
+            def _op(state: dict[str, Any]) -> tuple[bool, float]:
+                now_ep = self._epoch_clock()
+                last_ep = float(state.get("lastHealthProbeEpoch") or 0.0)
+                wait_rem = (last_ep + min_interval_seconds) - now_ep
+                if min_interval_seconds > 0 and wait_rem > 0:
+                    return False, round(wait_rem, 2)
+                state["lastHealthProbeEpoch"] = now_ep
+                return True, 0.0
 
-        return self.mutate(_op)
+            return self.mutate(_op)
+        except StateStoreFailClosedError:
+            return True, 0.0

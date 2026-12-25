@@ -18,8 +18,6 @@ class LimiterRejection(Exception):
 
 
 class SingleFlightConcurrencyLimiter:
-    """Enforces global single-concurrency across threads and processes with bounded queue."""
-
     def __init__(
         self,
         *,
@@ -67,8 +65,8 @@ class SingleFlightConcurrencyLimiter:
             lease_seconds=lease_ttl,
         )
         if not ok:
-            if code == "server_busy":
-                raise LimiterRejection("server_busy", msg)
+            if code in {"server_busy", "state_store_error"}:
+                raise LimiterRejection(code, msg)
             with self._local_lock:
                 if self._local_waiting >= self._queue_maxsize:
                     self._store.mutate(
@@ -96,28 +94,29 @@ class SingleFlightConcurrencyLimiter:
                         profile=profile,
                         lease_seconds=lease_ttl,
                     )
-                    if not ok and code == "server_busy":
-                        raise LimiterRejection("server_busy", msg)
+                    if not ok and code in {"server_busy", "state_store_error"}:
+                        raise LimiterRejection(code, msg)
             finally:
                 with self._local_lock:
                     self._local_waiting = max(0, self._local_waiting - 1)
 
-        marked_uncertain = False
+        uncertain_exc: str | None = None
         try:
             yield
-        except BaseException:
-            marked_uncertain = True
+        except Exception as exc:
+            if getattr(exc, "remote_state_uncertain", False):
+                uncertain_exc = str(exc) or type(exc).__name__
+            raise
+        except BaseException as exc:
+            uncertain_exc = f"工作进程收到中断信号（{type(exc).__name__}），远端模型状态未知"
             raise
         finally:
-            if marked_uncertain:
-                snap = self._store.read_snapshot()
-                cur = snap.get("inFlight")
-                if isinstance(cur, dict) and str(cur.get("requestId") or "") == request_id:
-                    self._store.release_in_flight(
-                        request_id=request_id,
-                        mark_remote_busy_uncertain=True,
-                        uncertain_reason="推理期间工作线程异常中断，远端模型状态未知",
-                    )
+            if uncertain_exc is not None:
+                self._store.release_in_flight(
+                    request_id=request_id,
+                    mark_remote_busy_uncertain=True,
+                    uncertain_reason=uncertain_exc,
+                )
             else:
                 self._store.release_in_flight(request_id=request_id, mark_remote_busy_uncertain=False)
 
@@ -137,6 +136,7 @@ class SingleFlightConcurrencyLimiter:
             "remoteBusyReason": str(snap.get("remoteBusyReason") or ""),
             "remoteBusyRequestId": str(snap.get("remoteBusyRequestId") or ""),
             "remoteBusySince": str(snap.get("remoteBusySince") or ""),
+            "stateIntegrityError": str(snap.get("stateIntegrityError") or ""),
             "lastAckIdle": snap.get("lastAckIdle"),
             "rejectedQueueFull": int(q.get("rejectedQueueFull") or 0),
             "rejectedQueueTimeout": int(q.get("rejectedQueueTimeout") or 0),

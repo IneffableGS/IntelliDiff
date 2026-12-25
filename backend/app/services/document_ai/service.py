@@ -98,8 +98,6 @@ def select_difficult_pages(
 
 
 class DocumentAIService:
-    """Thread-safe and process-safe orchestrator for Document AI calls, caching & telemetry."""
-
     def __init__(
         self,
         config: DocumentAIConfig | None = None,
@@ -237,6 +235,7 @@ class DocumentAIService:
             "circuitBreaker": self._cb.snapshot(),
             "remoteBusyUncertain": bool(res.get("remoteBusyUncertain")),
             "remoteBusyReason": str(res.get("remoteBusyReason") or ""),
+            "stateIntegrityError": str(res.get("stateIntegrityError") or ""),
         }
 
     def acknowledge_remote_idle(
@@ -372,6 +371,11 @@ class DocumentAIService:
                 return res
 
         snap = self._state_store.read_snapshot()
+        if snap.get("stateIntegrityError"):
+            return _make_degraded(
+                DocumentAIStatus.STATE_STORE_ERROR,
+                str(snap.get("stateIntegrityError")),
+            )
         if snap.get("remoteBusyUncertain"):
             return _make_degraded(
                 DocumentAIStatus.SERVER_BUSY,
@@ -408,6 +412,7 @@ class DocumentAIService:
                 "queue_full": DocumentAIStatus.QUEUE_FULL,
                 "queue_timeout": DocumentAIStatus.AI_TIMEOUT,
                 "server_busy": DocumentAIStatus.SERVER_BUSY,
+                "state_store_error": DocumentAIStatus.STATE_STORE_ERROR,
             }
             return _make_degraded(
                 status_map.get(exc.code, DocumentAIStatus.QUEUE_FULL),
