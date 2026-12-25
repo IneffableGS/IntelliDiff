@@ -93,6 +93,7 @@ DEPLOY_DOCS = (
     "batch-s3-layout.md",
     "ai-base-scene-prompts.md",
     "ai-matrix-audit.md",
+    "PADDLEOCR_VL_INTEGRATION.md",
 )
 
 AUDIT_DOCS = (
@@ -111,6 +112,7 @@ RUNTIME_SCRIPTS = (
     "intranet_v2_drill.py",
     "target_v3_perf_acceptance.py",
     "verify_manual_batch_rerun.py",
+    "verify_document_ai_intranet.py",
 )
 
 
@@ -481,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "dependencyDelta": {
             "newPackagesRequired": [],
-            "notes": "No new Python wheels or npm packages required for 2026-12-24 release (SVG corporate logo/mark assets, Unified Workspace Home portal, read-only PDF task deep-link restore, single-flight summary cache, and mysql-migration-v3.sql section 6d indexes). Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
+            "notes": "No new Python wheels or npm packages required for 2026-12-25 release (optional Document AI adapter layer for PaddleOCR-VL-1.8 / PP-OCRv5, default OFF with zero external calls, zero frozen pdf_compare/ changes, and intranet verification CLI). Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
             "alembicRevisions": [

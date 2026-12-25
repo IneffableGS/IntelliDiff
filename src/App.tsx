@@ -98,6 +98,8 @@ import {
   resolveCompareVerdictDisplay,
 } from './utils/pdfCompareHelpers';
 import { RealPdfDualViewer } from './components/RealPdfDualViewer';
+import { DocumentAiEvidenceDrawer } from './components/DocumentAiEvidenceDrawer';
+import type { DocumentAIOverlayPayload } from './types/documentAi';
 import { GenericPdfOverviewStrip } from './components/GenericPdfOverviewStrip';
 import { PolicyReleaseGateBanner } from './components/PolicyReleaseGateBanner';
 import {
@@ -2502,6 +2504,19 @@ export default function App() {
                       : effectiveEngineTask.error || '暂无可展示的差异详情。'}
                   </div>
                 )}
+
+                {String(effectiveEngineTask.status || '').toLowerCase() === 'succeeded' && effectiveEngineTask.id && (
+                  <div className="pt-3 border-t border-border-subtle/80">
+                    <DocumentAiEvidenceDrawer
+                      taskId={effectiveEngineTask.id}
+                      currentPage={1}
+                      initialOverlay={
+                        ((effectiveEngineTask as unknown as { documentAi?: DocumentAIOverlayPayload | null }).documentAi ?? null)
+                      }
+                      canTrigger={authSession?.role === 'reviewer' || authSession?.role === 'admin'}
+                    />
+                  </div>
+                )}
               </section>
             )}
 
@@ -2675,6 +2690,7 @@ export default function App() {
                   workspaceMode={pdfWorkspaceMode}
                   onExportHtmlReport={handleExportGenericPdfReport}
                   verifyDone={verifyDone}
+                  canTriggerDocumentAi={authSession?.role === 'reviewer' || authSession?.role === 'admin'}
                 />
               </ScrollReveal>
             ) : (

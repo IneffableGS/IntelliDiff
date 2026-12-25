@@ -13,6 +13,8 @@ import {
 import { DocumentTypeOption, PdfBBoxPct, PdfCompareDiff, PdfCompareProgress, PdfCompareTask } from '../types/pdfCompare';
 import { AnnotatedPdfCompareDiff } from '../utils/ignoreRules';
 import { GlassRadioGroup } from './GlassRadioGroup';
+import { DocumentAiEvidenceDrawer } from './DocumentAiEvidenceDrawer';
+import type { DocumentAIOverlayPayload } from '../types/documentAi';
 import { apiUrl } from '../utils/api';
 import { useLiveNow } from '../hooks/useLiveNow';
 import { computeTaskElapsedMs, formatTaskDuration } from '../utils/taskDuration';
@@ -371,6 +373,8 @@ interface RealPdfDualViewerProps {
   onExportHtmlReport?: () => void;
   /** 核对完成后「归档至验收台账」升为唯一纯蓝主按钮 */
   verifyDone?: boolean;
+  /** 是否允许在工作台主动发起 Document AI 辅助复核（后端仍强制校验 REVIEWER_PLUS RBAC 与 CSRF） */
+  canTriggerDocumentAi?: boolean;
 }
 
 type ChangeKind = 'text' | 'table' | 'seal';
@@ -510,6 +514,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   workspaceMode = 'generic-pdf',
   onExportHtmlReport,
   verifyDone = false,
+  canTriggerDocumentAi = false,
 }) => {
   const isGenericPdf = !isBusinessVerifyMode(workspaceMode);
   const liveClockMs = useLiveNow(enginePhase === 'running', 1000);
@@ -1587,6 +1592,17 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
           </aside>
         </div>
       </section>
+
+      {comparisonCompleted && engineTask?.id && (
+        <DocumentAiEvidenceDrawer
+          taskId={engineTask.id}
+          currentPage={currentPage}
+          initialOverlay={
+            ((engineTask as unknown as { documentAi?: DocumentAIOverlayPayload | null }).documentAi ?? null)
+          }
+          canTrigger={canTriggerDocumentAi}
+        />
+      )}
 
       {!isGenericPdf && (
       <section id="core-field-matrix" className="glass-panel wb-sheet-pad space-y-4" aria-label="核心字段对照矩阵">

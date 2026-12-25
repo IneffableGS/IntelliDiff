@@ -1,0 +1,437 @@
+"""Configuration loader, real contract-fingerprint binding & persistent state directory governance.
+
+P1-1 & P1-2 guarantees:
+- Real contract fingerprint binds: provider, profile, model_version, request_schema_hash,
+  response_schema_hash, field_mapping_version, coordinate_spec, sample_sha256, verification_record_id.
+- NEVER falls back to `/tmp` when the configured persistent state directory is unavailable;
+  marks state store unavailable (Fail-Closed for external Document AI, zero impact on deterministic PDF compare).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+from app.services.document_ai.protocol import DocumentAIMode, DocumentAIProfile
+
+CONTRACT_SCHEMA_VERSION = "paddlex-serving-v2"
+FIELD_MAPPING_VERSION = "intellidiff-docai-map-v1"
+COORDINATE_SPEC = "pixel_xyxy_top_left_v1"
+
+REQUEST_SCHEMAS: dict[str, dict[str, Any]] = {
+    "lightweight": {
+        "route": "/ocr",
+        "requiredFields": ["file", "fileType"],
+        "fixedFlags": {
+            "useDocOrientationClassify": False,
+            "useDocUnwarping": False,
+            "useTextlineOrientation": False,
+        },
+        "transport": "base64_only_no_url",
+    },
+    "vl": {
+        "route": "/layout-parsing",
+        "requiredFields": ["file", "fileType", "returnMarkdownImages"],
+        "fixedFlags": {
+            "useDocOrientationClassify": False,
+            "useDocUnwarping": False,
+            "returnMarkdownImages": False,
+        },
+        "transport": "base64_only_no_url",
+    },
+}
+
+RESPONSE_SCHEMAS: dict[str, dict[str, Any]] = {
+    "lightweight": {
+        "envelope": ["errorCode", "result.ocrResults[].prunedResult"],
+        "fields": ["rec_texts", "rec_scores", "rec_boxes", "rec_polys"],
+    },
+    "vl": {
+        "envelope": ["errorCode", "result.layoutParsingResults[]"],
+        "fields": ["markdown.text", "prunedResult.parsing_res_list", "prunedResult.table_res_list"],
+    },
+}
+
+
+def _sha256_canonical(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def compute_contract_fingerprint(
+    *,
+    provider: str,
+    profile: str,
+    model_version: str,
+    sample_sha256: str = "",
+    verification_record_id: str = "",
+    request_schema_hash: str = "",
+    response_schema_hash: str = "",
+) -> str:
+    prof = profile.strip().lower()
+    req_h = request_schema_hash.strip() or _sha256_canonical(REQUEST_SCHEMAS.get(prof, {}))
+    resp_h = response_schema_hash.strip() or _sha256_canonical(RESPONSE_SCHEMAS.get(prof, {}))
+    payload = {
+        "schemaVersion": CONTRACT_SCHEMA_VERSION,
+        "provider": provider.strip().lower(),
+        "profile": prof,
+        "modelVersion": model_version.strip(),
+        "requestSchemaHash": req_h,
+        "responseSchemaHash": resp_h,
+        "fieldMappingVersion": FIELD_MAPPING_VERSION,
+        "coordinateSpec": COORDINATE_SPEC,
+        "sampleSha256": sample_sha256.strip().lower(),
+        "verificationRecordId": verification_record_id.strip(),
+    }
+    return _sha256_canonical(payload)
+
+
+def _parse_bool(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    text = str(raw).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    return default
+
+
+def _parse_int(raw: Any, default: int, *, lo: int, hi: int) -> int:
+    try:
+        val = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, val))
+
+
+def _parse_float(raw: Any, default: float, *, lo: float, hi: float) -> float:
+    try:
+        val = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, val))
+
+
+def _parse_mode(raw: Any, *, enabled: bool) -> DocumentAIMode:
+    if not enabled:
+        return DocumentAIMode.OFF
+    text = str(raw or "shadow").strip().lower()
+    if text == "assist":
+        return DocumentAIMode.ASSIST
+    if text == "shadow":
+        return DocumentAIMode.SHADOW
+    return DocumentAIMode.OFF
+
+
+def _parse_profile(raw: Any) -> DocumentAIProfile:
+    text = str(raw or "lightweight").strip().lower()
+    if text == "vl":
+        return DocumentAIProfile.VL
+    return DocumentAIProfile.LIGHTWEIGHT
+
+
+def _parse_hosts(raw: Any) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    if isinstance(raw, (list, tuple, set)):
+        items = [str(x).strip().lower() for x in raw if str(x).strip()]
+    else:
+        items = [part.strip().lower() for part in str(raw).split(",") if part.strip()]
+    return tuple(dict.fromkeys(items))
+
+
+def _default_persistent_state_file_path() -> str:
+    repo_root = Path(__file__).resolve().parents[4]
+    return str(repo_root / ".data" / "document_ai" / "runtime_state.json")
+
+
+def _load_dotenv_fallback() -> dict[str, str]:
+    """Read repo `.env` and `backend/.env` as lower-priority defaults behind `os.environ`.
+
+    Mirrors `backend/app/core/config.py` (`_ENV_FILE = None if "pytest" in sys.modules else ...`)
+    so direct `uvicorn app.main:app` startup loads `DOCUMENT_AI_*` reliably without affecting pytest.
+    """
+    if "pytest" in sys.modules:
+        return {}
+    repo_root = Path(__file__).resolve().parents[4]
+    merged: dict[str, str] = {}
+    for env_path in (repo_root / ".env", repo_root / "backend" / ".env"):
+        if not env_path.is_file():
+            continue
+        try:
+            text = env_path.read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if not key.startswith("DOCUMENT_AI_"):
+                continue
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+                val = val[1:-1]
+            else:
+                # Strip inline comment on unquoted value
+                val = val.split(" #", 1)[0].strip()
+            merged[key] = val
+    return merged
+
+
+@dataclass(frozen=True)
+class DocumentAIConfig:
+    enabled: bool = False
+    mode: DocumentAIMode = DocumentAIMode.OFF
+    provider: str = "paddleocr_vl"
+    base_url: str = ""
+    allowed_hosts: tuple[str, ...] = ()
+    auth_token: str = ""
+    auth_header: str = "Authorization"
+    profile: DocumentAIProfile = DocumentAIProfile.LIGHTWEIGHT
+    model_version: str = "paddleocr-vl-1.8-offline"
+    verify_ssl: bool = True
+    ca_bundle: str = ""
+    bypass_proxy: bool = True
+
+    health_timeout_seconds: float = 5.0
+    health_probe_min_interval_seconds: float = 3.0
+    queue_timeout_seconds: float = 10.0
+    lightweight_timeout_seconds: float = 30.0
+    vl_timeout_seconds: float = 180.0
+    post_timeout_cooldown_seconds: float = 45.0
+
+    max_concurrency: int = 1
+    queue_maxsize: int = 4
+    state_file_path: str = ""
+    lock_file_path: str = ""
+    batch_allowed: bool = False
+    vl_allowed_in_sync: bool = False
+    auto_trigger_on_pdf_complete: bool = False
+    max_pages_per_task: int = 3
+    max_image_pixels: int = 4_000_000
+    max_payload_bytes: int = 8 * 1024 * 1024
+    max_response_bytes: int = 8 * 1024 * 1024
+
+    cb_failure_threshold: int = 3
+    cb_recovery_seconds: float = 120.0
+    cache_enabled: bool = True
+    cache_ttl_seconds: int = 86400
+    cache_max_entries: int = 256
+
+    contract_verified: bool = False
+    contract_verified_profile: str = ""
+    contract_verified_model_version: str = ""
+    contract_verified_sample_sha256: str = ""
+    contract_verified_record_id: str = ""
+    contract_verified_fingerprint: str = ""
+    contract_verified_at: str = ""
+
+    @property
+    def resolved_state_file_path(self) -> str:
+        if self.state_file_path.strip():
+            return self.state_file_path.strip()
+        if self.lock_file_path.strip():
+            return str(Path(self.lock_file_path.strip()).with_suffix(".state.json"))
+        return _default_persistent_state_file_path()
+
+    @property
+    def expected_contract_fingerprint(self) -> str:
+        return compute_contract_fingerprint(
+            provider=self.provider,
+            profile=self.profile.value,
+            model_version=self.model_version,
+            sample_sha256=self.contract_verified_sample_sha256,
+            verification_record_id=self.contract_verified_record_id,
+        )
+
+    def contract_verification_status(self) -> tuple[bool, str]:
+        if not self.contract_verified:
+            return False, "未完成真实内网接口契约验收（DOCUMENT_AI_CONTRACT_VERIFIED=false）"
+        if self.contract_verified_profile.strip().lower() != self.profile.value:
+            return (
+                False,
+                f"契约验收档位不匹配：已验收={self.contract_verified_profile or '空'}，当前={self.profile.value}",
+            )
+        if self.contract_verified_model_version.strip() != self.model_version.strip():
+            return (
+                False,
+                f"契约验收模型版本不匹配：已验收={self.contract_verified_model_version or '空'}，当前={self.model_version}",
+            )
+        if len(self.contract_verified_sample_sha256.strip()) < 16:
+            return False, "缺少真实内网验证样本 SHA-256（DOCUMENT_AI_CONTRACT_VERIFIED_SAMPLE_SHA256）"
+        if not self.contract_verified_record_id.strip():
+            return False, "缺少真实内网验收记录编号（DOCUMENT_AI_CONTRACT_VERIFIED_RECORD_ID）"
+        expected_fp = self.expected_contract_fingerprint
+        if self.contract_verified_fingerprint.strip() != expected_fp:
+            return (
+                False,
+                f"接口契约指纹不匹配：已验收={self.contract_verified_fingerprint or '空'}，当前预期={expected_fp}",
+            )
+        return True, "verified"
+
+    @property
+    def effective_mode(self) -> DocumentAIMode:
+        if not self.enabled:
+            return DocumentAIMode.OFF
+        if self.mode == DocumentAIMode.ASSIST:
+            verified, _reason = self.contract_verification_status()
+            if not verified:
+                return DocumentAIMode.SHADOW
+        return self.mode
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url.strip())
+
+    def inference_timeout_for(self, profile: DocumentAIProfile) -> float:
+        if profile == DocumentAIProfile.VL:
+            return self.vl_timeout_seconds
+        return self.lightweight_timeout_seconds
+
+    @property
+    def config_hash(self) -> str:
+        payload = {
+            "provider": self.provider,
+            "profile": self.profile.value,
+            "modelVersion": self.model_version,
+            "maxImagePixels": self.max_image_pixels,
+            "contractFingerprint": self.expected_contract_fingerprint,
+        }
+        return _sha256_canonical(payload)
+
+    def to_public_dict(self) -> dict[str, Any]:
+        c_ok, c_reason = self.contract_verification_status()
+        return {
+            "enabled": self.enabled,
+            "configuredMode": self.mode.value,
+            "mode": self.effective_mode.value,
+            "modeDowngradedToShadow": bool(self.enabled and self.mode == DocumentAIMode.ASSIST and not c_ok),
+            "provider": self.provider,
+            "configured": self.configured,
+            "baseUrlConfigured": self.configured,
+            "allowedHostsConfigured": len(self.allowed_hosts) > 0,
+            "authConfigured": bool(self.auth_token.strip()),
+            "profile": self.profile.value,
+            "modelVersion": self.model_version,
+            "batchAllowed": self.batch_allowed,
+            "vlAllowedInSync": self.vl_allowed_in_sync,
+            "autoTriggerOnPdfComplete": self.auto_trigger_on_pdf_complete,
+            "maxConcurrency": self.max_concurrency,
+            "queueMaxsize": self.queue_maxsize,
+            "maxPagesPerTask": self.max_pages_per_task,
+            "maxImagePixels": self.max_image_pixels,
+            "maxPayloadBytes": self.max_payload_bytes,
+            "maxResponseBytes": self.max_response_bytes,
+            "healthTimeoutSeconds": self.health_timeout_seconds,
+            "healthProbeMinIntervalSeconds": self.health_probe_min_interval_seconds,
+            "queueTimeoutSeconds": self.queue_timeout_seconds,
+            "lightweightTimeoutSeconds": self.lightweight_timeout_seconds,
+            "vlTimeoutSeconds": self.vl_timeout_seconds,
+            "cbFailureThreshold": self.cb_failure_threshold,
+            "cbRecoverySeconds": self.cb_recovery_seconds,
+            "cacheEnabled": self.cache_enabled,
+            "cacheTtlSeconds": self.cache_ttl_seconds,
+            "cacheMaxEntries": self.cache_max_entries,
+            "configHash": self.config_hash,
+            "contractVerification": {
+                "verified": c_ok,
+                "reason": c_reason,
+                "expectedFingerprint": self.expected_contract_fingerprint,
+                "fieldMappingVersion": FIELD_MAPPING_VERSION,
+                "coordinateSpec": COORDINATE_SPEC,
+                "verifiedProfile": self.contract_verified_profile,
+                "verifiedModelVersion": self.contract_verified_model_version,
+                "verifiedSampleSha256": self.contract_verified_sample_sha256,
+                "verifiedRecordId": self.contract_verified_record_id,
+                "verifiedFingerprint": self.contract_verified_fingerprint,
+                "verifiedAt": self.contract_verified_at,
+            },
+        }
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "DocumentAIConfig":
+        if env is not None:
+            src: Mapping[str, str] = env
+        else:
+            fallback = _load_dotenv_fallback()
+            if fallback:
+                merged = dict(fallback)
+                merged.update(os.environ)
+                src = merged
+            else:
+                src = os.environ
+        enabled = _parse_bool(src.get("DOCUMENT_AI_ENABLED"), default=False)
+        mode = _parse_mode(src.get("DOCUMENT_AI_MODE"), enabled=enabled)
+        profile = _parse_profile(src.get("DOCUMENT_AI_PROFILE"))
+        base_url = str(src.get("DOCUMENT_AI_BASE_URL") or "").strip().rstrip("/")
+        return cls(
+            enabled=enabled,
+            mode=mode,
+            provider=str(src.get("DOCUMENT_AI_PROVIDER") or "paddleocr_vl").strip().lower(),
+            base_url=base_url,
+            allowed_hosts=_parse_hosts(src.get("DOCUMENT_AI_ALLOWED_HOSTS")),
+            auth_token=str(src.get("DOCUMENT_AI_AUTH_TOKEN") or "").strip(),
+            auth_header=str(src.get("DOCUMENT_AI_AUTH_HEADER") or "Authorization").strip() or "Authorization",
+            profile=profile,
+            model_version=str(src.get("DOCUMENT_AI_MODEL_VERSION") or "paddleocr-vl-1.8-offline").strip(),
+            verify_ssl=_parse_bool(src.get("DOCUMENT_AI_VERIFY_SSL"), default=True),
+            ca_bundle=str(src.get("DOCUMENT_AI_CA_BUNDLE") or "").strip(),
+            bypass_proxy=_parse_bool(src.get("DOCUMENT_AI_BYPASS_PROXY"), default=True),
+            health_timeout_seconds=_parse_float(src.get("DOCUMENT_AI_HEALTH_TIMEOUT_SEC"), 5.0, lo=1.0, hi=30.0),
+            health_probe_min_interval_seconds=_parse_float(
+                src.get("DOCUMENT_AI_HEALTH_PROBE_MIN_INTERVAL_SEC"), 3.0, lo=0.0, hi=60.0
+            ),
+            queue_timeout_seconds=_parse_float(src.get("DOCUMENT_AI_QUEUE_TIMEOUT_SEC"), 10.0, lo=0.1, hi=120.0),
+            lightweight_timeout_seconds=_parse_float(
+                src.get("DOCUMENT_AI_LIGHTWEIGHT_TIMEOUT_SEC"), 30.0, lo=1.0, hi=300.0
+            ),
+            vl_timeout_seconds=_parse_float(src.get("DOCUMENT_AI_VL_TIMEOUT_SEC"), 180.0, lo=1.0, hi=1800.0),
+            post_timeout_cooldown_seconds=_parse_float(
+                src.get("DOCUMENT_AI_POST_TIMEOUT_COOLDOWN_SEC"), 45.0, lo=0.0, hi=600.0
+            ),
+            max_concurrency=_parse_int(src.get("DOCUMENT_AI_MAX_CONCURRENCY"), 1, lo=1, hi=2),
+            queue_maxsize=_parse_int(src.get("DOCUMENT_AI_QUEUE_MAXSIZE"), 4, lo=0, hi=32),
+            state_file_path=str(src.get("DOCUMENT_AI_STATE_FILE") or "").strip(),
+            lock_file_path=str(src.get("DOCUMENT_AI_LOCK_FILE") or "").strip(),
+            batch_allowed=_parse_bool(src.get("DOCUMENT_AI_BATCH_ALLOWED"), default=False),
+            vl_allowed_in_sync=_parse_bool(src.get("DOCUMENT_AI_VL_ALLOWED_IN_SYNC"), default=False),
+            auto_trigger_on_pdf_complete=_parse_bool(
+                src.get("DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE"), default=False
+            ),
+            max_pages_per_task=_parse_int(src.get("DOCUMENT_AI_MAX_PAGES_PER_TASK"), 3, lo=0, hi=20),
+            max_image_pixels=_parse_int(
+                src.get("DOCUMENT_AI_MAX_IMAGE_PIXELS"), 4_000_000, lo=100_000, hi=20_000_000
+            ),
+            max_payload_bytes=_parse_int(
+                src.get("DOCUMENT_AI_MAX_PAYLOAD_BYTES"), 8 * 1024 * 1024, lo=65_536, hi=32 * 1024 * 1024
+            ),
+            max_response_bytes=_parse_int(
+                src.get("DOCUMENT_AI_MAX_RESPONSE_BYTES"), 8 * 1024 * 1024, lo=65_536, hi=32 * 1024 * 1024
+            ),
+            cb_failure_threshold=_parse_int(src.get("DOCUMENT_AI_CB_FAILURE_THRESHOLD"), 3, lo=1, hi=20),
+            cb_recovery_seconds=_parse_float(src.get("DOCUMENT_AI_CB_RECOVERY_SEC"), 120.0, lo=5.0, hi=3600.0),
+            cache_enabled=_parse_bool(src.get("DOCUMENT_AI_CACHE_ENABLED"), default=True),
+            cache_ttl_seconds=_parse_int(src.get("DOCUMENT_AI_CACHE_TTL_SEC"), 86400, lo=60, hi=604800),
+            cache_max_entries=_parse_int(src.get("DOCUMENT_AI_CACHE_MAX_ENTRIES"), 256, lo=8, hi=4096),
+            contract_verified=_parse_bool(src.get("DOCUMENT_AI_CONTRACT_VERIFIED"), default=False),
+            contract_verified_profile=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_PROFILE") or "").strip(),
+            contract_verified_model_version=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_MODEL_VERSION") or "").strip(),
+            contract_verified_sample_sha256=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_SAMPLE_SHA256") or "").strip(),
+            contract_verified_record_id=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_RECORD_ID") or "").strip(),
+            contract_verified_fingerprint=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_FINGERPRINT") or "").strip(),
+            contract_verified_at=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_AT") or "").strip(),
+        )

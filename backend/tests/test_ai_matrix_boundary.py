@@ -56,6 +56,7 @@ def test_repository_has_only_the_audited_ai_transport():
     }
     scene_callers = set()
     other_http_clients = {
+        "backend/app/services/document_ai/paddle_client.py",  # Audited offline PaddleOCR-VL/PP-OCRv5 adapter (SSRF/redirect/default-OFF guarded; no AI base scene gateway).
         "backend/app/services/pdf_downloader.py",
         "backend/scripts/perf_e2e.py",
         "scripts/target_v3_perf_acceptance.py",

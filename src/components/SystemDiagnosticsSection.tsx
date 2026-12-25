@@ -15,6 +15,7 @@ import {
 import { apiJson } from '../utils/api';
 import type { AiInvocationRecord } from '../types/pdfCompare';
 import type { PlatformCapabilitiesResponse } from '../types/unifiedCompare';
+import { DocumentAiStatusPanel } from './DocumentAiStatusPanel';
 
 interface HealthPayload {
   status?: string;
@@ -66,6 +67,7 @@ type AiLogFilter = 'all' | 'succeeded' | 'failed' | 'degraded';
 export interface SystemDiagnosticsSectionProps {
   initialCapabilities?: PlatformCapabilitiesResponse;
   capabilitiesStatus?: 'loading' | 'live' | 'fallback_offline' | 'denied';
+  canAdmin?: boolean;
 }
 
 const FAIL_STATUSES = new Set(['failed', 'timeout', 'degraded_error', 'degraded_timeout']);
@@ -74,7 +76,9 @@ const DEGRADED_STATUSES = new Set(['degraded_unconfigured', 'skipped']);
 export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> = ({
   initialCapabilities,
   capabilitiesStatus = 'loading',
+  canAdmin,
 }) => {
+  const [resolvedCanAdmin, setResolvedCanAdmin] = useState<boolean>(Boolean(canAdmin));
   const [loading, setLoading] = useState(false);
   const [checkedAt, setCheckedAt] = useState<string>('');
   const [apiHealth, setApiHealth] = useState<{ ok: boolean; detail: string; statusCode?: number }>({
@@ -226,6 +230,26 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
       setProbingAi(false);
     }
   }, [fetchRecentAiLogs]);
+
+  useEffect(() => {
+    if (typeof canAdmin === 'boolean') {
+      setResolvedCanAdmin(canAdmin);
+      return;
+    }
+    let cancelled = false;
+    void apiJson<{ data?: { role?: string } }>('/api/v1/auth/me')
+      .then(({ response, data }) => {
+        if (!cancelled && response.ok) {
+          setResolvedCanAdmin(String(data?.data?.role || '').toLowerCase() === 'admin');
+        }
+      })
+      .catch(() => {
+        // backend enforces ADMIN_ONLY RBAC authoritatively
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canAdmin]);
 
   useEffect(() => {
     void runDiagnostics();
@@ -442,6 +466,9 @@ export const SystemDiagnosticsSection: React.FC<SystemDiagnosticsSectionProps> =
           </div>
         )}
       </div>
+
+      {/* Module 2b: External Document AI (PaddleOCR-VL-1.8 / PP-OCRv5) Governance & Diagnostics */}
+      <DocumentAiStatusPanel canAdmin={resolvedCanAdmin} />
 
       {/* Module 3: Tabbed Workspace (AI Invocation Traces vs Registered Engines) */}
       <div className="glass-panel rounded-none">

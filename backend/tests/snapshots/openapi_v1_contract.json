@@ -1,5 +1,5 @@
 {
-  "routeCount": 110,
+  "routeCount": 118,
   "paths": {
     "/api/v1/analytics/overview": [
       "GET"
@@ -119,6 +119,30 @@
     ],
     "/api/v1/compare/tasks/{task_id}/evidences": [
       "GET"
+    ],
+    "/api/v1/document-ai/circuit-breaker/reset": [
+      "POST"
+    ],
+    "/api/v1/document-ai/health-check": [
+      "POST"
+    ],
+    "/api/v1/document-ai/observability": [
+      "GET"
+    ],
+    "/api/v1/document-ai/remote-busy/ack-idle": [
+      "POST"
+    ],
+    "/api/v1/document-ai/status": [
+      "GET"
+    ],
+    "/api/v1/document-ai/tasks/{task_id}": [
+      "GET"
+    ],
+    "/api/v1/document-ai/tasks/{task_id}/cancel": [
+      "POST"
+    ],
+    "/api/v1/document-ai/tasks/{task_id}/run": [
+      "POST"
     ],
     "/api/v1/evidence/{record_id}/{filename}": [
       "GET"
