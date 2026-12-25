@@ -268,8 +268,8 @@ class TestDocumentAIPhase2Final(unittest.TestCase):
 
     def test_p0_2_3_4_persistent_queue_fencing_and_lease_aware_recovery(self) -> None:
         try:
-            from sqlalchemy import JSON, DateTime, String, create_engine
-            from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+            from sqlalchemy import JSON, Column, DateTime, String, create_engine
+            from sqlalchemy.orm import DeclarativeBase, sessionmaker
         except ImportError:
             self.skipTest("sqlalchemy not installed in sandbox")
 
@@ -278,87 +278,172 @@ class TestDocumentAIPhase2Final(unittest.TestCase):
 
         class _FakePdfTask(_Base):
             __tablename__ = "pdf_compare_tasks"
-            id: Mapped[str] = mapped_column(String(40), primary_key=True)
-            status: Mapped[str] = mapped_column(String(32), default="SUCCEEDED")
-            result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-            updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+            id = Column(String(40), primary_key=True)
+            status = Column(String(32), default="SUCCEEDED")
+            result_json = Column(JSON, nullable=True)
+            updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
         db_path = self.tmp_dir / "p2_orch.db"
         engine = create_engine(f"sqlite+pysqlite:///{db_path.as_posix()}", connect_args={"check_same_thread": False})
-        _Base.metadata.create_all(engine)
-        factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+        try:
+            _Base.metadata.create_all(engine)
+            factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
-        auth_result = {
-            "verdict": "不一致",
-            "verdictCode": "FAIL",
-            "diffs": [{"id": "DIFF-0001", "diffType": "table_data", "oldPage": 2, "newPage": 2, "oldText": "100", "newText": "200"}],
-            "coreChecks": [{"fieldKey": "Amnt", "status": "NEW_PLATFORM_ERR"}],
-            "summary": {"coverage": {"uninspectedRegions": []}},
-        }
-        future_iso = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
-        past_iso = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+            auth_result = {
+                "verdict": "不一致",
+                "verdictCode": "FAIL",
+                "diffs": [{"id": "DIFF-0001", "diffType": "table_data", "oldPage": 2, "newPage": 2, "oldText": "100", "newText": "200"}],
+                "coreChecks": [{"fieldKey": "Amnt", "status": "NEW_PLATFORM_ERR"}],
+                "summary": {"coverage": {"uninspectedRegions": []}},
+            }
+            future_iso = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+            past_iso = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
 
-        with factory() as s:
-            s.add(_FakePdfTask(id="PC-ACTIVE", status="SUCCEEDED", result_json={
-                **auth_result,
-                "documentAi": {"job": {"jobId": "DAJ-LIVE", "status": "RUNNING", "fencingToken": 2, "leaseExpiresAt": future_iso}},
-            }))
-            s.add(_FakePdfTask(id="PC-EXPIRED", status="SUCCEEDED", result_json={
-                **auth_result,
-                "documentAi": {"job": {"jobId": "DAJ-DEAD", "status": "RUNNING", "fencingToken": 1, "leaseExpiresAt": past_iso}},
-            }))
-            s.add(_FakePdfTask(id="PC-RUN", status="SUCCEEDED", result_json=auth_result))
-            s.commit()
+            with factory() as s:
+                s.add(_FakePdfTask(id="PC-ACTIVE", status="SUCCEEDED", result_json={
+                    **auth_result,
+                    "documentAi": {"job": {"jobId": "DAJ-LIVE", "status": "RUNNING", "fencingToken": 2, "leaseExpiresAt": future_iso}},
+                }))
+                s.add(_FakePdfTask(id="PC-EXPIRED", status="SUCCEEDED", result_json={
+                    **auth_result,
+                    "documentAi": {"job": {"jobId": "DAJ-DEAD", "status": "RUNNING", "fencingToken": 1, "leaseExpiresAt": past_iso}},
+                }))
+                s.add(_FakePdfTask(id="PC-RUN", status="SUCCEEDED", result_json=auth_result))
+                s.commit()
 
-        def ok_transport(*_a: Any):
-            return 200, json.dumps({"errorCode": 0, "result": {"ocrResults": [{"rec_texts": ["200"], "rec_scores": [0.98]}]}}).encode("utf-8")
+            def ok_transport(*_a: Any):
+                return 200, json.dumps({"errorCode": 0, "result": {"ocrResults": [{"rec_texts": ["200"], "rec_scores": [0.98]}]}}).encode("utf-8")
 
-        cfg = self._cfg(mode=DocumentAIMode.SHADOW)
-        svc = DocumentAIService(cfg, provider=PaddleDocumentAIProvider(cfg, transport=ok_transport))
+            cfg = self._cfg(mode=DocumentAIMode.SHADOW)
+            svc = DocumentAIService(cfg, provider=PaddleDocumentAIProvider(cfg, transport=ok_transport))
 
-        with factory() as s:
-            rec_cnt = recover_interrupted_document_ai_jobs(s, service=svc, model_cls=_FakePdfTask)
-            s.commit()
-            self.assertEqual(rec_cnt, 1)
-            self.assertEqual(s.get(_FakePdfTask, "PC-ACTIVE").result_json["documentAi"]["job"]["status"], "RUNNING")
-            self.assertEqual(s.get(_FakePdfTask, "PC-EXPIRED").result_json["documentAi"]["job"]["status"], "INTERRUPTED")
+            with factory() as s:
+                rec_stats = recover_interrupted_document_ai_jobs(s, service=svc, model_cls=_FakePdfTask)
+                s.commit()
+                self.assertEqual(rec_stats["interrupted"], 1)
+                self.assertEqual(s.get(_FakePdfTask, "PC-ACTIVE").result_json["documentAi"]["job"]["status"], "RUNNING")
+                self.assertEqual(s.get(_FakePdfTask, "PC-EXPIRED").result_json["documentAi"]["job"]["status"], "INTERRUPTED")
 
-        with factory() as s:
-            applied_stale, _ = atomic_merge_document_ai_section(
-                s,
-                "PC-ACTIVE",
-                lambda prev: {**(prev or {}), "tampered": True},
-                model_cls=_FakePdfTask,
-                expected_job_id="DAJ-LIVE",
-                expected_fencing_token=1,
-            )
-            self.assertFalse(applied_stale)
+            with factory() as s:
+                applied_stale, _ = atomic_merge_document_ai_section(
+                    s,
+                    "PC-ACTIVE",
+                    lambda prev: {**(prev or {}), "tampered": True},
+                    model_cls=_FakePdfTask,
+                    expected_job_id="DAJ-LIVE",
+                    expected_fencing_token=1,
+                )
+                self.assertFalse(applied_stale)
 
-        with factory() as s:
-            out = trigger_task_document_ai(
-                s,
-                factory,
-                task_id="PC-RUN",
-                pdf_compare_dir=self.tmp_dir,
-                operator="reviewer_1",
-                trigger="auto",
-                side="both",
-                async_mode=False,
-                service=svc,
-                renderer=lambda *_: _make_png_header(600, 800),
-                model_cls=_FakePdfTask,
-            )
-        self.assertTrue(out["accepted"])
-        self.assertEqual(out["status"], "COMPLETED")
+            with factory() as s:
+                out = trigger_task_document_ai(
+                    s,
+                    factory,
+                    task_id="PC-RUN",
+                    pdf_compare_dir=self.tmp_dir,
+                    operator="reviewer_1",
+                    trigger="auto",
+                    side="both",
+                    async_mode=False,
+                    service=svc,
+                    renderer=lambda *_: _make_png_header(600, 800),
+                    model_cls=_FakePdfTask,
+                )
+            self.assertTrue(out["accepted"])
+            self.assertEqual(out["status"], "COMPLETED")
 
-        with factory() as s:
-            row = s.get(_FakePdfTask, "PC-RUN")
-            self.assertEqual(row.result_json["verdict"], "不一致")
-            self.assertEqual(row.result_json["diffs"], auth_result["diffs"])
-            self.assertEqual(row.result_json["coreChecks"], auth_result["coreChecks"])
-            self.assertEqual(row.result_json["documentAi"]["okCount"], 2)
+            with factory() as s:
+                row = s.get(_FakePdfTask, "PC-RUN")
+                self.assertEqual(row.result_json["verdict"], "不一致")
+                self.assertEqual(row.result_json["diffs"], auth_result["diffs"])
+                self.assertEqual(row.result_json["coreChecks"], auth_result["coreChecks"])
+                self.assertEqual(row.result_json["documentAi"]["okCount"], 2)
+        finally:
+            engine.dispose()
 
-        engine.dispose()
+    def test_manual_trigger_cannot_bypass_batch_isolation_via_db_provenance(self) -> None:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from app.models.records import Base
+        from app.models.batch import BatchJobItemRow, BatchJobRow
+        from app.models.pdf_compare import PdfCompareTaskRow
+
+        db_path = self.tmp_dir / "batch_iso.db"
+        engine = create_engine(f"sqlite+pysqlite:///{db_path.as_posix()}", connect_args={"check_same_thread": False})
+        try:
+            Base.metadata.create_all(engine)
+            factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+            now = datetime.now(timezone.utc)
+            with factory() as s:
+                s.add(
+                    BatchJobRow(
+                        id="BJ-ISO-1",
+                        status="COMPLETED",
+                        trigger="manual",
+                        s3_prefix="print-verify/",
+                        created_at=now,
+                        started_at=now,
+                        updated_at=now,
+                    )
+                )
+                s.add(
+                    PdfCompareTaskRow(
+                        id="PC-BATCH-LINKED",
+                        created_at=now,
+                        updated_at=now,
+                        status="succeeded",
+                        verdict="不一致",
+                        result_json={
+                            "verdict": "不一致",
+                            "diffs": [{"id": "D1", "diffType": "table_data", "oldPage": 1, "newPage": 1}],
+                        },
+                    )
+                )
+                s.add(
+                    BatchJobItemRow(
+                        id="BJI-ISO-1",
+                        job_id="BJ-ISO-1",
+                        policy_no="POL-ISO-001",
+                        status="COMPLETED",
+                        compare_task_id="PC-BATCH-LINKED",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                s.commit()
+
+            called = False
+
+            def fail_if_called(*_a: Any):
+                nonlocal called
+                called = True
+                return 200, b"{}"
+
+            cfg = self._cfg(mode=DocumentAIMode.SHADOW, batch_allowed=False)
+            svc = DocumentAIService(cfg, provider=PaddleDocumentAIProvider(cfg, transport=fail_if_called))
+
+            with factory() as s:
+                out = trigger_task_document_ai(
+                    s,
+                    factory,
+                    task_id="PC-BATCH-LINKED",
+                    pdf_compare_dir=self.tmp_dir,
+                    operator="reviewer_1",
+                    trigger="manual",
+                    pages=[1],
+                    side="both",
+                    is_batch=False,
+                    async_mode=False,
+                    service=svc,
+                    renderer=lambda *_: _make_png_header(600, 800),
+                )
+            self.assertFalse(out["accepted"])
+            self.assertEqual(out["status"], "batch_blocked")
+            self.assertFalse(called)
+        finally:
+            engine.dispose()
 
 
 if __name__ == "__main__":

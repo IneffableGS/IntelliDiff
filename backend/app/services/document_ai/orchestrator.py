@@ -41,7 +41,9 @@ from app.services.document_ai.service import (
 from app.services.document_ai.state_store import (
     StateStoreFailClosedError,
     _pid_alive,
+    acquire_cross_process_file_lock,
     prune_terminal_jobs,
+    release_cross_process_file_lock,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,19 +83,10 @@ def _cross_process_db_merge_lock(lock_file_path: Path | None) -> Iterator[None]:
         lock_file_path.parent.mkdir(parents=True, exist_ok=True)
         fh = open(lock_file_path, "a+b")
         try:
-            if os.name == "posix":
-                import fcntl
-
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            acquire_cross_process_file_lock(fh)
             yield
         finally:
-            if os.name == "posix":
-                try:
-                    import fcntl
-
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
+            release_cross_process_file_lock(fh)
             fh.close()
 
 
@@ -275,7 +268,12 @@ def _persist_ai_invocation_best_effort(
             },
             operator=operator,
         )
+        session.commit()
     except Exception:  # noqa: BLE001
+        try:
+            session.rollback()
+        except Exception:
+            pass
         logger.debug("document_ai ai_invocation_log persist skipped", exc_info=True)
 
 
@@ -720,7 +718,6 @@ def execute_claimed_document_ai_job(
                         result=res,
                         operator=operator,
                     )
-                    sess.commit()
             if cancelled:
                 break
 
@@ -840,6 +837,32 @@ def execute_claimed_document_ai_job(
         hb.stop()
 
 
+def _is_batch_compare_task(session: Any, task_id: str, result_json: dict[str, Any]) -> bool:
+    """Authoritative server-side batch provenance check (cannot be bypassed by caller flags)."""
+    if bool(result_json.get("requestedIsBatch")) or bool(result_json.get("batchJobId")):
+        return True
+    src = str(result_json.get("source") or "").strip().lower()
+    if src.startswith("batch"):
+        return True
+    if hasattr(session, "scalar") and not hasattr(session, "load_for_update"):
+        try:
+            from sqlalchemy import select
+
+            from app.models.batch import BatchJobItemRow
+
+            hit = session.scalar(
+                select(BatchJobItemRow.id)
+                .where(BatchJobItemRow.compare_task_id == task_id)
+                .limit(1)
+            )
+            if hit is not None:
+                return True
+        except Exception:
+            # Table may not exist in minimal unit-test schemas; fall back cleanly to result_json flags.
+            pass
+    return False
+
+
 def trigger_task_document_ai(
     session: Any,
     session_factory: Callable[[], Any],
@@ -883,6 +906,12 @@ def trigger_task_document_ai(
     if row_peek is None:
         raise LookupError(f"未找到 PDF 对比任务：{task_id}")
     res_peek = row_peek.result_json if isinstance(row_peek.result_json, dict) else {}
+    if _is_batch_compare_task(session, task_id, res_peek) and not cfg.batch_allowed:
+        return {
+            "accepted": False,
+            "status": "batch_blocked",
+            "message": "该任务归属批量核验，默认禁止触发外部 Document AI（防止人工接口绕过批量隔离）",
+        }
     if pages:
         cleaned_pages = [
             {"pageNumber": int(p), "priority": 100, "reason": "manual_selected"}
@@ -1181,6 +1210,55 @@ def recover_interrupted_document_ai_jobs(
                 commit=True,
             )
         stats["interrupted"] += 1
+
+    # Also reconcile DB-side orphaned RUNNING jobs absent from `persistentJobs`
+    # (e.g. legacy tasks or after state-file recreation / ack-idle), honoring active leases.
+    if hasattr(session, "scalars") and not hasattr(session, "load_for_update"):
+        try:
+            from sqlalchemy import select
+
+            resolved_model = model_cls
+            if resolved_model is None:
+                from app.models.pdf_compare import PdfCompareTaskRow as resolved_model
+
+            seen_job_ids = set(jobs_snapshot.keys())
+            rows = list(session.scalars(select(resolved_model).order_by(resolved_model.updated_at.desc()).limit(200)))
+            for db_row in rows:
+                db_res = db_row.result_json if isinstance(db_row.result_json, dict) else {}
+                db_dai = db_res.get("documentAi") if isinstance(db_res.get("documentAi"), dict) else {}
+                db_job = db_dai.get("job") if isinstance(db_dai.get("job"), dict) else {}
+                db_jid = str(db_job.get("jobId") or "")
+                if db_job.get("status") != "RUNNING" or not db_jid or db_jid in seen_job_ids:
+                    continue
+                lease_dt = _parse_iso_utc(db_job.get("leaseExpiresAt"))
+                pid = db_job.get("pid")
+                pid_dead = isinstance(pid, int) and not _pid_alive(pid)
+                lease_expired = lease_dt is None or lease_dt <= now
+                if not pid_dead and not lease_expired:
+                    continue
+                applied, _ = atomic_merge_document_ai_section(
+                    session,
+                    str(db_row.id),
+                    lambda prev: {
+                        **(prev or {}),
+                        "job": {
+                            **((prev or {}).get("job") or {}),
+                            "status": "INTERRUPTED",
+                            "errorMessage": "Worker 异常退出或租约过期导致辅助任务中断；请确认远端模型机状态后再决定是否重新触发",
+                            "leaseExpiresAt": None,
+                            "updatedAt": _utc_now_iso(),
+                            "finishedAt": _utc_now_iso(),
+                        },
+                    },
+                    model_cls=resolved_model,
+                    lock_file_path=lock_file,
+                    expected_job_id=db_jid,
+                    commit=True,
+                )
+                if applied:
+                    stats["interrupted"] += 1
+        except Exception:
+            logger.debug("DB orphan document_ai job scan skipped", exc_info=True)
 
     try:
         pruned = svc.state_store.mutate(lambda st: prune_terminal_jobs(st, max_terminal=50, ttl_hours=72.0))

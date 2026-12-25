@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -150,6 +151,45 @@ def _parse_hosts(raw: Any) -> tuple[str, ...]:
 def _default_persistent_state_file_path() -> str:
     repo_root = Path(__file__).resolve().parents[4]
     return str(repo_root / ".data" / "document_ai" / "runtime_state.json")
+
+
+def _load_dotenv_fallback() -> dict[str, str]:
+    """Read repo `.env` and `backend/.env` as lower-priority defaults behind `os.environ`.
+
+    Mirrors `backend/app/core/config.py` (`_ENV_FILE = None if "pytest" in sys.modules else ...`)
+    so direct `uvicorn app.main:app` startup loads `DOCUMENT_AI_*` reliably without affecting pytest.
+    """
+    if "pytest" in sys.modules:
+        return {}
+    repo_root = Path(__file__).resolve().parents[4]
+    merged: dict[str, str] = {}
+    for env_path in (repo_root / ".env", repo_root / "backend" / ".env"):
+        if not env_path.is_file():
+            continue
+        try:
+            text = env_path.read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if not key.startswith("DOCUMENT_AI_"):
+                continue
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+                val = val[1:-1]
+            else:
+                # Strip inline comment on unquoted value
+                val = val.split(" #", 1)[0].strip()
+            merged[key] = val
+    return merged
 
 
 @dataclass(frozen=True)
@@ -324,7 +364,16 @@ class DocumentAIConfig:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "DocumentAIConfig":
-        src = env if env is not None else os.environ
+        if env is not None:
+            src: Mapping[str, str] = env
+        else:
+            fallback = _load_dotenv_fallback()
+            if fallback:
+                merged = dict(fallback)
+                merged.update(os.environ)
+                src = merged
+            else:
+                src = os.environ
         enabled = _parse_bool(src.get("DOCUMENT_AI_ENABLED"), default=False)
         mode = _parse_mode(src.get("DOCUMENT_AI_MODE"), enabled=enabled)
         profile = _parse_profile(src.get("DOCUMENT_AI_PROFILE"))

@@ -4,6 +4,7 @@ atomic queue admission (P0-2), long-inference lease heartbeat (P0-4), and bounde
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import threading
@@ -48,6 +49,31 @@ def _pid_alive(pid: int | None) -> bool:
         return False
     if pid == os.getpid():
         return True
+    if os.name == "nt":
+        # On Windows, os.kill(pid, 0) dispatches CTRL_C_EVENT to the console process group!
+        # Always query Win32 kernel32 OpenProcess + GetExitCodeProcess instead.
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        ctypes.set_last_error(0)
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+        if not handle:
+            err = ctypes.get_last_error()
+            return err == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -57,6 +83,52 @@ def _pid_alive(pid: int | None) -> bool:
         return True
     except OSError:
         return False
+
+
+def acquire_cross_process_file_lock(fh: Any, *, timeout_seconds: float = 30.0) -> None:
+    """Acquire an exclusive cross-process lock (POSIX fcntl.flock on Linux; Win32 msvcrt on Windows)."""
+    if os.name == "posix":
+        import fcntl
+
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        return
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b"\x00")
+            fh.flush()
+        deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+        while True:
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+
+
+def release_cross_process_file_lock(fh: Any) -> None:
+    """Release an exclusive cross-process lock acquired by acquire_cross_process_file_lock."""
+    if os.name == "posix":
+        try:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return
+    if os.name == "nt":
+        try:
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
 
 
 def _default_state() -> dict[str, Any]:
@@ -186,19 +258,10 @@ class CrossProcessStateStore:
                     os.chmod(self._lock_path, 0o600)
                 except OSError:
                     pass
-                if os.name == "posix":
-                    import fcntl
-
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                acquire_cross_process_file_lock(fh)
                 yield
             finally:
-                if os.name == "posix":
-                    try:
-                        import fcntl
-
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-                    except OSError:
-                        pass
+                release_cross_process_file_lock(fh)
                 fh.close()
 
     def _touch_init_marker(self) -> None:
@@ -276,13 +339,25 @@ class CrossProcessStateStore:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            os.replace(str(tmp_path), str(self._state_path))
+            for attempt in range(4):
+                try:
+                    os.replace(str(tmp_path), str(self._state_path))
+                    break
+                except PermissionError:
+                    if os.name != "nt" or attempt >= 3:
+                        raise
+                    time.sleep(0.015 * (attempt + 1))
             try:
                 os.chmod(self._state_path, 0o600)
             except OSError:
                 pass
             self._touch_init_marker()
         except OSError as exc:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
             raise StateStoreFailClosedError(
                 "state_file_write_error",
                 f"持久化状态文件原子写入失败：{exc}",

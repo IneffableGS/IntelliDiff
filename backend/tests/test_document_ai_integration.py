@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import struct
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -55,6 +56,17 @@ class FakeClock:
 
 
 class TestDocumentAIIntegration(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.state_file = Path(self._tmp.name) / "doc_ai_state.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _cfg(self, **kwargs: Any) -> DocumentAIConfig:
+        kwargs.setdefault("state_file_path", str(self.state_file))
+        return DocumentAIConfig(**kwargs)
+
     def test_off_mode_makes_zero_external_calls(self) -> None:
         calls: list[str] = []
 
@@ -62,7 +74,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
             calls.append(url)
             return 200, b"{}"
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=False,
             mode=DocumentAIMode.OFF,
             base_url="http://127.0.0.1:8080",
@@ -103,7 +115,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
             }
             return 200, json.dumps(resp).encode("utf-8")
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.SHADOW,
             base_url="http://10.154.0.54:8080",
@@ -159,7 +171,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
             }
             return 200, json.dumps(resp).encode("utf-8")
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.SHADOW,
             base_url="http://10.154.0.54:8080",
@@ -195,7 +207,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
             called = True
             return 200, b"{}"
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.SHADOW,
             base_url="http://10.154.0.54:8080",
@@ -214,7 +226,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
         self.assertFalse(called)
 
     def test_security_rejects_remote_urls_and_oversized_pixels_and_redacts_secrets(self) -> None:
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.SHADOW,
             base_url="http://10.154.0.54:8080",
@@ -266,7 +278,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
                 {"errorCode": 0, "result": {"ocrResults": [{"rec_texts": ["恢复正常"], "rec_scores": [0.99]}]}}
             ).encode("utf-8")
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.SHADOW,
             base_url="http://10.154.0.54:8080",
@@ -275,7 +287,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
             post_timeout_cooldown_seconds=30.0,
             cache_enabled=False,
         )
-        svc = DocumentAIService(cfg, provider=PaddleDocumentAIProvider(cfg, transport=transport), clock=clock)
+        svc = DocumentAIService(cfg, provider=PaddleDocumentAIProvider(cfg, transport=transport), clock=clock, epoch_clock=clock)
         req = DocumentAIRequest(request_id="FC-1", image_bytes=_make_png_header(), filename="p1.png", expected_pages=1)
 
         r1 = svc.parse_page(req)
@@ -287,8 +299,18 @@ class TestDocumentAIIntegration(unittest.TestCase):
         self.assertEqual(r2.status, DocumentAIStatus.AI_TIMEOUT)
         self.assertTrue(r2.degraded)
 
-        r3 = svc.parse_page(req)
-        self.assertEqual(r3.status, DocumentAIStatus.CIRCUIT_OPEN)
+        # Phase 2 Fail-Closed: timeout marks remoteBusyUncertain=True, blocking before circuit breaker
+        r3_busy = svc.parse_page(req)
+        self.assertEqual(r3_busy.status, DocumentAIStatus.SERVER_BUSY)
+
+        # Once admin confirms remote host is idle, open circuit breaker still protects until recovery window
+        svc.acknowledge_remote_idle(
+            operator="admin",
+            reason="已确认远端超时推理任务结束",
+            evidence="status.sh idle, ps empty",
+        )
+        r3_cb = svc.parse_page(req)
+        self.assertEqual(r3_cb.status, DocumentAIStatus.CIRCUIT_OPEN)
 
         clock.advance(65.0)
         mode_flag["behavior"] = "ok"
@@ -307,7 +329,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
                 {"errorCode": 0, "result": {"ocrResults": [{"rec_texts": ["ok"], "rec_scores": [0.95]}]}}
             ).encode("utf-8")
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.SHADOW,
             base_url="http://10.154.0.54:8080",
@@ -339,7 +361,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
             "diffs": [{"id": "DIFF-0001", "diffType": "numeric", "risk": "high", "oldText": "100,000", "newText": "200,000"}],
             "coreChecks": [{"fieldKey": "Amnt", "status": "NEW_PLATFORM_ERR"}],
         }
-        cfg = DocumentAIConfig(enabled=True, mode=DocumentAIMode.SHADOW, base_url="http://10.154.0.54:8080")
+        cfg = self._cfg(enabled=True, mode=DocumentAIMode.SHADOW, base_url="http://10.154.0.54:8080")
         svc = DocumentAIService(cfg)
 
         degraded_res = svc.parse_page(
@@ -384,7 +406,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
             self.assertTrue(url.endswith("/health"))
             return 200, json.dumps({"errorCode": 0, "errorMsg": "Healthy"}).encode("utf-8")
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.SHADOW,
             base_url="http://127.0.0.1:8080",
@@ -400,7 +422,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
         def transport_404(method: str, url: str, headers: dict, body: bytes | None, timeout: float):
             return 404, b'{"detail":"Not Found"}'
 
-        cfg = DocumentAIConfig(
+        cfg = self._cfg(
             enabled=True,
             mode=DocumentAIMode.ASSIST,
             base_url="http://127.0.0.1:8080",

@@ -196,6 +196,9 @@ def cancel_document_ai_task_route(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
+    row = session.get(PdfCompareTaskRow, task_id)
+    if row is None:
+        raise ApiError(404, "not_found", f"未找到 PDF 对比任务：{task_id}")
     outcome = cancel_task_document_ai(session, task_id=task_id)
     record_audit_log(
         session,
