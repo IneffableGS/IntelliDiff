@@ -40,18 +40,46 @@
 
 ---
 
-## 三、只读诊断与可回滚隔离实验方案（不改动正式服务）
+## 三、三层诊断边界与离线银河麒麟 V10 可选 Profiling 操作方案（不改动正式服务）
 
-### 阶段 1：只读瓶颈定位（零风险，可在维护窗口直接运行）
-在 `10.154.0.54` 上传并执行只读诊断脚本：
+> **严格归因分层（严禁越级下结论）**：
+> - **Layer 1 — 系统级资源诊断（System-Level Resource Diagnostics）**：`lscpu`、CPU ISA 指令集、内存/Swap、进程实际所属 cgroup v1/v2 路径（`memory.limit_in_bytes`、`cpu.cfs_quota_us`、`cpuset.cpus`、`memory.failcnt`）以及 `/proc/<pid>/maps` 加载的动态库。仅证明资源配额与依赖状态，**不得直接表述为算子级瓶颈归因**。
+> - **Layer 2 — 进程/线程级性能采样（Process/Thread-Level Sampling）**：`ps -L` 累计 `%CPU`、`/proc/<pid>/task/*/stat` 连续时间窗差分计算出的**瞬时线程 `%CPU`**、以及逐线程 `Cpus_allowed_list` 亲和性。可证实推理期间是否确实单线程满载及是否跨核迁移，但**仍未定位至具体 Python 函数或 C++ 算子**。
+> - **Layer 3 — 算子/符号级 Profiling（Operator/Symbol-Level Profiling）**：通过 `paddle.profiler` / `cProfile` / `DNNL_VERBOSE=1` / `perf` / `py-spy --native` 采集真实函数调用栈与算子耗时。**只有取得 Layer 3 证据后，才可宣称已定位至具体算子级瓶颈。**
+
+### 阶段 1：只读 Layer 1 + Layer 2 诊断与推理期连续采样（零风险）
+在 `10.154.0.54` 上传并执行只读诊断脚本（优先自动识别 `/app/paddleocr-vl/current/.venv/bin/python`、真实监听端口 `8080` PID 及对应子 cgroup 路径，已严格白名单过滤环境变量、绝不输出敏感凭据）：
 ```bash
-bash /idiff/scripts/profile_paddle_cpu_bottleneck.sh /tmp/paddle_diag.txt
+# 静态快照（Layer 1 + 1 次 5s 瞬时采样）
+bash /idiff/scripts/profile_paddle_cpu_bottleneck.sh --out /tmp/paddle_diag_idle.txt
+
+# 在发起 1 次真实推理期间连续采样 60 秒（12 次 × 5 秒，明确区分瞬时 CPU% 与累计 CPU%）
+bash /idiff/scripts/profile_paddle_cpu_bottleneck.sh --samples 12 --interval 5 --out /tmp/paddle_diag_active.txt
 ```
-重点核查以下 4 项输出（均标记为 **`[待实机确认]`**）：
+重点核查以下 4 项 Layer 1/2 观测事实（均标记为 **`[待实机确认]`**）：
 1. CPU 指令集是否支持 `avx2` / `avx512f` / `avx512_vnni` / `amx_bf16`；
-2. 进程 `/proc/<pid>/environ` 中实际生效的 `OMP_NUM_THREADS`、`MKL_NUM_THREADS`、`FLAGS_use_mkldnn` 与 `paddle.get_num_threads()`；
-3. `/proc/<pid>/maps` 是否实际加载了 `libgomp` / `libiomp5` / `libdnnl`（若缺失 `libdnnl` 或 `is_compiled_with_mkldnn=False`，将直接解释单核慢速根因）；
-4. 触发 1 次复杂推理期间执行 `ps -L -p <PID> -o pid,tid,psr,pcpu,stat,comm --sort=-pcpu` 与 `py-spy record`，确认满载单线程位于 Paddle C++ 算子还是 Python 循环。
+2. 进程白名单线程环境变量（`OMP_NUM_THREADS`、`MKL_NUM_THREADS`、`FLAGS_use_mkldnn`）与 `/app/paddleocr-vl/current/.venv/bin/python` 中 `paddle.get_num_threads()`、`is_compiled_with_mkldnn()`；
+3. 进程**实际子 cgroup 路径**下的 `cpu.cfs_quota_us / cpu.cfs_period_us`、`cpuset.cpus`、`memory.limit_in_bytes`、`memory.failcnt` 与逐线程 `Cpus_allowed_list`；
+4. 推理期连续采样中的 `active_threads(>=5%)` 与 `proc_instant_cpu`，区分究竟是“瞬时单核满载”还是 `ps -L` 历史累计平均值造成的假象。
+
+### 阶段 1b：适用于离线银河麒麟 V10 的可选 Layer 3 算子级 Profiling 操作方案
+若需真正定位至算子级瓶颈，在维护窗口按以下三种离线兼容方案任选其一（**均不联网、不修改生产 `127.0.0.1:8080` 正式服务**）：
+
+1. **方案 A（推荐，零额外安装 — 离线隔离进程 `paddle.profiler` / `cProfile` + `DNNL_VERBOSE`）**：
+   - 使用 `/app/paddleocr-vl/current/.venv/bin/python` 在独立临时进程中对单张小图（如 `512×256`）分别计时 `layout_detect` / `vision_encode` / `decode` 并在外层包裹 `paddle.profiler.Profiler(targets=[paddle.profiler.ProfilerTarget.CPU])` 或 `-m cProfile -s cumtime`。
+   - 如需核查 OneDNN 原语是否命中，可在该单张小图隔离命令前临时加 `DNNL_VERBOSE=1` 并将 stderr 重定向至 `/tmp/dnnl_verbose_sample.log`（**严禁在常驻生产服务开启 `DNNL_VERBOSE=1`，否则日志极速写满磁盘**）。
+2. **方案 B（麒麟内网软件源原生 `perf`，无需改动 Python 环境）**：
+   - 先只读确认权限：`cat /proc/sys/kernel/perf_event_paranoid` 与 `command -v perf`。
+   - 若具备 `perf` 及权限，在一次活跃推理期间只读采样 30 秒：
+     ```bash
+     perf record -F 99 -p <PADDLE_PID> -g -- sleep 30
+     perf report --stdio --no-children | head -n 80 > /tmp/paddle_perf_top80.txt
+     ```
+3. **方案 C（离线预传单文件静态二进制 `py-spy`，不污染 venv）**：
+   - 在联网准备机下载与 `x86_64-unknown-linux-musl` 匹配的 `py-spy` 单文件静态二进制并经介质传至 `/tmp/py-spy`（`chmod +x`），推理期只读抓取 Python + C++ 原生火焰图：
+     ```bash
+     /tmp/py-spy record --native -o /tmp/paddle_vl_flame.svg --pid <PADDLE_PID> --duration 60
+     ```
 
 ### 阶段 2：隔离端口动态图线程参数 A/B 实验（完全可回滚）
 **严禁修改正在监听 `127.0.0.1:8080` 的正式服务！** 在非业务高峰时段，在测试进程或隔离副本（如独立临时端口 `127.0.0.1:18080`，须先确认主机剩余内存充足或临时暂停测试服务以免超出 12 GiB 内存上限）依次对比：

@@ -78,50 +78,73 @@
 
 > **约定**：默认标准部署目录 `/idiff`（非 root 业务账号按实机替换为 `/home/ruiapp/idiff`，存量未迁移实例替换为 `/civs`）；标有 **`[待实机确认]`** 的参数必须按现场环境核实填写，严禁盲抄。
 
-### 3.1 部署前检查与备份
+### 3.1 部署前检查、安全权限备份与 SQLite 一致性备份
 ```bash
+set -euo pipefail
+umask 077
+
 APP_DIR="/idiff"                 # [待实机确认] 如非 root 部署可为 /home/ruiapp/idiff
 SVC_NAME="idiff.service"         # [待实机确认] 存量实例可能为 civs.service
 BACKUP_STAMP="$(date +%Y%m%d_%H%M%S)"
+BACKUP_DIR="${APP_DIR}/backups/pre_v2_${BACKUP_STAMP}"
 
-# 1. 核查服务状态、磁盘空间与核心进程
+# 1. 核查服务状态、磁盘空间、内存与现有 systemd 覆盖环境变量
 systemctl status "${SVC_NAME}" --no-pager || true
+systemctl show "${SVC_NAME}" -p FragmentPath -p DropInPaths -p Environment -p EnvironmentFiles --no-pager || true
 df -h "${APP_DIR}" /tmp
 free -h
 
-# 2. 备份现有配置与关键数据（升级脚本也会自动备份代码快照）
-mkdir -p "${APP_DIR}/backups/pre_v2_${BACKUP_STAMP}"
-cp -a "${APP_DIR}/.env" "${APP_DIR}/backups/pre_v2_${BACKUP_STAMP}/.env.bak"
-if [ -d "${APP_DIR}/.data/document_ai" ]; then
-  cp -a "${APP_DIR}/.data/document_ai" "${APP_DIR}/backups/pre_v2_${BACKUP_STAMP}/document_ai.bak"
+# 2. 创建仅属主可访问（0700）的敏感备份目录并备份 .env（0600）
+install -d -m 0700 "${APP_DIR}/backups" "${BACKUP_DIR}"
+cp -a "${APP_DIR}/.env" "${BACKUP_DIR}/.env.bak"
+chmod 600 "${BACKUP_DIR}/.env.bak"
+
+# 3. 停服后再做 SQLite 一致性备份（严禁对运行中的 WAL SQLite 直接 cp -a！）
+systemctl stop "${SVC_NAME}"
+"${APP_DIR}/backend/.venv/bin/python" - "${APP_DIR}" "${BACKUP_DIR}" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+app_dir, bdir = Path(sys.argv[1]), Path(sys.argv[2])
+for rel in (".data/print_platform.db", ".data/document_ai/evidence_cache.sqlite3"):
+    src = app_dir / rel
+    if src.is_file():
+        dst = bdir / src.name
+        with sqlite3.connect(str(src)) as s_conn, sqlite3.connect(str(dst)) as d_conn:
+            s_conn.backup(d_conn)
+        dst.chmod(0o600)
+        print(f"[OK] SQLite consistent backup -> {dst} (mode 0600)")
+PY
+if [ -f "${APP_DIR}/.data/document_ai/runtime_state.json" ]; then
+  cp -a "${APP_DIR}/.data/document_ai/runtime_state.json" "${BACKUP_DIR}/runtime_state.json.bak"
+  chmod 600 "${BACKUP_DIR}/runtime_state.json.bak"
 fi
 ```
 
-### 3.2 上传离线包、核验 SHA-256 并执行增量升级（或首次全量安装）
+### 3.2 上传离线包、核验 SHA-256 并执行增量升级（含 Document AI 全源关闭门禁）
 ```bash
 PKG_DIR="/tmp/idiff_upload"      # [待实机确认] 压缩包上传目录
 UPGRADE_TGZ="${PKG_DIR}/idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz"
 
 # 1. 校验压缩包 SHA-256（与交付清单逐字符比对）
 cd "${PKG_DIR}"
-sha256sum -c idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
+sha256sum --check --strict idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz.sha256
 
-# 2. 解压并执行离线增量升级（零新增 wheel、零 DB DDL、保留 .env 与 .data）
-mkdir -p "${PKG_DIR}/stage"
-tar -xzf "${UPGRADE_TGZ}" -C "${PKG_DIR}/stage"
+# 2. 解压至独立临时目录并执行离线增量升级（--enforce-docai-off 强制校验全源均为 OFF，零新增 wheel、零 DB DDL）
+rm -rf "${PKG_DIR}/stage" && mkdir -m 0700 -p "${PKG_DIR}/stage"
+tar -xzf "${UPGRADE_TGZ}" -C "${PKG_DIR}/stage" --strip-components=1
 cd "${PKG_DIR}/stage"
-bash deploy/offline-upgrade.sh --target "${APP_DIR}"
+bash deploy/offline-upgrade.sh "${APP_DIR}" --enforce-docai-off
 ```
 
-### 3.3 幂等合并 V2 配置项（默认安全关闭）并校验状态目录权限
+### 3.3 幂等合并 V2 配置项、全来源关闭态核验与重启验证
 ```bash
 APP_USER="root"                  # [待实机确认] 非 root 部署改为实际服务账号（如 ruiapp）
-mkdir -p "${APP_DIR}/.data/document_ai"
+mkdir -p -m 0700 "${APP_DIR}/.data/document_ai"
 chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}/.data/document_ai"
 chmod 700 "${APP_DIR}/.data/document_ai"
 
-# 幂等补齐新增 DOCUMENT_AI_* 默认键（严禁重复 cat >>；已存在键保持原值不变）
-"${APP_DIR}/backend/.venv/bin/python" - <<'PY'
+# 幂等补齐新增 DOCUMENT_AI_* 默认键（已存在键保持原值不变；并强制复核未意外开启）
+APP_DIR="${APP_DIR}" "${APP_DIR}/backend/.venv/bin/python" - <<'PY'
 import os
 from pathlib import Path
 app_dir = Path(os.environ.get("APP_DIR", "/idiff"))
@@ -147,93 +170,139 @@ for raw in tpl_path.read_text(encoding="utf-8").splitlines():
 if add:
     with env_path.open("a", encoding="utf-8") as f:
         f.write("\n# --- Document AI V2 (idempotent merge, default OFF) ---\n" + "\n".join(add) + "\n")
-print(f"Merged {len(add)} new keys into {env_path}")
+os.chmod(env_path, 0o600)
+print(f"Merged {len(add)} new keys into {env_path} (mode 0600)")
 PY
 
-# 重启并确认默认 OFF 态服务健康
-systemctl restart "${SVC_NAME}"
-curl -sS http://127.0.0.1:8011/api/v1/health | head -c 300; echo ""
+# 全来源排查是否存在非关闭态 DOCUMENT_AI 配置（.env + systemd drop-in）
+grep -E '^DOCUMENT_AI_(ENABLED|MODE|BATCH_ALLOWED|VL_ALLOWED_IN_SYNC|AUTO_TRIGGER_ON_PDF_COMPLETE)=' "${APP_DIR}/.env" || true
+systemctl show "${SVC_NAME}" -p Environment -p EnvironmentFiles --no-pager || true
+
+# 启动服务并执行部署验证（offline-verify.sh 已内置检查 .env / systemd / 运行进程 /proc/<pid>/environ 全源 OFF 门禁）
+cd "${APP_DIR}"
+bash deploy/offline-service.sh start
+./deploy/offline-verify.sh http://127.0.0.1:8011
+
+# 若需通过 API 二次核验（需管理员会话 Cookie），确认 data.enabled=false 且 data.effectiveMode="off"
+# curl -fsS -b /tmp/admin.cookie http://127.0.0.1:8011/api/v1/document-ai/status | grep -E '"enabled"|"effectiveMode"'
 ```
 
-### 3.4 Paddle API 连通性检查与只读瓶颈诊断（在模型机或授权测试机执行）
+### 3.4 Paddle API 连通性检查与只读 Layer 1/2 诊断（在模型机或授权测试机执行）
+> **严格分层声明**：`profile_paddle_cpu_bottleneck.sh` 仅采集 **Layer 1（系统资源/实际 cgroup/动态库）** 与 **Layer 2（进程累计 vs 瞬时线程 CPU% 采样）**，**不得直接表述为 Layer 3 算子级瓶颈归因**；如需算子级 Profiling，见 [PADDLE_CPU_BOTTLENECK_RESEARCH.md](PADDLE_CPU_BOTTLENECK_RESEARCH.md) 第三节离线操作方案。
 ```bash
 PADDLE_URL="http://10.154.0.54:8080"   # [待实机确认] 若仅监听 127.0.0.1:8080 则在 10.154.0.54 本机执行并加 --allow-loopback-real
 PADDLE_HOST="10.154.0.54"              # [待实机确认]
+STATE_FILE="${APP_DIR}/.data/document_ai/runtime_state.json"
 
-# 1. 只读探测 /health
+# 阶段 S0：健康探活（0 次模型推理，先 --dry-run 预览调用数再执行）
 "${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \
-  --base-url "${PADDLE_URL}" \
-  --allowed-hosts "${PADDLE_HOST}" \
-  --profile lightweight
+  --stage health --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" --profile lightweight
 
-# 2. 在 10.154.0.54 模型机执行只读 CPU/线程/cgroup 瓶颈采集
-bash "${APP_DIR}/scripts/profile_paddle_cpu_bottleneck.sh" /tmp/paddle_diag_10_154_0_54.txt
+# 在 10.154.0.54 模型机执行只读 Layer 1+2 诊断（优先识别 /app/paddleocr-vl/current/.venv/bin/python 与真实子 cgroup）
+# 空闲基线快照：
+bash "${APP_DIR}/scripts/profile_paddle_cpu_bottleneck.sh" --out /tmp/paddle_diag_idle.txt
+# 推理期间连续采样 60 秒（12 次 × 5 秒，区分瞬时线程 CPU% 与累计 CPU%）：
+bash "${APP_DIR}/scripts/profile_paddle_cpu_bottleneck.sh" --samples 12 --interval 5 --out /tmp/paddle_diag_active.txt
 ```
 
-### 3.5 真实授权脱敏保单核验与性能归因实测（整页 vs ROI / DPI / 缓存 / 单双侧）
+### 3.5 分阶段实机验收执行清单（先 `--dry-run` 预览调用数，任一阶段遇超时/忙碌立即停止）
+> **严禁单条命令串联大量 VL 长耗时请求！** 每一阶段均绑定共享 `--state-file "${STATE_FILE}"` 以启用跨进程并发=1 与 `remoteBusyUncertain` Fail-Closed 保护；CLI 已内置门禁：VL 档位计划调用 `> 2` 次时默认阻断，除非维护窗口显式传入 `--confirm-long-vl-batch`。
+
 ```bash
 SAMPLE_OLD="/data/idiff-acceptance-gt/sample_old.pdf"  # [待实机确认] 授权脱敏基准 PDF
 SAMPLE_NEW="/data/idiff-acceptance-gt/sample_new.pdf"  # [待实机确认] 授权脱敏目标 PDF
 OUT_DIR="/tmp/idiff_v2_acceptance_$(date +%Y%m%d)"
-mkdir -p "${OUT_DIR}"
+mkdir -m 0700 -p "${OUT_DIR}"
 
-# 1. PP-OCRv5 轻量档位全量对照（整页 vs 2 档 ROI 面积 vs 150/180/200 DPI + L1/L2 重启缓存闭环）
+# 【阶段 S1 · 轻量 PP-OCRv5 小样本】（先 --dry-run 确认 plannedRemoteModelCalls=2，再去掉 --dry-run 执行）
 "${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \
-  --base-url "${PADDLE_URL}" \
-  --allowed-hosts "${PADDLE_HOST}" \
-  --profile lightweight \
-  --pdf "${SAMPLE_OLD}" --dual-pdf "${SAMPLE_NEW}" --page 1 \
-  --roi-bbox 60,110,360,180 \
-  --roi-bbox 40,80,520,340 \
-  --dpi-sweep 150,180,200 \
-  --verify-cache-lifecycle \
-  --verify-resilience --soak-runs 5 \
-  --repeat 2 --timeout 60 \
-  --record-id "INTRANET-V2-LW-$(date +%Y%m%d)" \
-  --out "${OUT_DIR}/lightweight_report.json"
+  --stage ocr-smoke --state-file "${STATE_FILE}" \
+  --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" \
+  --profile lightweight --pdf "${SAMPLE_OLD}" --page 1 --repeat 2 --timeout 60 \
+  --record-id "INTRANET-V2-S1-$(date +%Y%m%d)" --out "${OUT_DIR}/s1_ocr_smoke.json" --dry-run
 
-# 2. PaddleOCR-VL-1.8 档位对照（须人工确认 10.154.0.54 ACTIVE_PROFILE=vl，单并发错峰执行！）
+# 【阶段 S2 · VL 单次推理】（仅当 10.154.0.54 确认 ACTIVE_PROFILE=vl 且处于单并发维护窗口；严格限定 1 次调用）
 "${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \
-  --base-url "${PADDLE_URL}" \
-  --allowed-hosts "${PADDLE_HOST}" \
-  --profile vl \
-  --pdf "${SAMPLE_OLD}" --page 1 \
-  --roi-bbox 60,110,360,180 \
-  --verify-cache-lifecycle \
-  --repeat 1 --timeout 1800 \
-  --record-id "INTRANET-V2-VL-$(date +%Y%m%d)" \
-  --out "${OUT_DIR}/vl_report.json"
+  --stage vl-single --state-file "${STATE_FILE}" \
+  --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" \
+  --profile vl --pdf "${SAMPLE_OLD}" --page 1 --timeout 1800 \
+  --record-id "INTRANET-V2-S2-$(date +%Y%m%d)" --out "${OUT_DIR}/s2_vl_single.json" --dry-run
 
-# 3. 麒麟 Linux 实机 POSIX fcntl.flock、L2 SQLite WAL 权限与跨进程 Single-Flight 验收
+# 【阶段 S3 · ROI 局部对照（可选加 --dpi-sweep 150,180,200 与 --dual-pdf）】
+# 如整页基线已在 S1/S2 测过，可加 --skip-full-page-baseline 减少 1 次重复整页调用
+"${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \
+  --stage roi-compare --state-file "${STATE_FILE}" \
+  --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" \
+  --profile lightweight --pdf "${SAMPLE_OLD}" --dual-pdf "${SAMPLE_NEW}" --page 1 \
+  --roi-bbox 60,110,360,180 --roi-bbox 40,80,520,340 \
+  --dpi-sweep 150,180,200 --timeout 60 \
+  --out "${OUT_DIR}/s3_roi_compare.json" --dry-run
+
+# 【阶段 S4 · 缓存生命周期（1 次冷调用 + 2 次本地 L1/新实例 L2 命中；注意：属 NEW_SERVICE_INSTANCE_RELOAD，非真实 OS 重启）】
+"${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \
+  --stage cache-lifecycle --state-file "${STATE_FILE}" \
+  --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" \
+  --profile lightweight --pdf "${SAMPLE_OLD}" --page 1 --timeout 60 \
+  --out "${OUT_DIR}/s4_cache_lifecycle.json" --dry-run
+
+# 【阶段 S5 · 隔离模拟韧性自检（0 次真实远端推理，属 SIMULATED_FAULT_INJECTION，不可替代真实超时/真实进程重启）】
+"${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \
+  --stage resilience-sim --skip-health \
+  --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" \
+  --profile lightweight --pdf "${SAMPLE_OLD}" --page 1 \
+  --out "${OUT_DIR}/s5_resilience_sim.json"
+
+# 【阶段 S6 · 轻量连续长稳观测（独立按需执行，遇首个超时/忙碌立即 Fail-Closed 终止）】
+"${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \
+  --stage soak --state-file "${STATE_FILE}" \
+  --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" \
+  --profile lightweight --pdf "${SAMPLE_OLD}" --page 1 --soak-runs 5 --timeout 60 \
+  --out "${OUT_DIR}/s6_soak.json" --dry-run
+
+# 【阶段 S7 · 完整业务与真实操作系统/MySQL 验收（不可由上述 CLI 局部自检替代）】
+# 1) 麒麟 Linux POSIX fcntl.flock、0600 WAL 权限与跨进程 Single-Flight 回归：
 "${APP_DIR}/backend/.venv/bin/python" -m pytest \
   "${APP_DIR}/backend/tests/test_document_ai_phase2.py" \
   "${APP_DIR}/backend/tests/test_document_ai_phase2_final.py" \
   "${APP_DIR}/backend/tests/test_document_ai_perf_v2.py" -v
+# 2) 真实进程重启 L2 复用验证：通过 IntelliDiff Web/API 完成一次受控复核 -> 执行 `systemctl restart idiff.service` -> 复测同一文档确认命中 L2 缓存；
+# 3) 真实 MySQL 8.0 并发事务断点续跑 + 18 场景脱敏保单人工双盲 GT（OFF vs V1 vs V2）验收。
 ```
 
-### 3.6 缓存核验、运行监控、异常排查与三级回滚
+### 3.6 缓存核验、运行监控、异常排查与三级回滚验证
 ```bash
-# 1. 检查持久化状态与 L2 缓存文件权限（必须均为 0600，目录 0700）
+# 1. 检查持久化状态与 L2 缓存文件权限（目录 0700，文件含 -wal/-shm 均须为 0600）
 ls -la "${APP_DIR}/.data/document_ai/"
 
 # 2. 实时观测模型机线程、内存与 cgroup failcnt（在 10.154.0.54 执行）
-watch -n 5 'free -h; cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes /sys/fs/cgroup/memory/memory.failcnt 2>/dev/null; ps -L -C python3 -o pid,tid,psr,pcpu,pmem,comm --sort=-pcpu | head -n 10'
+bash "${APP_DIR}/scripts/profile_paddle_cpu_bottleneck.sh" --samples 6 --interval 5 --out /tmp/paddle_watch.txt
 
 # 3. 异常排查：若因超时进入 remoteBusyUncertain 保护
 #    必须先在 10.154.0.54 执行 bash /app/paddleocr-vl/scripts/status.sh 确认无残留推理，
 #    再由管理员在「系统设置 → 系统诊断」提交审计确认（POST /api/v1/document-ai/remote-busy/ack-idle）。
 
-# 4. 三级回滚方案
-#   [级 1 · 秒级关闭外部模型] 在 ${APP_DIR}/.env 置 DOCUMENT_AI_ENABLED=false、DOCUMENT_AI_MODE=off，重启服务
-#   [级 2 · 策略级回退至 V1]   在 ${APP_DIR}/.env 置 DOCUMENT_AI_PERF_OPT_ENABLED=false，重启服务（安全锁继续生效）
-#   [级 3 · 版本级回滚]        bash "${APP_DIR}/deploy/offline-rollback.sh" <STAMP>
+# 4. 三级回滚与回滚后强制复验
+#   [级 1 · 秒级关闭外部模型] 在 ${APP_DIR}/.env 及任何 systemd drop-in 置 DOCUMENT_AI_ENABLED=false、DOCUMENT_AI_MODE=off，
+#                             重启服务并执行 ./deploy/offline-verify.sh 确认全源 OFF 门禁通过。
+#   [级 2 · 策略级回退至 V1]   在 ${APP_DIR}/.env 置 DOCUMENT_AI_PERF_OPT_ENABLED=false，重启服务（安全锁继续生效）。
+#   [级 3 · 版本级回滚与验证]
+#     cd "${APP_DIR}"
+#     bash deploy/offline-rollback.sh "<STAMP>"
+#     # 如需恢复升级前 SQLite 状态（先停服）：
+#     # systemctl stop "${SVC_NAME}" && cp -a "${BACKUP_DIR}/print_platform.db" "${APP_DIR}/.data/print_platform.db"
+#     bash deploy/offline-service.sh restart
+#     cat "${APP_DIR}/RELEASE.json"
+#     ./deploy/offline-verify.sh http://127.0.0.1:8011
+#     curl -fsS http://127.0.0.1:8011/api/v1/health
 ```
 
 ---
 
-## 四、内网实机验收结果采集模板与停止门禁（`DEFERRED`）
+## 四、证据分级声明与内网实机验收结果采集模板（`DEFERRED`）
 
-> 请现场验收人员在完成上述实机执行后如实填写下表并归档脱敏 JSON 报告（**严禁将真实保单原件与敏感值入库 Git**）。
+> **严格证据口径红线**：
+> - `SIMULATED_FAULT_INJECTION`（`--stage resilience-sim`）、`NEW_SERVICE_INSTANCE_RELOAD`（`--stage cache-lifecycle` 同进程新建 `DocumentAIService` 实例）与 `LOCAL_LOOPBACK_TEST` 仅属于机制与工具自检，**严禁替代 `IV-V2-01` ~ `IV-V2-05` 真实模型、真实进程重启、真实 MySQL 并发及 18 场景人工双盲 GT 业务验收**。
+> - 请现场验收人员在完成实机执行后如实填写下表并归档脱敏 JSON 报告（**严禁将真实保单原件与敏感值入库 Git**）。
 
 | 验收项 | 验证范围 | 实测观测值（待实机填写） | 门禁标准 | 状态 |
 |---|---|---|---|---|

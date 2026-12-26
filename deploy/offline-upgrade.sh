@@ -2,10 +2,40 @@
 # IntelliDiff（瑞智核芯 • 智核比对）Linux 离线增量升级脚本（安全保留 .env、.data、归档、日志、OCR 模型及密钥，默认部署目录 /idiff）
 # 用法：在解压后的增量升级包根目录执行：
 #   bash deploy/offline-upgrade.sh /idiff
+#   bash deploy/offline-upgrade.sh --target /idiff [--enforce-docai-off]
 set -euo pipefail
+umask 077
 
 PKG_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-TARGET_DIR="${1:-}"
+TARGET_DIR=""
+ENFORCE_DOCAI_OFF=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --target)
+      TARGET_DIR="${2:-}"
+      shift 2
+      ;;
+    --enforce-docai-off)
+      ENFORCE_DOCAI_OFF=1
+      shift
+      ;;
+    -h|--help)
+      echo "用法：bash deploy/offline-upgrade.sh [--target] <现有部署根目录，例如 /idiff> [--enforce-docai-off]"
+      exit 0
+      ;;
+    *)
+      if [ -z "$TARGET_DIR" ]; then
+        TARGET_DIR="$1"
+      else
+        echo "错误：多余参数：$1" >&2
+        exit 2
+      fi
+      shift
+      ;;
+  esac
+done
+
 if [ -z "$TARGET_DIR" ]; then
   echo "用法：bash deploy/offline-upgrade.sh <现有部署根目录，例如 /idiff>" >&2
   exit 2
@@ -32,8 +62,8 @@ fi
 
 STAMP="$(date +%Y%m%d_%H%M%S)"
 BACKUP_DIR="$TARGET_DIR/.upgrade_backups/$STAMP"
-echo "==> [2/6] 备份目标目录旧版运行文件至 $BACKUP_DIR（保留 .env / .data / vendor / .venv）"
-mkdir -p "$BACKUP_DIR"
+echo "==> [2/6] 备份目标目录旧版运行文件至 $BACKUP_DIR（mode 0700，保留 .env / .data / vendor / .venv）"
+mkdir -p -m 0700 "$TARGET_DIR/.upgrade_backups" "$BACKUP_DIR"
 for item in \
   "backend/app" \
   "backend/alembic" \
@@ -76,7 +106,7 @@ cp -a "$PKG_ROOT/.env.example" "$TARGET_DIR/.env.example"
 [ -f "$PKG_ROOT/BUILD_MANIFEST.json" ] && cp -a "$PKG_ROOT/BUILD_MANIFEST.json" "$TARGET_DIR/BUILD_MANIFEST.json"
 [ -f "$PKG_ROOT/UPGRADE_MANIFEST.json" ] && cp -a "$PKG_ROOT/UPGRADE_MANIFEST.json" "$TARGET_DIR/UPGRADE_MANIFEST.json"
 [ -f "$PKG_ROOT/RELEASE.json" ] && cp -a "$PKG_ROOT/RELEASE.json" "$TARGET_DIR/RELEASE.json"
-chmod +x "$TARGET_DIR/start.sh" "$TARGET_DIR"/deploy/*.sh 2>/dev/null || true
+chmod +x "$TARGET_DIR/start.sh" "$TARGET_DIR"/deploy/*.sh "$TARGET_DIR"/scripts/*.sh 2>/dev/null || true
 
 echo "==> [4/6] 检查增量 Python 依赖（如有新增 wheel）"
 VENV_PY="$TARGET_DIR/backend/.venv/bin/python"
@@ -90,9 +120,108 @@ else
   echo "    本次增量升级无新增 Python wheel，复用现有 backend/.venv。"
 fi
 
-echo "==> [5/6] 只读检查配置与依赖导入"
+echo "==> [5/6] 只读检查配置、依赖导入与 Document AI 实际关闭安全门禁"
 if [ -x "$VENV_PY" ]; then
   "$VENV_PY" -c "import fastapi, uvicorn, sqlalchemy, pymysql, pydantic_settings, pymupdf, cv2, numpy, scipy, rapidfuzz, httpx, boto3, oracledb, apscheduler, pypdfium2, zxingcpp, pdfplumber, alembic, cryptography, PIL, yaml; print('UPGRADE_IMPORT_CHECK_OK')"
+fi
+
+AUDIT_PY="$VENV_PY"
+[ -x "$AUDIT_PY" ] || AUDIT_PY="$(command -v python3 || true)"
+if [ -n "$AUDIT_PY" ] && [ -x "$AUDIT_PY" ]; then
+  "$AUDIT_PY" - "$TARGET_DIR" "$ENFORCE_DOCAI_OFF" <<'PY'
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+target_dir = Path(sys.argv[1])
+enforce = sys.argv[2] == "1"
+SAFE_KEYS = (
+    "DOCUMENT_AI_ENABLED",
+    "DOCUMENT_AI_MODE",
+    "DOCUMENT_AI_BATCH_ALLOWED",
+    "DOCUMENT_AI_VL_ALLOWED_IN_SYNC",
+    "DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE",
+)
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    try:
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = raw.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            k = k.strip()
+            if k in SAFE_KEYS:
+                out[k] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+def parse_systemd_env(unit: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        cp = subprocess.run(
+            ["systemctl", "show", unit, "-p", "Environment", "--value"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if cp.returncode == 0 and cp.stdout.strip():
+            for tok in shlex.split(cp.stdout.strip()):
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    if k in SAFE_KEYS:
+                        out[k] = v
+    except Exception:
+        pass
+    return out
+
+sources: dict[str, dict[str, str]] = {
+    ".env": parse_env_file(target_dir / ".env"),
+    "systemd:idiff.service": parse_systemd_env("idiff.service"),
+    "systemd:civs.service": parse_systemd_env("civs.service"),
+    "shell_env": {k: os.environ[k] for k in SAFE_KEYS if k in os.environ},
+}
+
+effective: dict[str, str] = {}
+for src_name in (".env", "systemd:civs.service", "systemd:idiff.service", "shell_env"):
+    for k, v in sources[src_name].items():
+        if v != "":
+            effective[k] = v
+
+enabled_val = effective.get("DOCUMENT_AI_ENABLED", "false").strip().lower()
+mode_val = effective.get("DOCUMENT_AI_MODE", "off").strip().lower()
+batch_val = effective.get("DOCUMENT_AI_BATCH_ALLOWED", "false").strip().lower()
+vl_sync_val = effective.get("DOCUMENT_AI_VL_ALLOWED_IN_SYNC", "false").strip().lower()
+auto_val = effective.get("DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE", "false").strip().lower()
+
+non_off_reasons = []
+if enabled_val in {"1", "true", "yes", "on"}:
+    non_off_reasons.append(f"DOCUMENT_AI_ENABLED={enabled_val}")
+if mode_val not in {"", "off"}:
+    non_off_reasons.append(f"DOCUMENT_AI_MODE={mode_val}")
+if batch_val in {"1", "true", "yes", "on"}:
+    non_off_reasons.append(f"DOCUMENT_AI_BATCH_ALLOWED={batch_val}")
+if vl_sync_val in {"1", "true", "yes", "on"}:
+    non_off_reasons.append(f"DOCUMENT_AI_VL_ALLOWED_IN_SYNC={vl_sync_val}")
+if auto_val in {"1", "true", "yes", "on"}:
+    non_off_reasons.append(f"DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE={auto_val}")
+
+if non_off_reasons:
+    print("[WARN][DOCAI-SAFETY-GATE] 检测到目标环境存在非关闭态 Document AI 配置：", ", ".join(non_off_reasons), file=sys.stderr)
+    for src_name, vals in sources.items():
+        if vals:
+            print(f"    source={src_name}: {vals}", file=sys.stderr)
+    print("    候选版本未获内网实机验收签字前，必须确认 .env 与 systemd Environment 均保持 DOCUMENT_AI_ENABLED=false 与 DOCUMENT_AI_MODE=off。", file=sys.stderr)
+    if enforce:
+        print("[FAIL][DOCAI-SAFETY-GATE] 已传入 --enforce-docai-off，拒绝在 Document AI 非关闭态继续。", file=sys.stderr)
+        sys.exit(3)
+else:
+    print("[PASS][DOCAI-SAFETY-GATE] 全配置源（.env / systemd / shell）核验通过：Document AI 实际处于关闭状态（OFF）。")
+PY
 fi
 
 echo "==> [6/6] 增量文件升级完成！"
@@ -109,5 +238,5 @@ echo "     （或由 DBA 审批执行 alembic upgrade head，目标版本 202612
 echo "  3. 请按现场方式重启服务："
 echo "     - systemd: cd $TARGET_DIR && bash deploy/offline-service.sh restart"
 echo "     - nohup  : cd $TARGET_DIR && bash deploy/offline-nohup.sh restart"
-echo "  4. 启动后执行验收：cd $TARGET_DIR && ./deploy/offline-verify.sh http://127.0.0.1:8011"
-echo "  5. 若验收不通过，执行回滚：cd $TARGET_DIR && bash deploy/offline-rollback.sh $STAMP"
+echo "  4. 启动后执行验收（自动含 Document AI 实际关闭门禁校验）：cd $TARGET_DIR && ./deploy/offline-verify.sh http://127.0.0.1:8011"
+echo "  5. 若验收不通过，执行回滚并复验：cd $TARGET_DIR && bash deploy/offline-rollback.sh $STAMP"
