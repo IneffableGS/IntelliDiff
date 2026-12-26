@@ -10,9 +10,9 @@
 
 | 序号 | 挂载点 | 文件路径 | 状态 | 实际集成内容 |
 |---|---|---|---|---|
-| 1 | 后端主路由 | `backend/app/api/v1/router.py` | **已挂载并验证** | 注册 `document_ai_router`（8 条 `/api/v1/document-ai/*` 路由） |
-| 2 | 4 角色 RBAC 与 CSRF | `backend/app/services/rbac_policy.py` | **已挂载并验证** | 全部 8 条路由纳入默认拒绝 RBAC 与双提交 CSRF 治理 |
-| 3 | OpenAPI 契约快照 | `backend/tests/snapshots/openapi_v1_contract.json` | **已同步并验证** | `routeCount` 更新至 `118`，与实时 OpenAPI 1:1 匹配 |
+| 1 | 后端主路由 | `backend/app/api/v1/router.py` | **已挂载并验证** | 注册 `document_ai_router`（9 条 `/api/v1/document-ai/*` 路由，含 V2 管理员缓存清理 `POST /cache/clear`） |
+| 2 | 4 角色 RBAC 与 CSRF | `backend/app/services/rbac_policy.py` | **已挂载并验证** | 全部 9 条路由纳入默认拒绝 RBAC 与双提交 CSRF 治理（`diagnosticLongRun` 仅限 `admin`） |
+| 3 | OpenAPI 契约快照 | `backend/tests/snapshots/openapi_v1_contract.json` | **已同步并验证** | `routeCount` 更新至 `119`，与实时 OpenAPI 1:1 匹配 |
 | 4 | FastAPI 生命周期 | `backend/app/main.py` | **已挂载并验证** | 启动时隔离执行 `recover_interrupted_document_ai_jobs`（同时覆盖活跃索引与 DB 孤儿 `RUNNING` 行）与 `get_document_ai_dispatcher().start(...)`（OFF 模式零启动）；停机优雅调用 `.stop(timeout=5.0)` |
 | 5 | PDF 自动触发钩子 | `backend/app/services/pdf_compare_store.py` | **已挂载并验证** | `run_task()` 与 `_execute_queued_task()` 成功落盘后调用 `_maybe_auto_trigger_document_ai()`，服务端结合 `BatchJobItemRow` 二次溯源防止人工接口绕过批量隔离，异常完全隔离不影响主裁决 |
 | 6 | 系统诊断页 | `src/components/SystemDiagnosticsSection.tsx` | **已挂载并验证** | 挂载 `<DocumentAiStatusPanel canAdmin={resolvedCanAdmin} />`（含实时探活、契约门禁、熔断重置及管理员远端忙碌审计确认表单） |
@@ -104,4 +104,5 @@ python3 scripts/build_idiff_offline_packages.py
 
 ### 4. 配置级与版本级回滚
 - **配置级即时回滚（秒级）**：在 `/idiff/.env`（或 `/home/ruiapp/idiff/.env` / `/civs/.env`）中设置 `DOCUMENT_AI_ENABLED=false` 与 `DOCUMENT_AI_MODE=off`，重启 `idiff.service`（或执行 `bash deploy/offline-nohup.sh restart`），外部调用立即归零。
+- **V2 性能优化策略回退（保留 V1 安全治理）**：设置 `DOCUMENT_AI_PERF_OPT_ENABLED=false` 并重启服务即可回退至上一版整页双侧策略，同时保持单并发、跨进程状态锁、远端忙碌保护与 RBAC 有效。详见 [`docs/DOCUMENT_AI_PERF_V2_REPORT.md`](DOCUMENT_AI_PERF_V2_REPORT.md)。
 - **版本级回滚**：执行 `bash deploy/offline-rollback.sh <STAMP>` 恢复升级前运行文件，`.data/document_ai/` 状态目录与数据库现有记录均不受破坏性影响。

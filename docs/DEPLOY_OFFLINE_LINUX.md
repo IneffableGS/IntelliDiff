@@ -952,6 +952,13 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 3. **4K 登录页资源回退说明**：`LandscapeLiquidGlassRenderer.ts` 支持按优先级渐进加载 `RUI_wallpaper_4k.webp`、`RUI_wallpaper_masks_4k.webp`、`RUI_wallpaper_brand_mask_4k.webp`；若离线包或目标机未附带 4K 素材，会自动无缝回退至仓库自带的 `RUI_wallpaper_clean.jpg`、`RUI_wallpaper_masks.png`、`RUI_wallpaper_brand_mask.png`，不影响登录与渲染。
 4. **默认配置对齐**：默认批处理调度为每日两次 `11:30` / `16:30`（`BATCH_CRON="30 11,16 * * *"`、`BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`）；默认管理员邮箱 `BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"`、单位 `BOOTSTRAP_ADMIN_ORG_NAME="总公司"`。
 
+### 2026-12-26 离线升级影响说明（Document AI 性能优化 V2，默认保持 OFF）
+
+1. **零新增离线依赖与零数据库 DDL**：性能优化 V2 新增模块（`roi_renderer.py`、`router_v2.py`、`persistent_cache.py`、`single_flight.py`、`api_capabilities.py`、`budget_telemetry.py`、`strategy/insurance_domain.py`、`evaluation/perf_v2_benchmark.py`）全部基于 Python 3.11 标准库（含内置 `sqlite3` WAL）与现有 `PyMuPDF` 实现，**无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包、Redis 或 Kafka**；MySQL/SQLite 应用库**零新增表与零 DDL 变更**。
+2. **默认强制关闭、全来源关闭态门禁与一键策略回退**：保持 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false` 默认关闭零外调；`deploy/offline-upgrade.sh`（支持 `--enforce-docai-off`）与 `deploy/offline-verify.sh` 均已内置全配置源（`.env`、systemd unit/drop-in `Environment` 及运行进程 `/proc/<pid>/environ`）实际关闭态校验（仅在经内网验收签字授权后导出 `ALLOW_DOCAI_ENABLED=1` 放行）；如需在开启联调后回退至上一版整页双侧策略，设置 `DOCUMENT_AI_PERF_OPT_ENABLED=false` 即可秒级回退，所有安全与并发治理继续生效。
+3. **持久化缓存、敏感目录权限与 SQLite 一致性备份**：L2 持久化内容寻址缓存默认落盘于 `DOCUMENT_AI_CACHE_DB_PATH`（默认 `/idiff/.data/document_ai/evidence_cache.sqlite3`，与状态文件同处 `0700` 服务用户独享目录，文件含 `-wal`/`-shm` 均为 `0600`，严禁指向 `/tmp`）；备份 SQLite 主库或缓存库前必须先停服或使用 `sqlite3.connect(...).backup(...)` 在线一致性备份，严禁对运行中的 WAL SQLite 直接 `cp -a`。
+4. **分阶段内网实机验收工具与只读诊断**：`scripts/verify_document_ai_intranet.py` 支持独立分阶段执行（`--stage health|ocr-smoke|vl-single|roi-compare|cache-lifecycle|resilience-sim|soak`）、`--dry-run` 计划调用数预览、跨进程 `CrossProcessStateStore` 并发=1 与超时/忙碌立即 Fail-Closed 熔断、全子项统一判定聚合，以及 `REAL_INTRANET_MODEL` / `SIMULATED_FAULT_INJECTION` / `NEW_SERVICE_INSTANCE_RELOAD` 证据口径隔离；`scripts/profile_paddle_cpu_bottleneck.sh` 优先识别 `/app/paddleocr-vl/current/.venv/bin/python` 与进程真实子 cgroup，提供 Layer 1+2 瞬时/累计 CPU% 采样。详见 `docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md` 与 `docs/PADDLE_CPU_BOTTLENECK_RESEARCH.md`。
+
 ### 2026-12-25 离线升级影响说明（Document AI 可选适配层，默认安全关闭）
 
 1. **零新增离线依赖**：新增的 `backend/app/services/document_ai/` 适配层、`backend/app/api/v1/document_ai.py` 路由、`scripts/verify_document_ai_intranet.py` 内网验收脚本与前端诊断/证据抽屉组件全部基于 Python 3.11 标准库及现有依赖实现，**无需新增任何 Python wheel（仍为 99 个离线 wheel）、npm 包或本地 OCR 模型**。

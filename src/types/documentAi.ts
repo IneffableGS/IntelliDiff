@@ -59,6 +59,22 @@ export interface DocumentAIConfigPublic {
   cacheEnabled: boolean;
   cacheTtlSeconds: number;
   cacheMaxEntries: number;
+  perfOptEnabled?: boolean;
+  roiEnabled?: boolean;
+  maxRoisPerPage?: number;
+  maxRoiAreaRatio?: number;
+  maxCallsPerTask?: number;
+  adaptiveDpiEnabled?: boolean;
+  baseDpi?: number;
+  maxTaskExtraBudgetMs?: number;
+  vlDiagnosticTimeoutSeconds?: number;
+  persistentCacheEnabled?: boolean;
+  cacheL2MaxEntries?: number;
+  cacheMaxDiskMb?: number;
+  singleFlightEnabled?: boolean;
+  singleFlightWaitTimeoutSeconds?: number;
+  verifiedOptionalParams?: string[];
+  allowSkipLayoutOnSingleElement?: boolean;
   configHash: string;
   contractVerification?: DocumentAIContractVerification;
 }
@@ -119,13 +135,90 @@ export interface DocumentAILimiterSnapshot {
 }
 
 export interface DocumentAICacheSnapshot {
+  persistentEnabled?: boolean;
+  l2Degraded?: boolean;
+  l2Error?: string;
   entries: number;
   maxEntries: number;
+  l2Entries?: number;
+  l2MaxEntries?: number;
+  l2PayloadBytes?: number;
+  maxDiskBytes?: number;
   ttlSeconds: number;
   hits: number;
+  l1Hits?: number;
+  l2Hits?: number;
   misses: number;
   evictions: number;
+  l1Evictions?: number;
+  l2Evictions?: number;
+  corruptionRecoveries?: number;
+  estimatedSavedMs?: number;
   hitRatePct: number;
+}
+
+export interface DocumentAISingleFlightSnapshot {
+  activeFlights: number;
+  activeFlightDetails?: Array<{
+    flightId?: string;
+    leaderRequestId?: string;
+    waiterCount?: number;
+    startedAt?: string;
+  }>;
+  leadersStarted: number;
+  waitersJoined: number;
+  coalescedSuccess: number;
+  coalescedFailed: number;
+  waitTimeouts: number;
+}
+
+export interface DocumentAIApiCapabilityParam {
+  name: string;
+  endpoint: string;
+  valueType: string;
+  defaultValue: unknown;
+  verificationStatus: string;
+  effectiveVerified?: boolean;
+  safetyNote: string;
+}
+
+export interface DocumentAIApiCapabilitiesSnapshot {
+  capabilitiesVersion: string;
+  verifiedOptionalParams: string[];
+  parameters: DocumentAIApiCapabilityParam[];
+}
+
+export interface DocumentAITelemetryAggregate {
+  totals: {
+    plannedNaiveCalls: number;
+    plannedCalls: number;
+    actualRemoteCalls: number;
+    roiCalls: number;
+    fullPageCalls: number;
+    singleSideCalls: number;
+    dualSideCalls: number;
+    cacheHits: number;
+    singleFlightCoalesced: number;
+    checkpointResumedUnits: number;
+    inputPixelsOriginal: number;
+    inputPixelsSent: number;
+    inputPixelReductionPct: number;
+    remoteCallReductionFromPlannedPct: number;
+    degradedUnits: number;
+    usefulEvidenceBlocks: number;
+  };
+  latencyCalibrationByBucket?: Record<
+    string,
+    {
+      sampleCount: number;
+      minMs: number | null;
+      maxMs: number | null;
+      avgMs: number | null;
+      p50Ms: number | null;
+      p95Ms: number | null;
+      uncertaintyNote: string;
+    }
+  >;
 }
 
 export interface DocumentAITraceEntry {
@@ -157,6 +250,8 @@ export interface DocumentAIObservabilitySnapshot {
   };
   degradeReasons: Record<string, number>;
   cache: DocumentAICacheSnapshot;
+  singleFlight?: DocumentAISingleFlightSnapshot;
+  telemetry?: DocumentAITelemetryAggregate;
   recentTraces: DocumentAITraceEntry[];
 }
 
@@ -166,6 +261,8 @@ export interface DocumentAIDiagnosticsSnapshot {
   circuitBreaker: DocumentAICircuitBreakerSnapshot;
   limiter: DocumentAILimiterSnapshot;
   cache: DocumentAICacheSnapshot;
+  singleFlight?: DocumentAISingleFlightSnapshot;
+  apiCapabilities?: DocumentAIApiCapabilitiesSnapshot;
   observability: DocumentAIObservabilitySnapshot;
   generatedAt: string;
 }
@@ -214,8 +311,15 @@ export interface DocumentAIResultItem {
   provider: string;
   profile: string;
   requestId: string;
+  unitId?: string;
   side?: 'old' | 'new' | string;
+  docRole?: 'baseline' | 'target' | string;
   pageNo?: number;
+  counterpartPageNo?: number | null;
+  alignmentType?: string;
+  coverageScope?: string;
+  singleSideSelected?: boolean;
+  resumedFromCheckpoint?: boolean;
   reason?: string;
   pages: DocumentAIPageEvidence[];
   expectedPages: number;
@@ -225,10 +329,62 @@ export interface DocumentAIResultItem {
   configHash: string;
   elapsedMs: number;
   cacheHit: boolean;
+  cacheTier?: 'none' | 'l1' | 'l2' | string;
+  coalesced?: boolean;
   degraded: boolean;
   degradeReason: string;
   errorMessage: string;
   contractVerified: boolean;
+  stageTimingsMs?: Record<string, number>;
+  regionRender?: {
+    widthPx: number;
+    heightPx: number;
+    dpi: number;
+    dpiReason?: string;
+    pdfCropRect?: number[];
+    coverageScope: string;
+    isFullPage: boolean;
+    pixelCount: number;
+    fullPagePixelEstimate: number;
+    pixelReductionRatio: number;
+    renderMs: number;
+  };
+}
+
+export interface DocumentAIJobTelemetry {
+  taskId: string;
+  jobId: string;
+  timingSeparation?: {
+    userInteractiveWaitMs: number;
+    deterministicBaselineMs: number | null;
+    taskExtraElapsedMs: number;
+    queueAndSingleFlightWaitMs: number;
+    totalRemoteNetworkApiMs: number;
+  };
+  stagesMs?: Record<string, number>;
+  costAttribution?: {
+    plannedNaiveCalls: number;
+    plannedCalls: number;
+    actualRemoteCalls: number;
+    fullPageCalls: number;
+    roiCalls: number;
+    roiCallPct: number;
+    singleSideCalls: number;
+    dualSideCalls: number;
+    singleSideCallPct: number;
+    cacheHits: number;
+    l1CacheHits: number;
+    l2CacheHits: number;
+    singleFlightCoalesced: number;
+    checkpointResumedUnits: number;
+    dedupEliminationRatePct: number;
+    cacheHitRatePct: number;
+    inputPixelsOriginal: number;
+    inputPixelsSent: number;
+    inputPixelReductionPct: number;
+    degradedUnits: number;
+    manualReviewUnits: number;
+  };
 }
 
 export interface DocumentAIJobState {
@@ -239,6 +395,13 @@ export interface DocumentAIJobState {
   fencingToken?: number;
   requestedPages?: number[];
   side?: string;
+  strategy?: string;
+  totalUnits?: number;
+  completedUnits?: number;
+  resumedUnits?: number;
+  degradedUnits?: number;
+  pendingUnits?: number;
+  budgetExhausted?: boolean;
   queuedAt?: string;
   startedAt?: string | null;
   finishedAt?: string | null;
@@ -259,5 +422,6 @@ export interface DocumentAIOverlayPayload {
   degradedCount?: number;
   advisoryNotes?: string[];
   results: DocumentAIResultItem[];
+  telemetry?: DocumentAIJobTelemetry;
   job?: DocumentAIJobState;
 }

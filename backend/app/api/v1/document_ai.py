@@ -117,6 +117,25 @@ def acknowledge_document_ai_remote_idle(
     return {"data": {"ack": ack_record}}
 
 
+@router.post("/cache/clear", dependencies=[Depends(require_admin_access)])
+def clear_document_ai_cache(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    svc = get_document_ai_service()
+    result = svc.clear_evidence_cache()
+    record_audit_log(
+        session,
+        operator=get_operator(request),
+        action="DOCUMENT_AI_CACHE_CLEARED",
+        target_type="document_ai",
+        target_id="evidence_cache",
+        detail={"removedEntries": result.get("removedEntries", 0)},
+    )
+    session.commit()
+    return {"data": result}
+
+
 @router.get("/tasks/{task_id}")
 def read_task_document_ai_result(
     task_id: str,
@@ -151,8 +170,19 @@ def run_task_document_ai(
         except (TypeError, ValueError) as exc:
             raise ApiError(400, "validation_error", "pages 必须为正整数数组") from exc
     side = str(body.get("side") or "both").strip().lower()
-    if side not in {"old", "new", "both"}:
-        raise ApiError(400, "validation_error", "side 必须为 old / new / both")
+    if side not in {"old", "new", "both", "auto"}:
+        raise ApiError(400, "validation_error", "side 必须为 old / new / both / auto")
+    strategy = str(body.get("strategy") or "auto").strip().lower()
+    if strategy not in {"auto", "roi", "full_page"}:
+        raise ApiError(400, "validation_error", "strategy 必须为 auto / roi / full_page")
+    resume = bool(body.get("resume", True))
+    diagnostic_long_run = bool(body.get("diagnosticLongRun", False))
+    principal = getattr(request.state, "auth_principal", None)
+    org_scope = str(getattr(principal, "org_name", "") or "").strip()
+    if diagnostic_long_run:
+        role = str(getattr(principal, "role", "") or "").strip().lower()
+        if role != "admin":
+            raise ApiError(403, "forbidden", "仅管理员可发起专项长耗时（diagnosticLongRun）诊断任务")
     async_mode = bool(body.get("async", True))
     pdf_compare_dir = Path(getattr(request.app.state.settings, "pdf_compare_dir", ".data/pdf-compare"))
 
@@ -166,6 +196,10 @@ def run_task_document_ai(
             trigger="manual",
             pages=pages,
             side=side,
+            strategy=strategy,
+            resume=resume,
+            diagnostic_long_run=diagnostic_long_run,
+            org_scope=org_scope,
             is_batch=False,
             async_mode=async_mode,
         )
@@ -183,6 +217,9 @@ def run_task_document_ai(
             "status": outcome.get("status"),
             "pages": pages or [],
             "side": side,
+            "strategy": strategy,
+            "resume": resume,
+            "diagnosticLongRun": diagnostic_long_run,
             "async": async_mode,
         },
     )

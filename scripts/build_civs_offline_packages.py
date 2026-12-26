@@ -94,6 +94,9 @@ DEPLOY_DOCS = (
     "ai-base-scene-prompts.md",
     "ai-matrix-audit.md",
     "PADDLEOCR_VL_INTEGRATION.md",
+    "DOCUMENT_AI_PERF_V2_REPORT.md",
+    "DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md",
+    "PADDLE_CPU_BOTTLENECK_RESEARCH.md",
 )
 
 AUDIT_DOCS = (
@@ -113,6 +116,8 @@ RUNTIME_SCRIPTS = (
     "target_v3_perf_acceptance.py",
     "verify_manual_batch_rerun.py",
     "verify_document_ai_intranet.py",
+    "benchmark_document_ai_v2.py",
+    "profile_paddle_cpu_bottleneck.sh",
 )
 
 

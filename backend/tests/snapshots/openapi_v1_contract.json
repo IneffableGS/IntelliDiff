@@ -1,5 +1,5 @@
 {
-  "routeCount": 118,
+  "routeCount": 119,
   "paths": {
     "/api/v1/analytics/overview": [
       "GET"
@@ -119,6 +119,9 @@
     ],
     "/api/v1/compare/tasks/{task_id}/evidences": [
       "GET"
+    ],
+    "/api/v1/document-ai/cache/clear": [
+      "POST"
     ],
     "/api/v1/document-ai/circuit-breaker/reset": [
       "POST"

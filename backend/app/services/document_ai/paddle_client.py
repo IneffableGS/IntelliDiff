@@ -11,6 +11,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from app.services.document_ai.api_capabilities import build_validated_request_params
 from app.services.document_ai.config import DocumentAIConfig
 from app.services.document_ai.protocol import (
     DocumentAIHealth,
@@ -157,6 +158,7 @@ class PaddleDocumentAIProvider:
     ) -> None:
         self._config = config
         self._transport = transport
+        self.last_request_build_ms: float = 0.0
 
     def _headers(self, *, has_json_body: bool = False) -> dict[str, str]:
         headers: dict[str, str] = {"Accept": "application/json"}
@@ -297,21 +299,16 @@ class PaddleDocumentAIProvider:
     def build_request_payload(self, request: DocumentAIRequest) -> tuple[str, dict[str, Any]]:
         b64 = base64.b64encode(request.image_bytes).decode("ascii")
         file_type = 0 if request.mime_type.lower() == "application/pdf" else 1
-        if request.profile == DocumentAIProfile.LIGHTWEIGHT:
-            return "/ocr", {
-                "file": b64,
-                "fileType": file_type,
-                "useDocOrientationClassify": False,
-                "useDocUnwarping": False,
-                "useTextlineOrientation": False,
-            }
-        return "/layout-parsing", {
-            "file": b64,
-            "fileType": file_type,
-            "useDocOrientationClassify": False,
-            "useDocUnwarping": False,
-            "returnMarkdownImages": False,
-        }
+        params = build_validated_request_params(
+            profile=request.profile,
+            coverage_scope=request.coverage_scope,
+            verified_optional_params=self._config.verified_optional_params,
+            requested_overrides=request.optional_param_overrides,
+            allow_skip_layout_on_single_element=self._config.allow_skip_layout_on_single_element,
+        )
+        route = "/ocr" if request.profile == DocumentAIProfile.LIGHTWEIGHT else "/layout-parsing"
+        payload: dict[str, Any] = {"file": b64, "fileType": file_type, **params}
+        return route, payload
 
     def parse_page(
         self,
@@ -319,7 +316,9 @@ class PaddleDocumentAIProvider:
         *,
         timeout_seconds: float,
     ) -> dict[str, Any]:
+        t_b0 = time.monotonic()
         route, payload = self.build_request_payload(request)
+        self.last_request_build_ms = round(max(0.0, (time.monotonic() - t_b0) * 1000.0), 3)
         status_code, raw_bytes = self._call("POST", route, payload=payload, timeout=timeout_seconds)
         if status_code == 404:
             raise PaddleTransportError(

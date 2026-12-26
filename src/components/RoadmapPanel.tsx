@@ -8,8 +8,10 @@ import { ROADMAP_SEED_20261222 } from '../data/roadmapSeed20261222';
 import { ROADMAP_SEED_20261223 } from '../data/roadmapSeed20261223';
 import { ROADMAP_SEED_20261224 } from '../data/roadmapSeed20261224';
 import { ROADMAP_SEED_20261225 } from '../data/roadmapSeed20261225';
+import { ROADMAP_SEED_20261226 } from '../data/roadmapSeed20261226';
 
 const ALL_ROADMAP_SEED_ENTRIES: RoadmapEntry[] = [
+  ...ROADMAP_SEED_20261226,
   ...ROADMAP_SEED_20261225,
   ...ROADMAP_SEED_20261224,
   ...ROADMAP_SEED_20261223,
