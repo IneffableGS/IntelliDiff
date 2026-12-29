@@ -44,6 +44,13 @@ export interface DocumentAIConfigPublic {
   vlAllowedInSync: boolean;
   autoTriggerOnPdfComplete?: boolean;
   maxConcurrency: number;
+  requestedMaxConcurrency?: number;
+  concurrencyClampedWarning?: string;
+  deprecatedConfigWarnings?: string[];
+  connectTimeoutSeconds?: number;
+  writeTimeoutSeconds?: number;
+  poolTimeoutSeconds?: number;
+  syncTotalBudgetSeconds?: number;
   queueMaxsize: number;
   maxPagesPerTask: number;
   maxImagePixels: number;

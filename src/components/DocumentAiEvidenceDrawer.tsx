@@ -390,15 +390,28 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                         </pre>
                       )}
                       {pg.tables.length > 0 && (
-                        <div className="space-y-1">
-                          {pg.tables.map((tbl, tIdx) => (
-                            <pre
-                              key={tIdx}
-                              className="bg-brand-50/30 border border-brand-200/60 rounded-none p-2 text-[12px] wb-mono text-ink-800 whitespace-pre-wrap max-h-40 overflow-auto"
-                            >
-                              {tbl.markdown || tbl.html || '[结构化表格已提取]'}
-                            </pre>
-                          ))}
+                        <div className="space-y-1.5">
+                          {pg.tables.map((tbl, tIdx) => {
+                            const hasRows = Array.isArray(tbl.rows) && tbl.rows.length > 0;
+                            const formatTag = tbl.markdown
+                              ? 'Markdown 原文'
+                              : tbl.html
+                                ? 'HTML 原文'
+                                : '表格片段';
+                            return (
+                              <div key={tIdx} className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-500">
+                                  <span className="wb-badge">{formatTag}</span>
+                                  {!hasRows && (
+                                    <span>（当前仅展示模型原始表格文本，结构化单元格矩阵暂未解析）</span>
+                                  )}
+                                </div>
+                                <pre className="bg-brand-50/30 border border-brand-200/60 rounded-none p-2 text-[12px] wb-mono text-ink-800 whitespace-pre-wrap max-h-40 overflow-auto">
+                                  {tbl.markdown || tbl.html || '[已检测到表格块，无原始文本]'}
+                                </pre>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
