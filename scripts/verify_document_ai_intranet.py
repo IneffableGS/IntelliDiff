@@ -1162,11 +1162,12 @@ def run_cli(
             def _sim_timeout(_m, _u, _h, _b, _t):
                 raise _PTE("isolated resilience timeout probe", is_timeout=True, remote_state_uncertain=True)
 
+            sim_host = (urlparse(cfg.base_url).hostname or "127.0.0.1").strip().lower()
             r_cfg = DocumentAIConfig(
                 enabled=True,
                 mode=DocumentAIMode.SHADOW,
                 base_url=cfg.base_url,
-                allowed_hosts=cfg.allowed_hosts,
+                allowed_hosts=cfg.allowed_hosts or (sim_host,),
                 profile=prof,
                 state_file_path=str(Path(rdir) / "isolated_resilience_state.json"),
                 cache_enabled=False,

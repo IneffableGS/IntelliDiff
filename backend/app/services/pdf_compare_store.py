@@ -1158,6 +1158,7 @@ def _maybe_auto_trigger_document_ai(
     *,
     task_id: str,
     is_batch: bool = False,
+    org_scope: str = "",
 ) -> None:
     """Auto-trigger Document AI difficult-page review after a deterministic PDF compare succeeds.
 
@@ -1165,6 +1166,8 @@ def _maybe_auto_trigger_document_ai(
     - OFF mode executes ZERO external calls and ZERO extra DB writes.
     - Batch tasks (`is_batch=True`) are blocked unless `DOCUMENT_AI_BATCH_ALLOWED=true`.
     - Exceptions are fully isolated so deterministic comparison results are NEVER impacted.
+    - DEF-11: Propagates explicit `org_scope` (orchestrator falls back to strict task-isolated
+      namespace when org provenance is absent, never a shared global namespace).
     """
     try:
         from app.services.document_ai import (
@@ -1186,6 +1189,7 @@ def _maybe_auto_trigger_document_ai(
             operator="auto_hook",
             trigger="auto",
             side="both",
+            org_scope=str(org_scope or "").strip(),
             is_batch=bool(is_batch),
             async_mode=True,
             service=svc,
@@ -1205,6 +1209,7 @@ def run_task(
     document_type: str | None = None,
     llm_enabled: bool | None = None,
     is_batch: bool = False,
+    org_scope: str = "",
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1297,6 +1302,8 @@ def run_task(
     result["createdAt"] = now.isoformat()
     result["finishedAt"] = finished.isoformat()
     result["reviews"] = row.reviews_json or {}
+    if org_scope and org_scope.strip():
+        result["requestedOrgScope"] = org_scope.strip()
     row.status = next_status
     row.error_message = err_msg
     row.finished_at = finished
@@ -1327,6 +1334,7 @@ def run_task(
                 settings,
                 task_id=task_id,
                 is_batch=is_batch,
+                org_scope=org_scope,
             )
     return _public(row)
 
@@ -1609,6 +1617,9 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
         result["createdAt"] = row.created_at.isoformat()
         result["finishedAt"] = finished.isoformat()
         result["reviews"] = row.reviews_json or {}
+        queued_org_scope = str((row.result_json or {}).get("requestedOrgScope") or "").strip() if isinstance(row.result_json, dict) else ""
+        if queued_org_scope:
+            result["requestedOrgScope"] = queued_org_scope
         row.status = next_status
         row.error_message = err_msg
         row.finished_at = finished
@@ -1635,6 +1646,7 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
                 settings,
                 task_id=task_id,
                 is_batch=queued_is_batch,
+                org_scope=queued_org_scope,
             )
     _clear_cancelled(task_id)
 
@@ -1651,6 +1663,7 @@ def enqueue_task(
     document_type: str | None = None,
     llm_enabled: bool | None = None,
     is_batch: bool = False,
+    org_scope: str = "",
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1676,6 +1689,7 @@ def enqueue_task(
         "requestedDocumentType": document_type,
         "requestedLlmEnabled": llm_enabled,
         "requestedIsBatch": bool(is_batch),
+        **({"requestedOrgScope": org_scope.strip()} if org_scope and org_scope.strip() else {}),
         "verdict": "无法判定",
         "statement": "比对任务排队执行中...",
         "oldFile": {"name": safe_old, "size": len(old_bytes), "sha256": "", "pageCount": 0, "pdfVersion": ""},

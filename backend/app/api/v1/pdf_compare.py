@@ -2,7 +2,7 @@ from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_session
+from app.api.deps import get_principal_org_scope, get_session
 from app.services.engine_version import build_contract_metadata, resolve_build_identity
 from app.services.evidence_store import extract_v31_contract_payload, paginate_evidence_items
 from app.services.final_verdict import evaluate_final_verdict
@@ -61,6 +61,8 @@ def create_compare_task(
         guard = BoundedTaskQueueGuard(max_in_flight=16)
         request.app.state.compare_queue_guard = guard
 
+    org_scope = get_principal_org_scope(request)
+
     with guard.admit_or_429(label="文档比对任务"):
         if async_mode:
             task = enqueue_task(
@@ -73,6 +75,7 @@ def create_compare_task(
                 new_bytes=new_bytes,
                 document_type=resolved_doc_type,
                 llm_enabled=resolved_llm,
+                org_scope=org_scope,
             )
             record_audit_log(
                 session,
@@ -92,6 +95,7 @@ def create_compare_task(
             new_bytes=new_bytes,
             document_type=resolved_doc_type,
             llm_enabled=resolved_llm,
+            org_scope=org_scope,
         )
         record_audit_log(
             session,

@@ -480,6 +480,92 @@ def get_document_ai_dispatcher() -> PersistentDocumentAIDispatcher:
     return _DISPATCHER
 
 
+def claim_specific_queued_job(
+    svc: DocumentAIService,
+    *,
+    job_id: str,
+    worker_instance_id: str = _WORKER_INSTANCE_ID,
+    lease_seconds: float | None = None,
+) -> dict[str, Any] | None:
+    """DEF-05: Atomically claim ONE specific QUEUED job by `job_id` without stealing other tasks."""
+    effective_lease = lease_seconds if lease_seconds is not None else compute_job_lease_seconds(svc)
+    try:
+        def _op(state: dict[str, Any]) -> dict[str, Any] | None:
+            if state.get("remoteBusyUncertain") or state.get("stateIntegrityError"):
+                return None
+            jobs = state.setdefault("persistentJobs", {})
+            for j in jobs.values():
+                if isinstance(j, dict) and j.get("status") == "RUNNING":
+                    return None
+            chosen = jobs.get(job_id)
+            if not isinstance(chosen, dict) or chosen.get("status") != "QUEUED" or chosen.get("cancelRequested"):
+                return None
+            now = _utc_now()
+            chosen["status"] = "RUNNING"
+            chosen["workerInstanceId"] = worker_instance_id
+            chosen["pid"] = os.getpid()
+            chosen["fencingToken"] = int(chosen.get("fencingToken") or 0) + 1
+            chosen["startedAt"] = now.isoformat().replace("+00:00", "Z")
+            chosen["heartbeatAt"] = chosen["startedAt"]
+            chosen["leaseExpiresAt"] = (now + timedelta(seconds=effective_lease)).isoformat().replace("+00:00", "Z")
+            chosen["updatedAt"] = chosen["startedAt"]
+            return copy.deepcopy(chosen)
+
+        return svc.state_store.mutate(_op)
+    except StateStoreFailClosedError:
+        return None
+
+
+def _rollback_unclaimed_sync_job(
+    session: Any,
+    svc: DocumentAIService,
+    *,
+    task_id: str,
+    job_id: str,
+    prev_section_snapshot: dict[str, Any] | None,
+    model_cls: Any | None = None,
+    lock_file: Path | None = None,
+) -> None:
+    """DEF-05: Remove unclaimed sync job from both state_store and DB so ZERO orphan QUEUED rows remain."""
+    try:
+        svc.state_store.mutate(
+            lambda st: st.get("persistentJobs", {}).pop(job_id, None)
+            if (st.get("persistentJobs") or {}).get(job_id, {}).get("status") in {"PENDING_DB", "QUEUED"}
+            else None
+        )
+    except StateStoreFailClosedError:
+        pass
+    try:
+        def _restore(prev: dict[str, Any] | None) -> dict[str, Any]:
+            cur_job = (prev or {}).get("job") if isinstance(prev, dict) else None
+            if isinstance(cur_job, dict) and str(cur_job.get("jobId") or "") != job_id:
+                return prev or {}
+            if prev_section_snapshot is not None:
+                return copy.deepcopy(prev_section_snapshot)
+            return {
+                **(prev or {}),
+                "job": {
+                    **(cur_job or {}),
+                    "jobId": job_id,
+                    "status": "CANCELLED",
+                    "errorMessage": "同步触发未获得执行槽位，已回滚取消（未遗留排队任务）",
+                    "updatedAt": _utc_now_iso(),
+                    "finishedAt": _utc_now_iso(),
+                },
+            }
+
+        atomic_merge_document_ai_section(
+            session,
+            task_id,
+            _restore,
+            model_cls=model_cls,
+            lock_file_path=lock_file,
+            commit=True,
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("rollback_unclaimed_sync_job DB cleanup skipped", exc_info=True)
+
+
 def claim_next_queued_job(
     svc: DocumentAIService,
     *,
@@ -1230,8 +1316,13 @@ def trigger_task_document_ai(
 
     t_plan0 = time.monotonic()
     doc_type_ns = str(res_peek.get("documentType") or res_peek.get("docType") or "default").strip().lower() or "default"
-    clean_org = str(org_scope or "").strip().lower()
-    cache_ns = f"{clean_org}:{doc_type_ns}" if clean_org else doc_type_ns
+    # DEF-11: Never fall back to a shared global namespace when org_scope is absent;
+    # resolve from caller org_scope -> task requestedOrgScope -> strict task-isolated namespace.
+    clean_org = str(org_scope or "").strip().lower() or str(res_peek.get("requestedOrgScope") or "").strip().lower()
+    if clean_org:
+        cache_ns = f"org:{clean_org}:{doc_type_ns}"
+    else:
+        cache_ns = f"task:{task_id.strip().lower()}:{doc_type_ns}"
     effective_strategy = "full_page" if (not cfg.perf_opt_enabled or not cfg.roi_enabled) else (strategy or "auto")
 
     exec_plan = build_document_execution_plan(
@@ -1332,6 +1423,37 @@ def trigger_task_document_ai(
         "updatedAt": _utc_now_iso(),
     }
 
+    # DEF-05: Pre-admission guard for synchronous execution BEFORE mutating DB or state_store
+    if not async_mode:
+        if cfg.profile.value == "vl" and not cfg.vl_allowed_in_sync:
+            return {
+                "accepted": False,
+                "status": "sync_not_allowed",
+                "message": "PaddleOCR-VL-1.8 禁止在同步接口执行，请改用 async=true 异步队列模式",
+            }
+        snap_pre = svc.state_store.read_snapshot()
+        if snap_pre.get("stateIntegrityError"):
+            return {
+                "accepted": False,
+                "status": "state_store_error",
+                "message": str(snap_pre.get("stateIntegrityError")),
+            }
+        if snap_pre.get("remoteBusyUncertain"):
+            return {
+                "accepted": False,
+                "status": "server_busy",
+                "message": f"远端模型服务处于忙碌未确认状态（Fail-Closed）：{snap_pre.get('remoteBusyReason') or '前次超时/中断未确认完成'}",
+            }
+        if any(
+            isinstance(j, dict) and j.get("status") == "RUNNING"
+            for j in (snap_pre.get("persistentJobs") or {}).values()
+        ):
+            return {
+                "accepted": False,
+                "status": "server_busy",
+                "message": "当前已有 Document AI 任务正在执行，同步请求已拒绝（请改用 async=true 排队）",
+            }
+
     ok_res, res_code, res_msg, existing_job = svc.state_store.atomic_reserve_job_slot(
         job_entry=job_entry,
         max_active_jobs=max_active,
@@ -1343,11 +1465,14 @@ def trigger_task_document_ai(
         return resp
 
     outcome_box: dict[str, Any] = {}
+    prev_section_before_enqueue: dict[str, Any] | None = None
     try:
         if fault_hook:
             fault_hook("before_enqueue_db_commit")
 
         def _atomic_enqueue(prev: dict[str, Any] | None) -> dict[str, Any]:
+            nonlocal prev_section_before_enqueue
+            prev_section_before_enqueue = copy.deepcopy(prev) if isinstance(prev, dict) else None
             db_job = (prev or {}).get("job") if isinstance(prev, dict) else None
             if isinstance(db_job, dict) and db_job.get("status") in {"QUEUED", "RUNNING"}:
                 outcome_box["rejected"] = {
@@ -1429,12 +1554,22 @@ def trigger_task_document_ai(
             "documentAi": queued_section,
         }
 
-    claimed = claim_next_queued_job(svc, worker_instance_id=_WORKER_INSTANCE_ID)
+    # DEF-05: Claim ONLY this exact `job_id` (never steal older queued tasks); roll back if busy!
+    claimed = claim_specific_queued_job(svc, job_id=job_id, worker_instance_id=_WORKER_INSTANCE_ID)
     if claimed is None:
+        _rollback_unclaimed_sync_job(
+            session,
+            svc,
+            task_id=task_id,
+            job_id=job_id,
+            prev_section_snapshot=prev_section_before_enqueue,
+            model_cls=model_cls,
+            lock_file=lock_file,
+        )
         return {
             "accepted": False,
             "status": "server_busy",
-            "message": "无法领取全局推理槽位（远端忙碌或已有其他任务执行中）",
+            "message": "无法领取全局推理槽位（远端忙碌或已有其他任务执行中），已回滚清理未遗留排队任务",
         }
     final_section = execute_claimed_document_ai_job(
         session_factory,
@@ -1618,7 +1753,32 @@ def recover_interrupted_document_ai_jobs(
                 db_dai = db_res.get("documentAi") if isinstance(db_res.get("documentAi"), dict) else {}
                 db_job = db_dai.get("job") if isinstance(db_dai.get("job"), dict) else {}
                 db_jid = str(db_job.get("jobId") or "")
-                if db_job.get("status") != "RUNNING" or not db_jid or db_jid in seen_job_ids:
+                db_st = str(db_job.get("status") or "")
+                # DEF-05: Reconcile BOTH orphaned RUNNING rows and orphaned historical QUEUED rows absent from persistentJobs
+                if db_st == "QUEUED" and db_jid and db_jid not in seen_job_ids:
+                    applied, _ = atomic_merge_document_ai_section(
+                        session,
+                        str(db_row.id),
+                        lambda prev: {
+                            **(prev or {}),
+                            "job": {
+                                **((prev or {}).get("job") or {}),
+                                "status": "INTERRUPTED",
+                                "errorMessage": "检测到历史孤儿 QUEUED 辅助任务（不在持久化调度队列中），已自动收敛为 INTERRUPTED",
+                                "leaseExpiresAt": None,
+                                "updatedAt": _utc_now_iso(),
+                                "finishedAt": _utc_now_iso(),
+                            },
+                        },
+                        model_cls=resolved_model,
+                        lock_file_path=lock_file,
+                        expected_job_id=db_jid,
+                        commit=True,
+                    )
+                    if applied:
+                        stats["orphansCleaned"] += 1
+                    continue
+                if db_st != "RUNNING" or not db_jid or db_jid in seen_job_ids:
                     continue
                 lease_dt = _parse_iso_utc(db_job.get("leaseExpiresAt"))
                 pid = db_job.get("pid")

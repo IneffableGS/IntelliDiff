@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.deps import get_operator, get_session, require_admin_access
+from app.api.deps import get_operator, get_principal_org_scope, get_session, require_admin_access
 from app.models.pdf_compare import PdfCompareTaskRow
 from app.services.audit_logs import record_audit_log
 from app.services.document_ai import (
@@ -36,8 +36,12 @@ def _session_factory(request: Request):
 
 @router.get("/status")
 def read_document_ai_status(
-    probe: bool = Query(default=False, description="是否执行一次受频率保护的实时 /health 探活"),
+    request: Request,
+    probe: bool = Query(default=False, description="是否执行一次受频率保护的实时 /health 探活（仅管理员）"),
 ) -> dict[str, Any]:
+    if probe:
+        # DEF-11: Unify active outbound health probe RBAC with POST /health-check (ADMIN_ONLY)
+        require_admin_access(request)
     svc = get_document_ai_service()
     return {"data": svc.get_diagnostics_snapshot(force_health_probe=probe)}
 
@@ -177,32 +181,77 @@ def run_task_document_ai(
         raise ApiError(400, "validation_error", "strategy 必须为 auto / roi / full_page")
     resume = bool(body.get("resume", True))
     diagnostic_long_run = bool(body.get("diagnosticLongRun", False))
-    principal = getattr(request.state, "auth_principal", None)
-    org_scope = str(getattr(principal, "org_name", "") or "").strip()
+    org_scope = get_principal_org_scope(request)
     if diagnostic_long_run:
-        role = str(getattr(principal, "role", "") or "").strip().lower()
-        if role != "admin":
-            raise ApiError(403, "forbidden", "仅管理员可发起专项长耗时（diagnosticLongRun）诊断任务")
+        require_admin_access(request)
     async_mode = bool(body.get("async", True))
     pdf_compare_dir = Path(getattr(request.app.state.settings, "pdf_compare_dir", ".data/pdf-compare"))
 
+    # DEF-05: Guard synchronous API calls against Nginx 60s proxy_read_timeout & VL blocking
+    svc = get_document_ai_service()
+    if not async_mode:
+        cfg = svc.config
+        if cfg.profile.value == "vl" and not cfg.vl_allowed_in_sync:
+            return {
+                "data": {
+                    "accepted": False,
+                    "status": "sync_not_allowed",
+                    "message": "PaddleOCR-VL-1.8 禁止在同步接口执行，请改用 async=true 异步队列模式",
+                }
+            }
+        est_max_units = len(pages) * (1 if side in {"old", "new"} else 2) if pages else cfg.max_calls_per_task
+        est_worst_sec = min(est_max_units, cfg.max_calls_per_task) * cfg.lightweight_timeout_seconds
+        if est_worst_sec > cfg.sync_total_budget_seconds:
+            return {
+                "data": {
+                    "accepted": False,
+                    "status": "sync_budget_exceeded",
+                    "message": (
+                        f"同步模式预计最大耗时（{est_worst_sec:.0f}s）超出安全同步预算（{cfg.sync_total_budget_seconds:.0f}s，"
+                        "低于网关 60s 超时）；请改用 async=true 异步模式"
+                    ),
+                }
+            }
+
+    factory = _session_factory(request)
     try:
-        outcome = trigger_task_document_ai(
-            session,
-            _session_factory(request),
-            task_id=task_id,
-            pdf_compare_dir=pdf_compare_dir,
-            operator=operator,
-            trigger="manual",
-            pages=pages,
-            side=side,
-            strategy=strategy,
-            resume=resume,
-            diagnostic_long_run=diagnostic_long_run,
-            org_scope=org_scope,
-            is_batch=False,
-            async_mode=async_mode,
-        )
+        if not async_mode:
+            # Release request-scoped DB transaction/connection before potentially long sync HTTP call
+            session.rollback()
+            with factory() as trigger_sess:
+                outcome = trigger_task_document_ai(
+                    trigger_sess,
+                    factory,
+                    task_id=task_id,
+                    pdf_compare_dir=pdf_compare_dir,
+                    operator=operator,
+                    trigger="manual",
+                    pages=pages,
+                    side=side,
+                    strategy=strategy,
+                    resume=resume,
+                    diagnostic_long_run=diagnostic_long_run,
+                    org_scope=org_scope,
+                    is_batch=False,
+                    async_mode=False,
+                )
+        else:
+            outcome = trigger_task_document_ai(
+                session,
+                factory,
+                task_id=task_id,
+                pdf_compare_dir=pdf_compare_dir,
+                operator=operator,
+                trigger="manual",
+                pages=pages,
+                side=side,
+                strategy=strategy,
+                resume=resume,
+                diagnostic_long_run=diagnostic_long_run,
+                org_scope=org_scope,
+                is_batch=False,
+                async_mode=True,
+            )
     except LookupError as exc:
         raise ApiError(404, "not_found", str(exc)) from exc
 

@@ -88,3 +88,19 @@ def require_auditor_or_admin_access(request: Request) -> None:
 def require_reviewer_or_admin_access(request: Request) -> None:
     """Enforce reviewer/admin access, aligned with rbac_policy.REVIEWER_PLUS."""
     _require_role_access(request, frozenset({"reviewer", "admin"}), "该操作仅限复核员或管理员执行")
+
+
+def get_principal_org_scope(request: Request) -> str:
+    """Resolve authenticated principal's organization scope from RbacCsrfMiddleware (`request.state.principal`)."""
+    principal = getattr(request.state, "principal", None)
+    if isinstance(principal, dict):
+        org = str(principal.get("orgName") or principal.get("org_name") or "").strip()
+        if org:
+            return org
+        user_row = principal.get("userRow")
+        if user_row is not None:
+            return str(getattr(user_row, "org_name", "") or "").strip()
+    legacy = getattr(request.state, "auth_principal", None)
+    if legacy is not None:
+        return str(getattr(legacy, "org_name", "") or getattr(legacy, "orgName", "") or "").strip()
+    return ""

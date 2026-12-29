@@ -31,7 +31,7 @@ from app.services.document_ai.protocol import PageParseEvidence, TableBlock, Tex
 
 logger = logging.getLogger(__name__)
 
-NORMALIZER_PROTOCOL_VERSION = "norm-v2"
+NORMALIZER_PROTOCOL_VERSION = "norm-v3"
 
 
 @dataclass(frozen=True)
@@ -272,10 +272,10 @@ class PersistentEvidenceCache:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS ix_docai_cache_ns ON docai_evidence_cache (namespace)"
                 )
-                # AUD-V2-07: Immediately purge expired entries & truncate WAL on startup
+                # AUD-V2-07 & DEF-01: Purge expired entries AND legacy normalizer-version rows on startup
                 cur_exp = conn.execute(
-                    "DELETE FROM docai_evidence_cache WHERE expires_at <= ?",
-                    (self._epoch(),),
+                    "DELETE FROM docai_evidence_cache WHERE expires_at <= ? OR normalizer_version != ?",
+                    (self._epoch(), NORMALIZER_PROTOCOL_VERSION),
                 )
                 if int(cur_exp.rowcount or 0) > 0:
                     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -324,16 +324,19 @@ class PersistentEvidenceCache:
                 try:
                     row = conn.execute(
                         """
-                        SELECT namespace, payload_json, payload_sha256, observed_elapsed_ms, expires_at
+                        SELECT namespace, normalizer_version, payload_json, payload_sha256, observed_elapsed_ms, expires_at
                         FROM docai_evidence_cache
                         WHERE cache_key = ?
                         """,
                         (digest,),
                     ).fetchone()
                     if row is not None:
-                        ns, payload_json, stored_sha, saved_ms, exp_ep = row
-                        # Strict namespace verification (defense in depth against collision/tampering)
-                        if str(ns) != (key.namespace.strip().lower() or "default"):
+                        ns, norm_ver, payload_json, stored_sha, saved_ms, exp_ep = row
+                        # Strict namespace & normalizer-version verification (defense in depth against legacy/tampered rows)
+                        if (
+                            str(ns) != (key.namespace.strip().lower() or "default")
+                            or str(norm_ver) != key.normalizer_version
+                        ):
                             conn.execute("DELETE FROM docai_evidence_cache WHERE cache_key = ?", (digest,))
                             with self._lock:
                                 self._corruption_recoveries += 1
@@ -353,7 +356,19 @@ class PersistentEvidenceCache:
                                 return CacheLookupResult(hit=False, tier="none", lookup_ms=(self._mono() - t0) * 1000.0)
 
                             neutral_pages = json.loads(payload_json)
-                            if not isinstance(neutral_pages, list) or not neutral_pages:
+                            if (
+                                not isinstance(neutral_pages, list)
+                                or not neutral_pages
+                                or not all(isinstance(p, dict) for p in neutral_pages)
+                                or not any(
+                                    bool(p.get("textBlocks"))
+                                    or bool(p.get("tables"))
+                                    or bool(p.get("layoutElements"))
+                                    or bool(str(p.get("markdown") or "").strip())
+                                    or bool(str(p.get("rawText") or "").strip())
+                                    for p in neutral_pages
+                                )
+                            ):
                                 conn.execute("DELETE FROM docai_evidence_cache WHERE cache_key = ?", (digest,))
                                 with self._lock:
                                     self._corruption_recoveries += 1
