@@ -297,9 +297,12 @@ def _db_lock_path_for_service(svc: DocumentAIService) -> Path:
     return svc.state_store.state_path.with_suffix(".dbmerge.lock")
 
 
-def compute_job_lease_seconds(svc: DocumentAIService) -> float:
-    """P0-4: Dynamic lease strictly exceeding the active profile's inference timeout."""
-    inf_timeout = svc.config.inference_timeout_for(svc.config.profile)
+def compute_job_lease_seconds(svc: DocumentAIService, *, diagnostic_long_run: bool = False) -> float:
+    """P0-4: Dynamic lease strictly exceeding the active profile's inference timeout (including diagnosticLongRun)."""
+    inf_timeout = svc.config.inference_timeout_for(
+        svc.config.profile,
+        diagnostic_long_run=bool(diagnostic_long_run),
+    )
     return max(120.0, float(inf_timeout) + 60.0)
 
 
@@ -488,7 +491,6 @@ def claim_specific_queued_job(
     lease_seconds: float | None = None,
 ) -> dict[str, Any] | None:
     """DEF-05: Atomically claim ONE specific QUEUED job by `job_id` without stealing other tasks."""
-    effective_lease = lease_seconds if lease_seconds is not None else compute_job_lease_seconds(svc)
     try:
         def _op(state: dict[str, Any]) -> dict[str, Any] | None:
             if state.get("remoteBusyUncertain") or state.get("stateIntegrityError"):
@@ -500,6 +502,11 @@ def claim_specific_queued_job(
             chosen = jobs.get(job_id)
             if not isinstance(chosen, dict) or chosen.get("status") != "QUEUED" or chosen.get("cancelRequested"):
                 return None
+            effective_lease = (
+                lease_seconds
+                if lease_seconds is not None
+                else compute_job_lease_seconds(svc, diagnostic_long_run=bool(chosen.get("diagnosticLongRun", False)))
+            )
             now = _utc_now()
             chosen["status"] = "RUNNING"
             chosen["workerInstanceId"] = worker_instance_id
@@ -572,7 +579,6 @@ def claim_next_queued_job(
     worker_instance_id: str = _WORKER_INSTANCE_ID,
     lease_seconds: float | None = None,
 ) -> dict[str, Any] | None:
-    effective_lease = lease_seconds if lease_seconds is not None else compute_job_lease_seconds(svc)
     try:
         def _op(state: dict[str, Any]) -> dict[str, Any] | None:
             if state.get("remoteBusyUncertain") or state.get("stateIntegrityError"):
@@ -589,6 +595,11 @@ def claim_next_queued_job(
                 return None
             queued.sort(key=lambda item: str(item.get("queuedAt") or ""))
             chosen = queued[0]
+            effective_lease = (
+                lease_seconds
+                if lease_seconds is not None
+                else compute_job_lease_seconds(svc, diagnostic_long_run=bool(chosen.get("diagnosticLongRun", False)))
+            )
             now = _utc_now()
             chosen["status"] = "RUNNING"
             chosen["workerInstanceId"] = worker_instance_id
@@ -733,11 +744,12 @@ def execute_claimed_document_ai_job(
     target_units = list(job_record.get("targetUnits") or [])
     resume_enabled = bool(job_record.get("resume", True))
     diagnostic_long_run = bool(job_record.get("diagnosticLongRun", False))
+    sync_deadline_raw = job_record.get("syncDeadlineSeconds")
+    sync_deadline_sec = float(sync_deadline_raw) if sync_deadline_raw is not None and float(sync_deadline_raw) > 0 else None
     namespace = str(job_record.get("namespace") or "default")
     plan_meta = dict(job_record.get("planSummary") or {})
-    lease_sec = compute_job_lease_seconds(svc)
-    if diagnostic_long_run and cfg.profile.value == "vl":
-        lease_sec = max(lease_sec, float(cfg.vl_diagnostic_timeout_seconds) + 60.0)
+    unit_inf_timeout = cfg.inference_timeout_for(cfg.profile, diagnostic_long_run=diagnostic_long_run)
+    lease_sec = compute_job_lease_seconds(svc, diagnostic_long_run=diagnostic_long_run)
 
     if not target_units:
         target_units = _build_legacy_units_from_target_pages(
@@ -749,6 +761,23 @@ def execute_claimed_document_ai_job(
 
     total_units = len(target_units)
     t_job_start = time.monotonic()
+    # Absolute wall-clock task deadline (sync budget < Nginx 60s, explicit extra budget, or bounded ceiling)
+    if sync_deadline_sec is not None:
+        task_wall_budget_sec = sync_deadline_sec
+        hard_deadline_mono: float | None = t_job_start + sync_deadline_sec
+    elif cfg.max_task_extra_budget_ms > 0:
+        task_wall_budget_sec = cfg.max_task_extra_budget_ms / 1000.0
+        hard_deadline_mono = t_job_start + task_wall_budget_sec
+    else:
+        task_wall_budget_sec = max(
+            unit_inf_timeout + 60.0,
+            min(
+                7200.0,
+                max(1, total_units) * (unit_inf_timeout + cfg.connect_timeout_seconds + cfg.write_timeout_seconds) + 60.0,
+            ),
+        )
+        hard_deadline_mono = t_job_start + task_wall_budget_sec
+    task_deadline_iso = (_utc_now() + timedelta(seconds=task_wall_budget_sec)).isoformat().replace("+00:00", "Z")
 
     # Load existing completed results for checkpoint resume (P1-4) while transitioning DB to RUNNING
     prior_completed_by_unit: dict[str, dict[str, Any]] = {}
@@ -778,6 +807,9 @@ def execute_claimed_document_ai_job(
                     "startedAt": job_record.get("startedAt") or _utc_now_iso(),
                     "heartbeatAt": _utc_now_iso(),
                     "leaseExpiresAt": job_record.get("leaseExpiresAt"),
+                    "taskDeadlineAt": task_deadline_iso,
+                    "diagnosticLongRun": diagnostic_long_run,
+                    "effectiveUnitTimeoutSeconds": round(unit_inf_timeout, 2),
                     "totalUnits": total_units,
                     "completedUnits": 0,
                     "resumedUnits": 0,
@@ -866,12 +898,29 @@ def execute_claimed_document_ai_job(
                 job_telemetry.checkpoint_resumed_units += 1
                 continue
 
-            # P1-3 Runtime extra-budget enforcement (stop subsequent calls gracefully when exceeded)
-            if (
-                cfg.max_task_extra_budget_ms > 0
+            # Runtime wall-clock deadline enforcement (sync total budget, explicit extra budget, or absolute cap)
+            now_mono = time.monotonic()
+            remaining_sec = (hard_deadline_mono - now_mono) if hard_deadline_mono is not None else None
+            deadline_exceeded = False
+            if sync_deadline_sec is not None and remaining_sec is not None and remaining_sec <= 0.5:
+                deadline_exceeded = True
+            elif (
+                sync_deadline_sec is None
+                and cfg.max_task_extra_budget_ms > 0
                 and u_idx > 0
-                and ((time.monotonic() - t_job_start) * 1000.0) >= cfg.max_task_extra_budget_ms
+                and ((now_mono - t_job_start) * 1000.0) >= cfg.max_task_extra_budget_ms
             ):
+                deadline_exceeded = True
+            elif (
+                sync_deadline_sec is None
+                and cfg.max_task_extra_budget_ms <= 0
+                and u_idx > 0
+                and remaining_sec is not None
+                and remaining_sec <= 0.5
+            ):
+                deadline_exceeded = True
+
+            if deadline_exceeded:
                 budget_stopped_count += 1
                 degraded_count += 1
                 collected.append(
@@ -888,12 +937,16 @@ def execute_claimed_document_ai_job(
                         "ok": False,
                         "degraded": True,
                         "degradeReason": "task_budget_exhausted",
-                        "errorMessage": f"超出单任务推理耗时预算（{cfg.max_task_extra_budget_ms:.0f}ms），已停止后续区域调用并保留已完成结果",
+                        "errorMessage": f"超出单任务绝对截止时间预算（{task_wall_budget_sec:.1f}s），已停止后续区域调用并保留已完成结果",
                         "pages": [],
                         "elapsedMs": 0.0,
                     }
                 )
                 continue
+
+            effective_unit_timeout = unit_inf_timeout
+            if remaining_sec is not None and (sync_deadline_sec is not None or u_idx > 0):
+                effective_unit_timeout = min(unit_inf_timeout, max(0.5, remaining_sec))
 
             pdf_file = task_dir / f"{s_name}.pdf"
             req_id = f"DAI-{task_id[:12]}-{s_name}-P{pno}-{secrets.token_hex(3).upper()}"
@@ -905,7 +958,7 @@ def execute_claimed_document_ai_job(
                 profile=cfg.profile.value,
                 tier=str(unit.get("tier") or ""),
                 single_side=is_single_side,
-                client_timeout_sec=cfg.inference_timeout_for(cfg.profile, diagnostic_long_run=diagnostic_long_run),
+                client_timeout_sec=effective_unit_timeout,
             )
             t_unit_start = time.monotonic()
 
@@ -985,7 +1038,11 @@ def execute_claimed_document_ai_job(
             )
             hb.set_active_request_id(req_id)
             try:
-                res = svc.parse_page(req, is_sync_interactive=False)
+                res = svc.parse_page(
+                    req,
+                    is_sync_interactive=False,
+                    timeout_override_seconds=effective_unit_timeout,
+                )
             finally:
                 hb.set_active_request_id(None)
 
@@ -1412,6 +1469,7 @@ def trigger_task_document_ai(
         "strategy": effective_strategy,
         "resume": bool(resume),
         "diagnosticLongRun": bool(diagnostic_long_run),
+        "syncDeadlineSeconds": float(cfg.sync_total_budget_seconds) if not async_mode else None,
         "namespace": cache_ns,
         "targetPages": cleaned_pages,
         "targetUnits": compact_units,

@@ -320,6 +320,7 @@ class DocumentAIService:
         request: DocumentAIRequest,
         *,
         is_sync_interactive: bool = True,
+        timeout_override_seconds: float | None = None,
     ) -> DocumentAIResult:
         mode = self._config.effective_mode
         contract_ok, contract_reason = self._config.contract_verification_status()
@@ -488,6 +489,8 @@ class DocumentAIService:
             request.profile,
             diagnostic_long_run=bool(request.diagnostic_long_run),
         )
+        if timeout_override_seconds is not None and timeout_override_seconds > 0:
+            inf_timeout = min(inf_timeout, max(0.5, float(timeout_override_seconds)))
 
         # Cross-task & cross-process Single-Flight coalescing (P0-5)
         sf_claim = None

@@ -586,3 +586,178 @@ def test_real_subprocess_mock_e2e_recovery_429_snake_profile_and_rbac_org_isolat
             proc.wait(timeout=3)
         except Exception:
             proc.kill()
+
+
+def test_timeout_alignment_diagnostic_lease_sync_deadline_and_pool_clamp(tmp_path: Path) -> None:
+    """Verify ordinary VL vs diagnosticLongRun lease alignment and sync runtime wall-clock deadline."""
+    from datetime import datetime, timezone
+
+    from app.services.document_ai.orchestrator import claim_next_queued_job, compute_job_lease_seconds
+
+    cfg_vl = DocumentAIConfig(
+        enabled=True,
+        mode=DocumentAIMode.SHADOW,
+        profile=DocumentAIProfile.VL,
+        base_url="http://127.0.0.1:8080",
+        allowed_hosts=("127.0.0.1",),
+        vl_timeout_seconds=180.0,
+        vl_diagnostic_timeout_seconds=1800.0,
+        state_file_path=str(tmp_path / "vl_state.json"),
+        cache_db_path=str(tmp_path / "vl_cache.sqlite3"),
+    )
+    svc_vl = DocumentAIService(cfg_vl)
+    assert compute_job_lease_seconds(svc_vl, diagnostic_long_run=False) == 240.0
+    assert compute_job_lease_seconds(svc_vl, diagnostic_long_run=True) == 1860.0
+
+    # Claiming a queued diagnosticLongRun VL job MUST set initial lease >= 1860s (never 240s)
+    svc_vl.state_store.mutate(
+        lambda st: st["persistentJobs"].__setitem__(
+            "DAJ-DIAG-1",
+            {
+                "jobId": "DAJ-DIAG-1",
+                "taskId": "T-DIAG",
+                "status": "QUEUED",
+                "queuedAt": "2026-12-29T00:00:00Z",
+                "diagnosticLongRun": True,
+                "fencingToken": 0,
+            },
+        )
+    )
+    claimed = claim_next_queued_job(svc_vl)
+    assert claimed is not None
+    started_dt = datetime.fromisoformat(claimed["startedAt"].replace("Z", "+00:00"))
+    lease_dt = datetime.fromisoformat(claimed["leaseExpiresAt"].replace("Z", "+00:00"))
+    assert (lease_dt - started_dt).total_seconds() >= 1859.0
+
+    # Sync runtime wall-clock deadline clamps per-unit timeout and stops 2nd unit when budget exhausted
+    eng = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'sync_dl.db').as_posix()}", future=True)
+    Base.metadata.create_all(eng)
+    sf = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
+    pdir = tmp_path / "pdfs_dl"
+    _make_pdf(pdir / "T_SYNC_DL" / "old.pdf", "Old Sync")
+    _make_pdf(pdir / "T_SYNC_DL" / "new.pdf", "New Sync")
+    with sf() as s:
+        s.add(_make_task_row("T_SYNC_DL", {"verdict": "需复核", "pageMatches": [{"oldPage": 1, "newPage": 1}]}))
+        s.commit()
+
+    seen_timeouts: list[float] = []
+    ok_resp = {"errorCode": 0, "result": {"ocrResults": [{"prunedResult": {"rec_texts": ["OK"], "rec_scores": [0.99]}}]}}
+
+    def slow_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float):
+        seen_timeouts.append(timeout)
+        time.sleep(0.8)
+        return 200, json.dumps(ok_resp).encode("utf-8")
+
+    cfg_sync = DocumentAIConfig(
+        enabled=True,
+        mode=DocumentAIMode.SHADOW,
+        base_url="http://127.0.0.1:8080",
+        allowed_hosts=("127.0.0.1",),
+        lightweight_timeout_seconds=30.0,
+        sync_total_budget_seconds=1.0,
+        state_file_path=str(tmp_path / "sync_state.json"),
+        cache_db_path=str(tmp_path / "sync_cache.sqlite3"),
+    )
+    svc_sync = DocumentAIService(cfg_sync, provider=PaddleDocumentAIProvider(cfg_sync, transport=slow_transport))
+    with sf() as s:
+        out = trigger_task_document_ai(
+            s,
+            sf,
+            task_id="T_SYNC_DL",
+            pdf_compare_dir=pdir,
+            operator="tester",
+            pages=[1],
+            side="both",
+            async_mode=False,
+            service=svc_sync,
+        )
+    assert out["accepted"] is True
+    # First unit was clamped to <= 1.0s sync budget, second unit stopped by task_budget_exhausted!
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] <= 1.05
+    dai_sec = out["documentAi"]
+    assert dai_sec["job"]["budgetExhausted"] is True
+    assert dai_sec["job"]["taskDeadlineAt"]
+
+
+def test_collect_paddle_contract_evidence_is_stdlib_only_and_standalone(tmp_path: Path) -> None:
+    """Verify scripts/collect_paddle_contract_evidence.py requires ZERO third-party packages."""
+    import ast
+    import sys as _sys
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "collect_paddle_contract_evidence.py"
+    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                imported.add(a.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    stdlib_names = set(_sys.stdlib_module_names)
+    non_stdlib = imported - stdlib_names
+    assert not non_stdlib, f"Collector script MUST be stdlib-only, found: {sorted(non_stdlib)}"
+
+    # Host-only mode runs cleanly with ZERO network calls
+    out_host = tmp_path / "host.json"
+    cp_host = subprocess.run(
+        [_sys.executable, str(script), "--host-only", "--out", str(out_host)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cp_host.returncode == 0, cp_host.stderr
+    host_data = json.loads(out_host.read_text(encoding="utf-8"))
+    assert host_data["readOnly"] is True
+    assert host_data["inferenceExecuted"] is False
+
+    # Missing --allowed-hosts MUST fail closed (exit 2)
+    cp_block = subprocess.run(
+        [_sys.executable, str(script), "--base-url", "http://127.0.0.1:8080"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cp_block.returncode == 2
+
+    # Real HTTP probe against isolated local mock server (zero inference!)
+    proc = subprocess.Popen(
+        [_sys.executable, str(MOCK_SERVER_SCRIPT), "0"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    info = json.loads(proc.stdout.readline().strip())
+    port = int(info["port"])
+    try:
+        out_http = tmp_path / "http.json"
+        cp_http = subprocess.run(
+            [
+                _sys.executable,
+                str(script),
+                "--base-url",
+                f"http://127.0.0.1:{port}",
+                "--allowed-hosts",
+                "127.0.0.1",
+                "--out",
+                str(out_http),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert cp_http.returncode == 0, cp_http.stderr
+        http_data = json.loads(out_http.read_text(encoding="utf-8"))
+        assert http_data["inferenceExecuted"] is False
+        assert http_data["httpContract"]["tcp"]["reachable"] is True
+        assert http_data["httpContract"]["endpoints"]["/health"]["statusCode"] == 200
+    finally:
+        try:
+            _mock_http(f"http://127.0.0.1:{port}/_mock/shutdown", {})
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()

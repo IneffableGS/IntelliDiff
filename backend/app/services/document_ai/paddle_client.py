@@ -194,7 +194,7 @@ def _httpx_request(
         connect=max(0.1, min(float(connect_timeout), float(read_timeout))),
         read=max(0.1, float(read_timeout)),
         write=max(0.1, min(float(write_timeout), float(read_timeout))),
-        pool=max(0.1, float(pool_timeout)),
+        pool=max(0.1, min(float(pool_timeout), float(read_timeout))),
     )
 
     try:
