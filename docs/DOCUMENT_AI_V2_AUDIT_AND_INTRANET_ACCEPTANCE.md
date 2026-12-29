@@ -29,7 +29,26 @@
 | **`AUD-V2-06`** | **P1** | `evaluation/perf_v2_benchmark.py` | 原消融脚本调用 `async_mode=False`，导致 `--profile vl` 全部命中同步保护门禁输出 0 调用，未能验证 VL 异步消融 | 改为走真实异步持久化队列（`async_mode=True` → `claim_next_queued_job` → `execute_claimed_document_ai_job`），完整验证 `lightweight` 与 `vl` 双档位 A–F 消融 | `test_aud_v2_06_vl_async_ablation_runs_complex_tables_and_blocks_ordinary_ocr_escalation` |
 | **`AUD-V2-07`** | **P1** | `persistent_cache.py`, `orchestrator.py`, `api/v1/document_ai.py` | ① L2 过期条目仅在下次写入时淘汰，服务重启后过期保单文本可能滞留磁盘；② 缓存命名空间未纳入登录主体的单位隔离维度（`org_name`） | ① `_init_l2_safe()` 启动时立即清除 `expires_at <= now` 条目并执行 `PRAGMA wal_checkpoint(TRUNCATE)`；② 命名空间绑定 `org_scope:doc_type` 实现跨机构/跨权限隔离 | `test_aud_v2_07_startup_expired_cache_purge_and_org_scoped_isolation` |
 
-### 1.3 资源竞争与批量隔离审计核实
+### 1.3 2026-12-29 独立全链路审计与 12 项缺陷收敛（`DEF-01` ~ `DEF-12`）
+
+独立全链路源码审计与 38 项本地独立 HTTP Mock 实测进一步检出并收敛 12 项缺陷（含 1 项升格 P0 安全阻断项、5 项 P1、5 项 P2、1 项 P3），全量不触碰 42 个受保护核心文件与既有数据库 DDL：
+
+| 缺陷编号 | 严重度 | 定位模块 | 根因与修复要点 | 验证状态 |
+|---|---|---|---|---|
+| `DEF-01` | P1 | `normalizer.py`, `persistent_cache.py`, `service.py` | 严格校验 OCR/VL 必需与嵌套字段类型、数值范围与几何坐标；升级 `NORMALIZER_PROTOCOL_VERSION="norm-v3"` 并在启动期清理历史旧版本缓存与 WAL 残留；合法空结果不入长期缓存 | 已收敛（本地验证 PASS） |
+| `DEF-02` | P1 | `normalizer.py`, `service.py` | `_parse_error_code()` 严格拒绝布尔值/浮点/非法字符串并安全降级；`service.py` 将 Single-Flight 领导者释放纳入 `try/finally` 杜绝异常租约泄漏 | 已收敛（本地验证 PASS） |
+| `DEF-03` | P1 | `paddle_client.py` | 移除英文报错字符串匹配，新增跨语言 `classify_network_exception()`（基于异常类、`errno`/`winerror` 与请求发送阶段），严格区分建连前失败（不置 `remoteBusyUncertain`）与发送后超时/断连（保守保持 `remoteBusyUncertain=True`） | 已收敛（本地验证 PASS） |
+| `DEF-04` | **P0** | `security.py`, `paddle_client.py` | `DOCUMENT_AI_ALLOWED_HOSTS` 为空强制 Fail-Closed；拦截八进制/十六进制/整数 IPv4、内嵌凭据、非法 Scheme/公网地址，并执行 DNS 解析校验 + 解析 IP 连接绑定防 DNS Rebinding | 已收敛（本地验证 PASS） |
+| `DEF-05` | P1 | `orchestrator.py`, `api/v1/document_ai.py` | 同步调用增加预算守卫（`<45s` 低于 Nginx 60s）与执行前释放请求 DB Session；新增 `claim_specific_queued_job()` 按指定 `job_id` 定向领取，消除并发同步孤儿 `QUEUED` 占位并补齐启动期孤儿清理 | 已收敛（本地验证 PASS） |
+| `DEF-06` | P1 | `scripts/build_civs_offline_packages.py` | 离线运行包纳入 `verify_intranet_linux_mysql.py` 与 `collect_paddle_contract_evidence.py`，排除纯研究目录 `services/document_ai/evaluation/`（保留在线必需 `strategy/`），并由干净分支构建 `dirty=false` 全量/升级包 | 已收敛（本地验证 PASS） |
+| `DEF-07` | P2 | `config.py` | `DOCUMENT_AI_MAX_CONCURRENCY > 1` 显式降级为 `1` 并输出/上报结构化告警，消除配置宣称与单槽运行语义割裂（多并发架构须待真实容量验收后再实施） | 已收敛（本地验证 PASS） |
+| `DEF-08` | P2 | `DocumentAiStatusPanel.tsx`, `documentAiReadiness.ts`, `paddle_client.py` | 11 态就绪解析清晰区分未启用/未配置/不可达/HTTP 可达但档位未知或不匹配/熔断/远端状态不确定/契约未验证；兼容 `activeProfile` 与 `active_profile` | 已收敛（本地验证 PASS） |
+| `DEF-09` | P2 | `paddle_client.py`, `config.py` | 迁移至既有离线 wheel `httpx.Client` 实现独立 Connect/Read/Write/Pool 超时、连接复用与有界流式响应读取；显式废弃死配置 `DOCUMENT_AI_POST_TIMEOUT_COOLDOWN_SEC`（不自动解锁远端不确定态） | 已收敛（本地验证 PASS） |
+| `DEF-10` | P2 | `service.py`, `normalizer.py`, `paddle_client.py` | Schema 失败正确计入 `remote_invoked=True`；HTTP 400/422 归类 `INPUT_REJECTED` 不触发全局熔断；HTTP 429 归类 `SERVER_BUSY` 并解析建议性 `Retry-After`；保留 `0.0` 置信度不误转 `None` | 已收敛（本地验证 PASS） |
+| `DEF-11` | P2 | `api/deps.py`, `api/v1/{document_ai,pdf_compare}.py`, `pdf_compare_store.py`, `orchestrator.py` | 统一 `GET /status?probe=true` 与 `POST /health-check` 为 `ADMIN_ONLY`；修复 `request.state.principal` 真实取值，贯通手工/自动触发 `org_scope` 并在缺机构时回退 `task:<id>` 防止共享全局缓存污染 | 已收敛（本地验证 PASS） |
+| `DEF-12` | P3 | `DocumentAiStatusPanel.tsx`, `DocumentAiEvidenceDrawer.tsx`, `docs/*` | 清除前端硬编码服务器绝对路径与冲突 `4C8G` 口径（标记 4C8G vs 8C16G 待现场核实），如实声明 `TableBlock.rows` 能力边界与中文术语统一 | 已收敛（本地验证 PASS） |
+
+### 1.4 资源竞争与批量隔离审计核实
 - **批量核验 vs 人工复核**：服务端 `_is_batch_compare_task()` 强制核查 `BatchJobItemRow.compare_task_id` 与任务元数据，默认 `DOCUMENT_AI_BATCH_ALLOWED=false` 下批量任务**完全不占用**外部 Paddle 并发槽位与持久化队列；交互式 PDF 确定性比对运行于独立 `spawn` 子进程，外部 Document AI 仅在异步旁路后台线程执行，**绝不阻塞同步对比主链路**。
 
 ---
@@ -190,9 +209,13 @@ bash deploy/offline-service.sh start
 ### 3.4 Paddle API 连通性检查与只读 Layer 1/2 诊断（在模型机或授权测试机执行）
 > **严格分层声明**：`profile_paddle_cpu_bottleneck.sh` 仅采集 **Layer 1（系统资源/实际 cgroup/动态库）** 与 **Layer 2（进程累计 vs 瞬时线程 CPU% 采样）**，**不得直接表述为 Layer 3 算子级瓶颈归因**；如需算子级 Profiling，见 [PADDLE_CPU_BOTTLENECK_RESEARCH.md](PADDLE_CPU_BOTTLENECK_RESEARCH.md) 第三节离线操作方案。
 ```bash
-PADDLE_URL="http://10.154.0.54:8080"   # [待实机确认] 若仅监听 127.0.0.1:8080 则在 10.154.0.54 本机执行并加 --allow-loopback-real
-PADDLE_HOST="10.154.0.54"              # [待实机确认]
+PADDLE_URL="http://10.154.0.54:<待确认端口>"   # [待实机确认] 端口以现场 ss -ltnp 实测为准（预期 8080 尚未核实）；若仅监听 127.0.0.1 则在模型机本机执行并加 --allow-loopback-real
+PADDLE_HOST="10.154.0.54"                     # [待实机确认]
 STATE_FILE="${APP_DIR}/.data/document_ai/runtime_state.json"
+
+# 阶段 S-1（前置必须）：只读采集 10.154.0.54 真实服务端接口契约、宿主机规格与 cgroup（0 次模型推理）
+"${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/collect_paddle_contract_evidence.py" \
+  --base-url "${PADDLE_URL}" --allowed-hosts "${PADDLE_HOST}" --out /tmp/paddle_contract_evidence.json
 
 # 阶段 S0：健康探活（0 次模型推理，先 --dry-run 预览调用数再执行）
 "${APP_DIR}/backend/.venv/bin/python" "${APP_DIR}/scripts/verify_document_ai_intranet.py" \

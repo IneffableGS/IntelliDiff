@@ -4,13 +4,13 @@
 
 ---
 
-## 零、稳定候选版本与 Phase 4 研究版本部署边界
+## 零、稳定候选版本与 Phase 4 研究评估资产边界（2026-12-29 事实对账）
 
-| 版本线 | Git 分支 / 标识 | 对应交付产物 | 内网部署与使用边界 | 禁止事项 |
+| 版本线 / 资产 | Git 分支 / 标识 | 对应交付产物 | 内网部署与使用边界 | 禁止事项 |
 |---|---|---|---|---|
-| **主干基线** | `main` (`8dae2a8`) | 现网稳定基线 | 生产已验收基线 | 禁止在未完成内网验收前合入 Draft PR #7 或研究分支 |
-| **Phase 2-QA 稳定测试候选版（RC）** | `feat/paddleocr-vl-document-ai` (`dba8cad`, Draft PR #7) | `idiff-1.0.0-linux-x86_64-offline-{full,upgrade}.tar.gz` | **唯一允许部署至内网测试机 `/idiff` 的系统应用包**；默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false` | 禁止未经授权部署至生产环境或开启生产外部模型调用 |
-| **Phase 4 独立评估与研究版（已封存）** | `feat/phase4a-intelligent-verification-eval`（Tag: `phase4-final-eval-20261225`） | `idiff-phase4-intranet-acceptance-kit.tar.gz`（v1.1，49 文件） | **仅用于在内网测试机独立临时目录解压执行 `IV-01 ~ IV-07` 验收与 A/B/C/D/E 实测**；工具包代码完全自包含，仅复用 `/idiff/backend/.venv/bin/python` 既有离线依赖 | **严禁将研究分支直接覆盖部署至 `/idiff/backend/app` 或合入稳定候选分支 / `main`** |
+| **主干基线** | `main` (`eb2adea`) | 已合入 Document AI 适配层、V2 优化与历史研究目录 | Git 源码权威历史基线 | 禁止在未完成内网真实契约核验前开启生产外部模型调用 |
+| **独立审计收敛候选版（RC）** | `fix/docai-audit-remediation`（基于 `eb2adea`） | `idiff-1.0.0-linux-x86_64-offline-{full,upgrade}.tar.gz`（`dirty=false`） | **内网测试机 `/idiff` 推荐候选部署包**；完成 `DEF-01 ~ DEF-12` 收敛，**运行包自动排除 `services/document_ai/evaluation/` 纯研究目录**（保留在线依赖的 `strategy/` 与验收/取证脚本），默认全量关闭 | 禁止在 `API_CONTRACT_VERIFIED=BLOCKED` 解除前宣称具备内网联调或生产可用条件 |
+| **研究评估资产** | Git 源码 `services/document_ai/evaluation/` 与独立评估包（Tag：`phase4-final-eval-20261225`） | `idiff-phase4-intranet-acceptance-kit.tar.gz`（按需独立交付） | 仅用于在隔离测试目录执行无泄漏 A/B/C/D/E 评估与真值评分，不混入正式运行包 `/idiff/backend/app` | 严禁将真实客户保单与人工 GT 提交至 Git 仓库 |
 
 ---
 

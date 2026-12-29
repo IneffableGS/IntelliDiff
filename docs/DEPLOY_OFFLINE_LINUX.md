@@ -94,6 +94,10 @@ idiff-linux-x86_64-offline-full/
 │   ├── doctor_diagnose.py          # 本机、应用、AI 与内网集成分组探针
 │   ├── ocr_smoke_test.py          # OCR 冒烟测试（屏蔽用户缓存与网络，验证仅靠包内模型识别）
 │   ├── verify_manual_batch_rerun.py  # 零依赖内网手动跑批连续 3 次同窗口全量重跑验收脚本
+│   ├── verify_document_ai_intranet.py  # 内网 Document AI 分阶段受控验收脚本（--dry-run / 共享单并发锁）
+│   ├── verify_intranet_linux_mysql.py  # 麒麟 Linux POSIX fcntl.flock、0700 权限与 MySQL 并发实机验收脚本
+│   ├── collect_paddle_contract_evidence.py  # 10.154.0.54 真实 Paddle API 契约与宿主机规格只读取证脚本（零推理默认安全）
+│   ├── profile_paddle_cpu_bottleneck.sh  # 模型机 Layer 1/2 只读 CPU/线程/cgroup 诊断脚本
 │   └── migrate_sqlite_to_mysql.py # 历史 SQLite 数据幂等迁入 MySQL 工具
 ├── deploy/
 │   ├── offline-install.sh         # 一键离线安装脚本（含 glibc 检查、venv、依赖、OCR 栈安装与冒烟测试）

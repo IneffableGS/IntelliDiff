@@ -72,6 +72,7 @@
 | `EK-AI-05` | Document AI 跨平台 `os.kill(pid,0)` 误杀控制台、日志事务污染与批量隔离绕过 | OCR 与 AI | P0 | 2026-12-25 | 否 | `[已合入主干·默认关闭·待内网核验]` | A 级 |
 | `EK-AI-06` | Benchmark 真值信号泄漏、模拟回退误标真实证据、回放耗时失真与独立工具包隔离缺陷治理 | 评估与治理 | P0 | 2026-12-25 | 否 | `[已合入主干·已验证·真机 DEFERRED]` | A 级 |
 | `EK-AI-07` | Document AI V1 整页双侧冗余调用、跨任务缓存 `pageNo` 串染与共享差异误染单侧路由 | OCR 与 AI | P0 | 2026-12-26 | 否 | `[已合入主干·默认关闭·待内网核验]` | A 级 |
+| `EK-AI-08` | Document AI 独立审计 12 项缺陷（P0 SSRF Fail-Open、Schema 缓存污染、跨语言误锁、同步孤儿与 `request.state.principal` 取值错位） | OCR 与 AI | P0 | 2026-12-29 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-DEP-01` | 麒麟 V10 `pidfd_open ENOSYS`、8011 端口冲突与 `200/CHDIR` | 部署与运维 | P0 | 2026-12-11 | 是（2 轮） | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-02` | Oracle 11.2 `DPY-3010` 与离线 Thick 缺 `libnsl.so.1` / 升级错序 | 部署与运维 | P0 | 2026-12-11 | 否 | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-03` | 离线打包清单漂移、`glibc >= 2.27` 门槛与 `/civs → /idiff` 迁移坑 | 部署与运维 | P1 | 2026-12-07 | 是（3 轮） | `[已修复·待合入]` | A 级 |
@@ -467,6 +468,16 @@
 - **独立复审演进（2026-12-26 第二轮）**：独立代码审计进一步检出并修复 7 项残余缺陷（`AUD-V2-01` 否定词/极性词补入敏感上下文与高 DPI 保护；`AUD-V2-02`/`02b` 缺失 `oldPages`/`newPages` 元数据时禁止假定干净原生侧跳过单侧，并消除单侧 `uninspectedRegions` 对已对齐页生成重复伪插页；`AUD-V2-03` 规划期取消竖版 A4 预截断保护横版宽页 ROI 并统一整页/ROI 返回 `pdf_points_top_left_v1` 坐标系；`AUD-V2-04` `renew_in_flight_lease` 原子续租匹配 `singleFlight` 领导者租约；`AUD-V2-05` 精确以 `metadata["remoteInvoked"]` 计数远端调用、实测 `requestBuildMs`、加固 L2 SQLite `-wal`/`-shm` 为 `0600` 并于清理时 `PRAGMA wal_checkpoint(TRUNCATE)`；`AUD-V2-06` 消融运行器走异步持久化队列完成 VL 双档位验证）。
 - **验证证据与状态**：`[已合入主干·默认关闭·待内网核验]` — V2 专项 17/17、Document AI 原有 27/27（共 44/44）、全量回归、OpenAPI/RBAC 契约与 `lightweight`/`vl` 双档位 A–F 消融（`SIMULATED_MOCK`）全通；真实内网模型性能验收（`IV-V2-01 ~ IV-V2-05`）仍为 `DEFERRED`。
 - **来源与可信度**：独立代码审计 + 实测消融与跨进程并发回归 ｜ **A 级（本地机制与并发实测），内网实机 DEFERRED** ｜ v3.1+。
+
+#### `EK-AI-08` Document AI 独立审计 12 项缺陷（P0 SSRF Fail-Open、Schema 缓存污染、跨语言误锁、同步孤儿与 `request.state.principal` 取值错位）
+- **首次发现与演进**：2026-12-29 独立全链路源码审计与 38 项本地独立 HTTP Mock 测试一次性检出 `DEF-01` ~ `DEF-12`，并在隔离修复分支 `fix/docai-audit-remediation` 集中收敛。
+- **分类 / 严重度 / 模块**：安全边界、契约校验、传输可靠性与任务治理 ｜ **P0** ｜ `document_ai/{security,normalizer,persistent_cache,paddle_client,service,orchestrator,config}.py`、`api/{deps,v1/document_ai,v1/pdf_compare}.py`、`src/utils/documentAiReadiness.ts`、`scripts/build_civs_offline_packages.py`
+- **环境、触发条件与现象**：(1) `DOCUMENT_AI_ALLOWED_HOSTS` 为空时默认放行任意私有/回环目标且未做解析 IP 连接绑定（`DEF-04` P0）；(2) `normalizer.py` 对嵌套非法类型静默吞错转空并写入 L2 缓存，非整数 `errorCode` 引发 `ValueError` 逃逸且泄漏 Single-Flight 租约（`DEF-01`/`DEF-02`）；(3) `paddle_client.py` 匹配英文错误文本判断连接失败，中文 Windows 报错被误标永久 `remoteBusyUncertain`（`DEF-03`）；(4) 同步触发未做并发准入与定向领取，产生孤儿 `QUEUED` 任务并可能误领他任务（`DEF-05`）；(5) 既有离线包缺 `verify_intranet_linux_mysql.py` 且包含未裁剪研究目录与 `dirty=true` 标记（`DEF-06`）；(6) `api/v1/document_ai.py` 读取不存在的 `request.state.auth_principal`（真实键为 `request.state.principal` 字典），导致 `org_scope` 恒空且 `GET /status?probe=true` 可被非管理员绕过（`DEF-11`）。
+- **解决方案**：(1) 强制空白名单 Fail-Closed、拒绝八进制/整数 IPv4 与内嵌凭据、DNS 解析后绑定 IP 连接；(2) 严格 Schema 与错误码校验、协议升至 `norm-v3` 并启动清理历史污染缓存、Single-Flight 领导者 `try/finally` 释放；(3) 迁移至既有离线 `httpx.Client` 实现独立 Connect/Read/Write/Pool 超时与跨语言 `errno`/`winerror` 异常分类，显式降级 `max_concurrency > 1` 并废弃死配置；(4) 同步预算守卫 + `claim_specific_queued_job()` 定向领取 + DB 孤儿恢复；(5) `deps.py` 统一 `get_principal_org_scope()` 与 `require_admin_access()`；(6) 前端落地 11 态就绪解析与能力边界披露，离线包排除 `evaluation/`、补齐内网实机验收及只读契约取证脚本并构建 `dirty=false` 候选包。
+- **关联变更与文档**：`fix/docai-audit-remediation`、`docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md`、`backend/tests/test_document_ai_audit_remediation.py`、`scripts/collect_paddle_contract_evidence.py`。
+- **验证证据与状态**：`[已修复·待内网核验]` — 独立 Mock 38/38、Document AI 80/80、前后端全量回归及 42 核心文件指纹核对全绿；真实 `10.154.0.54` 契约仍为 `API_CONTRACT_SOURCE_INCOMPLETE`（`BLOCKED`），真机项 `DEFERRED`。
+- **工程经验**：(1) 任何跨模块读取中间件写入的 `request.state` 字段，必须通过 `deps.py` 单一封装函数并经真实登录会话测试，防止手写属性名漂移长期沉默失效；(2) 异常分类严禁匹配操作系统本地化错误文案，必须依赖异常类、`errno`/`winerror` 与请求发送阶段。
+- **来源与可信度**：独立审计实测 + 真实 HTTP Mock 回归 ｜ **A 级（本地代码与 Mock），内网真实契约 BLOCKED / 真机 DEFERRED** ｜ v3.1+。
 
 ---
 

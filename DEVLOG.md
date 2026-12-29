@@ -2,9 +2,23 @@
 
 瑞智核芯 • 智核比对（RZCore · IntelliDiff / IDiff）
 
-> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 26 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
+> **归档范围**：2026 年 11 月 13 日项目初始化至 2026 年 12 月 29 日，按上海时间**逐日倒序**排列（最新日期置顶）。  
 > **单一权威说明**：本文件（DEVLOG.md）已将历史根目录 development-log.md、docs/development-log.md 及 `docs/devlog/2026-12-19.md` ~ `2026-12-22.md` 全部无损合并为唯一受 Git 版本控制的逐日工程流水；旧版功能和实测数据沿用当时版本与验证口径。  
 > **状态标识**：已完成 · 已知限制通过（PASS WITH KNOWN LIMITATIONS） · 进行中 · 待验收/阻塞（BLOCKED） · 规划中 · 方案归档。
+
+---
+
+## 2026-12-29（周二）
+
+### IntelliDiff × PaddleOCR-VL-1.8 独立全链路审计缺陷全量收敛（`DEF-01` ~ `DEF-12`）与候选离线包重构（`LOCAL_REMEDIATION_PASS / INTRANET_CONTRACT_GATE_BLOCKED`）
+
+> 在基于 `main`（`eb2adea`）建立的独立隔离修复分支 `fix/docai-audit-remediation` 中完成独立审计检出的全部 12 项缺陷收敛（1 项升格 P0 安全阻断项、5 项 P1、5 项 P2、1 项 P3），严格保持 42 个受保护核心文件（`pdf_compare/*`、`execution_governance.py`、`ground_truth/baseline/*`）**0 字节修改**（聚合 SHA-256 `ECE8F46C662D018032DAE1403D14B7092A238C572F7D9329D10B7360BC7B453A`）、0 新增数据库表/DDL、0 新增第三方离线 wheel、生产默认全量关闭；同步沉淀工程知识库条目 `EK-AI-08`。
+
+- **响应契约、错误码、缓存污染与 Single-Flight 租约加固（`DEF-01`、`DEF-02`、`DEF-10`）**：`normalizer.py` 强制校验 OCR/VL 必需与嵌套字段类型、数值范围与几何合法性，`_parse_error_code()` 严格拒绝布尔值/浮点/非法字符串并保留显式 `0.0` 置信度；`persistent_cache.py` 升级协议版本至 `norm-v3`，启动期清理历史污染缓存与 WAL 残留并拒绝写入空解析结果；`service.py` 用 `try/finally` 保证 Single-Flight 领导者全路径释放，修复 Schema 失败 `remote_invoked` 漏计，将 HTTP 400/422 归类 `INPUT_REJECTED`（不误触发全局熔断）并将 HTTP 429 归类 `SERVER_BUSY` 解析建议性 `Retry-After`。
+- **P0 SSRF Fail-Closed 与传输层/跨语言网络异常治理（`DEF-04`、`DEF-03`、`DEF-09`、`DEF-07`）**：`security.py` 强制 `DOCUMENT_AI_ALLOWED_HOSTS` 为空时 Fail-Closed，拦截八进制/十六进制/整数 IPv4、内嵌凭据、公网及元数据地址，并执行 DNS 解析校验与 IP 连接绑定防 DNS Rebinding；`paddle_client.py` 迁移至既有离线 wheel `httpx.Client` 实现独立 Connect/Read/Write/Pool 超时、连接复用、有界流式响应读取与跨语言 `classify_network_exception()`（严格区分建连前失败与发送后超时/断连，不弱化 `remoteBusyUncertain`）；`config.py` 对 `DOCUMENT_AI_MAX_CONCURRENCY > 1` 显式降级为 `1` 并告警，同时废弃死配置 `DOCUMENT_AI_POST_TIMEOUT_COOLDOWN_SEC`。
+- **同步孤儿治理、RBAC 探活统一与机构隔离闭环（`DEF-05`、`DEF-11`）**：`orchestrator.py` 新增 `claim_specific_queued_job()` 定向领取与同步准入预检，防止同步触发产生 `QUEUED` 孤儿占位或误领旧任务，并在启动恢复补扫 DB 历史孤儿；`api/v1/document_ai.py` 增加低于 Nginx 60s 的同步预算守卫与调用前释放 DB Session；统一 `GET /status?probe=true` 与 `POST /health-check` 为 `ADMIN_ONLY`；修复 `request.state.principal` 真实取值，贯通手工与自动触发 `org_scope` 并在缺失机构时回退 `task:<id>` 命名空间。
+- **前端真实诊断态、能力边界诚实声明与离线打包收口（`DEF-08`、`DEF-12`、`DEF-06`）**：新增 `src/utils/documentAiReadiness.ts`（11 态就绪解析），`DocumentAiStatusPanel.tsx` / `DocumentAiEvidenceDrawer.tsx` 显式区分 HTTP 可达、档位未知/不匹配、远端不确定与 `TableBlock.rows` 边界并清除硬编码服务器路径与冲突规格口径；新增只读契约取证脚本 [`scripts/collect_paddle_contract_evidence.py`](scripts/collect_paddle_contract_evidence.py)；更新离线打包清单纳入 `verify_intranet_linux_mysql.py` 与取证脚本，同时从正式运行包排除纯研究目录 `services/document_ai/evaluation/`（保留在线依赖 `strategy/`），由干净提交构建 `dirty=false` 全量/升级候选包。
+- **验证与门禁边界**：独立 HTTP Mock 38 项复测 **38/38 PASS**、Document AI 专项 **80/80 PASS**、前端 **119/119 PASS** + `tsc` 0 错误 + `vite build` 通过；因真实 `10.154.0.54` 服务端契约尚未取得，`API_CONTRACT_VERIFIED=BLOCKED`、真实内网/模型/精度/性能保持 `DEFERRED`、`PRODUCTION_READY=NO`。
 
 ---
 
