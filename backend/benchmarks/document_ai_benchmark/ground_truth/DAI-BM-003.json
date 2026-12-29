@@ -1,0 +1,83 @@
+{
+  "sampleId": "DAI-BM-003",
+  "scenario": "cmap_garbled_clause",
+  "docType": "product_manual",
+  "synthetic": true,
+  "piiFree": true,
+  "pageCount": 1,
+  "expectedDifficultPages": [
+    1
+  ],
+  "referenceNewText": "ProductManual: RuiXiang Annuity Benefit payout ratio 150% of paid premium",
+  "expectedNewFields": {
+    "ProductName": "RuiXiang Annuity",
+    "PayoutFormula": "150%"
+  },
+  "expectedNewNumbers": [
+    "150%"
+  ],
+  "expectedNewTableRows": [],
+  "expectedDiffs": [
+    {
+      "diffId": "DIFF-003-RATIO",
+      "oldToken": "120%",
+      "newToken": "150%"
+    }
+  ],
+  "pageSignals": {
+    "old": {
+      "1": {
+        "hasInsuranceCriticalContent": true,
+        "ocrError": true
+      }
+    },
+    "new": {
+      "1": {
+        "hasInsuranceCriticalContent": true,
+        "ocrError": true
+      }
+    }
+  },
+  "simulatedResponses": {
+    "lightweight": {
+      "old": {
+        "1": {
+          "lines": [
+            "ProductManual: RuiXiang Annuity",
+            "Benefit payout ratio 120% of paid premium"
+          ],
+          "confidence": 0.94
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "ProductManual: RuiXiang Annuity",
+            "Benefit payout ratio 150% of paid premium"
+          ],
+          "confidence": 0.94
+        }
+      }
+    },
+    "vl": {
+      "old": {
+        "1": {
+          "lines": [
+            "ProductManual: RuiXiang Annuity",
+            "Benefit payout ratio 120% of paid premium"
+          ],
+          "confidence": 0.96
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "ProductManual: RuiXiang Annuity",
+            "Benefit payout ratio 150% of paid premium"
+          ],
+          "confidence": 0.96
+        }
+      }
+    }
+  }
+}

@@ -41,11 +41,32 @@
 
 ### IntelliDiff × PaddleOCR-VL-1.8 最终主干合并、版本封存（`v1.0.0-docai-off-rc1`）与 Git 分支收口（`本地研发收口完成 · 默认关闭 · IV-01~IV-07 内网真机验收 DEFERRED`）
 
-> 按经批准的**方案 A（路径 A1）**完成最终主干集成与版本治理：PR #7（`feat/paddleocr-vl-document-ai` → `main`）以 Merge Commit（`bed59f4`）正式合并至 `main` 并打主干附注标签 `v1.0.0-docai-off-rc1`；Phase 4 智能核验策略与无泄漏评估基准独立封存于 `feat/phase4a-intelligent-verification-eval`（`0e65e96`，Tag：`phase4-final-eval-20261225`）及自包含验收工具包 `idiff-phase4-intranet-acceptance-kit.tar.gz`（v1.1），**不合入 `main`、不进入生产应用目录**。前端「更新日志」（`src/data/roadmapSeed20261225.ts`、`src/components/RoadmapPanel.tsx`）与后端种子（`backend/app/services/roadmap_seed_20261225.py`、`backend/app/services/roadmap.py`）同步新增 `RM-20261225-01` ~ `RM-20261225-02`，并同步更新 `README.md`、`ARCHITECTURE.md`、`ROADMAP.md`、`docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DEPLOY_OFFLINE_LINUX.md` 与 `ENGINEERING_KNOWLEDGE.md`。
+> 按经批准的**方案 A（路径 A1）**完成最终主干集成与版本治理：PR #7（`feat/paddleocr-vl-document-ai` → `main`）以 Merge Commit（`bed59f4`）正式合并至 `main` 并打主干附注标签 `v1.0.0-docai-off-rc1`；Phase 4 智能核验策略与无泄漏评估基准于封存期独立保存在 `feat/phase4a-intelligent-verification-eval`（`0e65e96`，Tag：`phase4-final-eval-20261225`）及自包含验收工具包 `idiff-phase4-intranet-acceptance-kit.tar.gz`（v1.1），后经分支收口统一合入 `main`（生产仍全量默认关闭）。前端「更新日志」（`src/data/roadmapSeed20261225.ts`、`src/components/RoadmapPanel.tsx`）与后端种子（`backend/app/services/roadmap_seed_20261225.py`、`backend/app/services/roadmap.py`）同步新增 `RM-20261225-01` ~ `RM-20261225-02`，并同步更新 `README.md`、`ARCHITECTURE.md`、`ROADMAP.md`、`docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DEPLOY_OFFLINE_LINUX.md` 与 `ENGINEERING_KNOWLEDGE.md`。
 
 - **主干安全与默认关闭核验**：`main` 全量保持 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`；冻结核心目录（`backend/app/services/pdf_compare/*`、`execution_governance.py`、`ground_truth/baseline/*`）**0 字节修改**；0 新增 DB 表/DDL；OFF 模式活体陷阱服务实测 `0` 次外发请求。
 - **纯净离线打包与历史归档**：上一版 RC 离线包归档至 `dist-offline/archive/pre-merge-rc-dba8cad/`；基于 `v1.0.0-docai-off-rc1` 干净 `main` 检出目录重新构建全量离线包与增量升级包（`dirty=false`、`testsVerified=true`），与 `idiff-phase4-intranet-acceptance-kit.tar.gz` 严格隔离存放。
-- **Git 分支治理与停止门禁**：清理已合并的本地及远端 `feat/paddleocr-vl-document-ai`；保留 `main`、`ai-studio-import`、`feat/phase4a-intelligent-verification-eval`、`phase4-final-eval-20261225`、`v1.0.0-docai-off-rc1` 及既有历史 Tag。**`IV-01 ~ IV-07` 内网真机验收继续标记为 `DEFERRED`，本地验收通过不等同于生产模型正式可用，严禁未经授权在生产开启外部模型调用。**
+- **Git 分支治理与停止门禁**：清理已合并的本地及远端 `feat/paddleocr-vl-document-ai`；保留 `main`、`ai-studio-import` 及历史 Tag（`phase4-final-eval-20261225`、`v1.0.0-docai-off-rc1`）。**`IV-01 ~ IV-07` 内网真机验收继续标记为 `DEFERRED`，本地验收通过不等同于生产模型正式可用，严禁未经授权在生产开启外部模型调用。**
+
+### IntelliDiff Phase 4A / Phase 4-Final：多引擎智能核验策略、无泄漏评估基准、独立验收工具包核验与本地研发最终封存（`本地研发封存完成 · IV-01~IV-07 内网真机验收 DEFERRED`）
+
+> 位于独立研究分支 `feat/phase4a-intelligent-verification-eval`（封存标签 `phase4-final-eval-20261225`，基于 Phase 2-QA 稳定候选基线 `dba8cad`，完全保护 `main` `8dae2a8`、`feat/paddleocr-vl-document-ai` `dba8cad`、Draft PR #7 及冻结核心目录 0 字节修改）；同步沉淀 `EK-AI-06` 至 `ENGINEERING_KNOWLEDGE.md`。
+
+- **策略与交叉验证建设**：新增独立可插拔包 `backend/app/services/document_ai/strategy/`（`page_router.py` 5 维盲困难页评估与成本路由、`evidence_cross_verifier.py` 四态交叉对齐与潜在漏检告警、`insurance_domain.py` 26 项保险核心字段适用边界与数字护栏）。
+- **评估真实性 P0-1 ~ P0-4 集中治理**：
+  1. **P0-1（真实模式全链路）**：实现 `RealDocumentAIProviderAdapter` 与 `scripts/run_document_ai_benchmark.py --mode real`，复用 `DocumentAIService` 单并发/跨进程锁/远端忙碌 Fail-Closed/TLS/SSRF 保护，支持仓库外样本目录、断点续跑与跨档位汇总。
+  2. **P0-2（独立回放 Provider）**：实现 `RecordedReplayProvider`，严格校验 `sampleSha256`、`pageNo`、`side`、`profile`、`modelVersion`、`contractFingerprint` 与 `responseSha256`，禁止缺失退回 Mock、禁止回放耗时充当真实推理耗时。
+  3. **P0-3（不可伪造证据溯源）**：`evaluate_evidence_provenance()` 基于实际调用回执核验真实性，本地回环 Mock 自动归类 `LOCAL_HTTP_MOCK_E2E`（`isRealModelEvidence=false`），缺有效 Provider 强制 Fail-Closed。
+  4. **P0-4（彻底消除真值泄漏）**：建立「盲特征提取 → 冻结路由 → 实际本地/辅助引擎执行 → 独立盲差异候选生成 → `predictionSha256` 冻结 → 独立 GT 评分」双阶段架构与 4 层分列指标；通过真值全量篡改零影响专项单测验证。
+- **最终验收与隔离工具包审计收敛的 4 项实际缺陷**：
+  1. `metrics.py` 改用独立 `ctypes.WinDLL("psapi", use_last_error=True)` 消除全局 `argtypes` 污染（修复全量回归中 `test_win_job_governance.py` 冲突）。
+  2. `scripts/build_intranet_acceptance_kit.py` 升级至 `v1.1`（49 文件），打包全部 12 个 `backend/app/services/document_ai/*.py` 核心模块及解耦命名空间包标记（避免加载 `backend/app/services/__init__.py` 拖入冻结引擎），实现脱离源码仓库 100% 自包含执行（仅复用 `/idiff/backend/.venv/bin/python` 既有离线依赖 `pymupdf`/`Pillow`/`rapidocr-onnxruntime`/`sqlalchemy`/`pymysql`，零新增 wheel）。
+  3. `scripts/verify_intranet_linux_mysql.py` 补充标准 `Column(...)` 独立 ORM 回退模型，在隔离目录脱离主仓库时仍可完整执行 `IV-06` 并发事务验证。
+  4. `experiment_runner.py` 修复 `run_controlled_ablation_suite` 吞噬 `RecordingIntegrityError` 的 Fail-Closed 缺口，确保历史回放 SHA-256 篡改立即中断并返回退出码 `2`（补充专项回归断言）。
+- **最终非拼接全量实测结果**：
+  - **后端完整回归（`pytest backend/tests -q --tb=short -rs`）**：**`623 passed, 4 skipped, 0 failed`**（`379.47s` / `6m19s`；4 skipped 均为既有环境受限项：1 项本地脱敏合同缺省 + 3 项 Linux `/proc` 专用测试；0 项 Document AI 跳过）。
+  - **前端全检与生产构建（`npm run check`）**：`tsc --noEmit` 0 错误、**`117/117`** 单测通过、`vite build` 成功（`7.55s`）。
+  - **独立验收工具包隔离 E2E 实测（OS 临时目录、`PYTHONPATH=""`）**：`SHA256SUMS` 48/48 校验通过、5 个 CLI 入口全通、5 进程锁（2 占位/3 拒收）与模块隔离通过、`--mode simulated`、`--mode recorded`（合法回放 PASS + 篡改 SHA-256 Fail-Closed 退出码 2）、`--mode real`（缺地址/无 opt-in 回环 Fail-Closed + 本地 HTTP Mock 实测 11 次 `/ocr` 请求且强制标为 `LOCAL_HTTP_MOCK_E2E` / `isRealModelEvidence=false`）全部通过。
+  - **交付停靠**：本地 IntelliDiff × Paddle 研发阶段正式结束，内网真机 `IV-01 ~ IV-07` 保持 `DEFERRED`，不部署生产、不开启生产外部模型调用。
 
 ### IntelliDiff × PaddleOCR-VL-1.8 Phase 2-QA：全系统回归、缺陷收敛、真实浏览器 E2E 与内网离线 RC 候选验收（`已知限制通过 / PASS WITH CONDITIONS`）
 

@@ -1,0 +1,96 @@
+{
+  "sampleId": "DAI-BM-006",
+  "scenario": "multi_column_manual_layout",
+  "docType": "product_manual",
+  "synthetic": true,
+  "piiFree": true,
+  "pageCount": 1,
+  "expectedDifficultPages": [
+    1
+  ],
+  "referenceNewText": "EXCLUSIONS (COL 1) 1. Suicide within 3 years. 2. Pre-existing condition excluded.",
+  "expectedNewFields": {
+    "Exclusions": "Suicide within 3 years"
+  },
+  "expectedNewNumbers": [
+    "3"
+  ],
+  "expectedNewTableRows": [],
+  "expectedDiffs": [
+    {
+      "diffId": "DIFF-006-EXCL",
+      "oldToken": "2 years",
+      "newToken": "3 years"
+    }
+  ],
+  "pageSignals": {
+    "old": {
+      "1": {
+        "multiColumn": true,
+        "columnCount": 2,
+        "hasInsuranceCriticalContent": true,
+        "localOcrBlocks": [
+          {
+            "text": "EXCLUSIONS Suicide within 2 years",
+            "confidence": 0.78
+          }
+        ]
+      }
+    },
+    "new": {
+      "1": {
+        "multiColumn": true,
+        "columnCount": 2,
+        "hasInsuranceCriticalContent": true,
+        "localOcrBlocks": [
+          {
+            "text": "EXCLUSIONS Suicide within 2 years",
+            "confidence": 0.77
+          }
+        ]
+      }
+    }
+  },
+  "simulatedResponses": {
+    "lightweight": {
+      "old": {
+        "1": {
+          "lines": [
+            "EXCLUSIONS (COL 1)",
+            "1. Suicide within 2 years.",
+            "2. Pre-existing condition excluded."
+          ]
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "EXCLUSIONS (COL 1)",
+            "1. Suicide within 3 years.",
+            "2. Pre-existing condition excluded."
+          ]
+        }
+      }
+    },
+    "vl": {
+      "old": {
+        "1": {
+          "lines": [
+            "EXCLUSIONS (COL 1)",
+            "1. Suicide within 2 years.",
+            "2. Pre-existing condition excluded."
+          ]
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "EXCLUSIONS (COL 1)",
+            "1. Suicide within 3 years.",
+            "2. Pre-existing condition excluded."
+          ]
+        }
+      }
+    }
+  }
+}

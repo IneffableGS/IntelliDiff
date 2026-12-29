@@ -1,0 +1,101 @@
+{
+  "sampleId": "DAI-BM-001",
+  "scenario": "native_clean_policy",
+  "docType": "policy_contract",
+  "synthetic": true,
+  "piiFree": true,
+  "pageCount": 2,
+  "expectedDifficultPages": [],
+  "referenceNewText": "PolicyNo: SYNTH20260001 Product: RuiAn Whole Life SumAssured: 500,000.00 RMB WaitingPeriod: 90 days EffectiveDate: 2026-01-01 Clause 1: Death benefit equals 100% basic sum assured. Clause 2: Grace period is 60 days.",
+  "expectedNewFields": {
+    "ContNo": "SYNTH20260001",
+    "Amnt": "500,000.00",
+    "CValiDate": "2026-01-01"
+  },
+  "expectedNewNumbers": [
+    "500,000.00",
+    "90",
+    "100%",
+    "60"
+  ],
+  "expectedNewTableRows": [],
+  "expectedDiffs": [],
+  "pageSignals": {
+    "old": {},
+    "new": {}
+  },
+  "simulatedResponses": {
+    "lightweight": {
+      "old": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260001",
+            "Product: RuiAn Whole Life",
+            "SumAssured: 500,000.00 RMB",
+            "WaitingPeriod: 90 days",
+            "EffectiveDate: 2026-01-01"
+          ]
+        },
+        "2": {
+          "lines": [
+            "Clause 1: Death benefit equals 100% basic sum assured.",
+            "Clause 2: Grace period is 60 days."
+          ]
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260001",
+            "Product: RuiAn Whole Life",
+            "SumAssured: 500,000.00 RMB",
+            "WaitingPeriod: 90 days",
+            "EffectiveDate: 2026-01-01"
+          ]
+        },
+        "2": {
+          "lines": [
+            "Clause 1: Death benefit equals 100% basic sum assured.",
+            "Clause 2: Grace period is 60 days."
+          ]
+        }
+      }
+    },
+    "vl": {
+      "old": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260001",
+            "Product: RuiAn Whole Life",
+            "SumAssured: 500,000.00 RMB",
+            "WaitingPeriod: 90 days",
+            "EffectiveDate: 2026-01-01"
+          ]
+        },
+        "2": {
+          "lines": [
+            "Clause 1: Death benefit equals 100% basic sum assured.",
+            "Clause 2: Grace period is 60 days."
+          ]
+        }
+      },
+      "new": {
+        "1": {
+          "lines": [
+            "PolicyNo: SYNTH20260001",
+            "Product: RuiAn Whole Life",
+            "SumAssured: 500,000.00 RMB",
+            "WaitingPeriod: 90 days",
+            "EffectiveDate: 2026-01-01"
+          ]
+        },
+        "2": {
+          "lines": [
+            "Clause 1: Death benefit equals 100% basic sum assured.",
+            "Clause 2: Grace period is 60 days."
+          ]
+        }
+      }
+    }
+  }
+}

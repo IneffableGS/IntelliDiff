@@ -1,0 +1,127 @@
+{
+  "sampleId": "DAI-BM-008",
+  "scenario": "cross_page_continuation_table",
+  "docType": "product_manual",
+  "synthetic": true,
+  "piiFree": true,
+  "pageCount": 2,
+  "expectedDifficultPages": [
+    2
+  ],
+  "referenceNewText": "Benefit Illustration Table (Part 1) Year 1: 10000 Year 2: 20500 Benefit Illustration Table (Cont.) Year 10 15000 118500",
+  "expectedNewFields": {
+    "BenefitTableSummary": "118500"
+  },
+  "expectedNewNumbers": [
+    "10000",
+    "20500",
+    "10",
+    "15000",
+    "118500"
+  ],
+  "expectedNewTableRows": [
+    [
+      "Year",
+      "Survival",
+      "CashValue"
+    ],
+    [
+      "10",
+      "15000",
+      "118500"
+    ]
+  ],
+  "expectedDiffs": [
+    {
+      "diffId": "DIFF-008-CV10",
+      "oldToken": "112000",
+      "newToken": "118500"
+    }
+  ],
+  "pageSignals": {
+    "old": {
+      "2": {
+        "crossPageTableContinuation": true,
+        "hasInsuranceCriticalContent": true,
+        "tableError": true
+      }
+    },
+    "new": {
+      "2": {
+        "crossPageTableContinuation": true,
+        "hasInsuranceCriticalContent": true,
+        "tableError": true
+      }
+    }
+  },
+  "simulatedResponses": {
+    "lightweight": {
+      "old": {
+        "2": {
+          "lines": [
+            "Benefit Illustration Table (Cont.)",
+            "Year 10 15000 112000"
+          ],
+          "tables": []
+        }
+      },
+      "new": {
+        "2": {
+          "lines": [
+            "Benefit Illustration Table (Cont.)",
+            "Year 10 15000 118500"
+          ],
+          "tables": []
+        }
+      }
+    },
+    "vl": {
+      "old": {
+        "2": {
+          "lines": [
+            "Benefit Illustration Table (Cont.)"
+          ],
+          "tables": [
+            {
+              "rows": [
+                [
+                  "Year",
+                  "Survival",
+                  "CashValue"
+                ],
+                [
+                  "10",
+                  "15000",
+                  "112000"
+                ]
+              ]
+            }
+          ]
+        }
+      },
+      "new": {
+        "2": {
+          "lines": [
+            "Benefit Illustration Table (Cont.)"
+          ],
+          "tables": [
+            {
+              "rows": [
+                [
+                  "Year",
+                  "Survival",
+                  "CashValue"
+                ],
+                [
+                  "10",
+                  "15000",
+                  "118500"
+                ]
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

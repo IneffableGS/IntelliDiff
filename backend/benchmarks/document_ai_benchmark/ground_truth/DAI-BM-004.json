@@ -1,0 +1,177 @@
+{
+  "sampleId": "DAI-BM-004",
+  "scenario": "complex_cash_value_table",
+  "docType": "product_manual",
+  "synthetic": true,
+  "piiFree": true,
+  "pageCount": 2,
+  "expectedDifficultPages": [
+    2
+  ],
+  "referenceNewText": "ProductManual: RuiFu Endowment Section 1: Overview of policy benefits. CASH VALUE TABLE Year 1 10000 6200 Year 5 50000 49200",
+  "expectedNewFields": {
+    "ProductName": "RuiFu Endowment"
+  },
+  "expectedNewNumbers": [
+    "1",
+    "10000",
+    "6200",
+    "5",
+    "50000",
+    "49200"
+  ],
+  "expectedNewTableRows": [
+    [
+      "Year",
+      "PaidPrem",
+      "CashValue"
+    ],
+    [
+      "1",
+      "10000",
+      "6200"
+    ],
+    [
+      "5",
+      "50000",
+      "49200"
+    ]
+  ],
+  "expectedDiffs": [
+    {
+      "diffId": "DIFF-004-CV5",
+      "oldToken": "48500",
+      "newToken": "49200"
+    }
+  ],
+  "pageSignals": {
+    "old": {
+      "2": {
+        "hasInsuranceCriticalContent": true,
+        "tableError": true,
+        "nativeTables": [
+          {
+            "boundaryUncertain": true,
+            "rows": [
+              [
+                "Year",
+                "PaidPrem",
+                "CashValue"
+              ],
+              [
+                "1",
+                "10000",
+                "6200"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "new": {
+      "2": {
+        "hasInsuranceCriticalContent": true,
+        "tableError": true,
+        "nativeTables": [
+          {
+            "boundaryUncertain": true,
+            "rows": [
+              [
+                "Year",
+                "PaidPrem",
+                "CashValue"
+              ],
+              [
+                "1",
+                "10000",
+                "6200"
+              ]
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "simulatedResponses": {
+    "lightweight": {
+      "old": {
+        "2": {
+          "lines": [
+            "CASH VALUE TABLE",
+            "Year 1 10000 6200",
+            "Year 5 50000 48500"
+          ],
+          "tables": []
+        }
+      },
+      "new": {
+        "2": {
+          "lines": [
+            "CASH VALUE TABLE",
+            "Year 1 10000 6200",
+            "Year 5 50000 49200"
+          ],
+          "tables": []
+        }
+      }
+    },
+    "vl": {
+      "old": {
+        "2": {
+          "lines": [
+            "CASH VALUE TABLE"
+          ],
+          "tables": [
+            {
+              "rows": [
+                [
+                  "Year",
+                  "PaidPrem",
+                  "CashValue"
+                ],
+                [
+                  "1",
+                  "10000",
+                  "6200"
+                ],
+                [
+                  "5",
+                  "50000",
+                  "48500"
+                ]
+              ]
+            }
+          ]
+        }
+      },
+      "new": {
+        "2": {
+          "lines": [
+            "CASH VALUE TABLE"
+          ],
+          "tables": [
+            {
+              "rows": [
+                [
+                  "Year",
+                  "PaidPrem",
+                  "CashValue"
+                ],
+                [
+                  "1",
+                  "10000",
+                  "6200"
+                ],
+                [
+                  "5",
+                  "50000",
+                  "49200"
+                ]
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}
