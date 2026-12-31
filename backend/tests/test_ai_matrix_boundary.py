@@ -61,6 +61,7 @@ def test_repository_has_only_the_audited_ai_transport():
         "backend/scripts/perf_e2e.py",
         "scripts/target_v3_perf_acceptance.py",
         "scripts/verify_manual_batch_rerun.py",  # Local API batch rerun verification CLI (no AI gateway calls).
+        "scripts/collect_paddle_contract_evidence.py",  # Audited read-only intranet Paddle API contract collector (Fail-Closed --allowed-hosts, no AI base scene gateway).
         "deploy/service-port.py",  # Deployment health endpoint probe.
         "scripts/doctor_diagnose.py",
     }

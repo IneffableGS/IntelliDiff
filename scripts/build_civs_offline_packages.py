@@ -97,12 +97,15 @@ DEPLOY_DOCS = (
     "DOCUMENT_AI_PERF_V2_REPORT.md",
     "DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md",
     "PADDLE_CPU_BOTTLENECK_RESEARCH.md",
+    "PADDLEOCR_VL_INTRANET_FIELD_RUNBOOK.md",
 )
 
 AUDIT_DOCS = (
     "GATE_B_EVIDENCE_AND_APPROVAL_PACKAGE.md",
     "PHASE3_V1_V2_V3_ACCEPTANCE_RUNBOOK.md",
     "OFFLINE_DEPENDENCIES_MANIFEST.json",
+    "PADDLEOCR_VL_INDEPENDENT_AUDIT_AND_REMEDIATION_REPORT.md",
+    "PADDLEOCR_VL_INTRANET_ACCEPTANCE_RECORD_TEMPLATE.md",
 )
 
 RUNTIME_SCRIPTS = (
@@ -116,8 +119,16 @@ RUNTIME_SCRIPTS = (
     "target_v3_perf_acceptance.py",
     "verify_manual_batch_rerun.py",
     "verify_document_ai_intranet.py",
-    "benchmark_document_ai_v2.py",
+    "verify_intranet_linux_mysql.py",
+    "collect_paddle_contract_evidence.py",
     "profile_paddle_cpu_bottleneck.sh",
+)
+
+# Verified via AST import graph: `backend/app/services/document_ai/evaluation` has ZERO
+# online `app.*` callers (only offline research/ablation CLIs). `strategy/` is RETAINED
+# because `roi_renderer.py` & `router_v2.py` -> `insurance_domain.py` -> `page_router.py`.
+RUNTIME_EXCLUDED_APP_SUBPATHS = (
+    "services/document_ai/evaluation",
 )
 
 
@@ -229,6 +240,11 @@ def _stage_common_runtime(src_root: pathlib.Path, dist_src: pathlib.Path, stage_
             stage_dir / "backend" / directory,
             ignore_names={"__pycache__", ".env"},
         )
+    # DEF-06: Exclude verified non-runtime research/evaluation packages from formal offline runtime bundles
+    for rel_sub in RUNTIME_EXCLUDED_APP_SUBPATHS:
+        excl_path = stage_dir / "backend" / "app" / rel_sub
+        if excl_path.exists():
+            shutil.rmtree(excl_path)
     for filename in ("pyproject.toml", "alembic.ini"):
         shutil.copy2(src_root / "backend" / filename, stage_dir / "backend" / filename)
 
@@ -257,7 +273,7 @@ def _stage_common_runtime(src_root: pathlib.Path, dist_src: pathlib.Path, stage_
     shutil.copy2(src_root / "start.sh", stage_dir / "start.sh")
     shutil.copy2(src_root / ".env.example", stage_dir / ".env.example")
 
-    for sh in [stage_dir / "start.sh", *stage_dir.glob("deploy/*.sh")]:
+    for sh in [stage_dir / "start.sh", *stage_dir.glob("deploy/*.sh"), *stage_dir.glob("scripts/*.sh")]:
         if sh.is_file():
             _to_lf(sh)
 
@@ -345,6 +361,12 @@ def _run_release_quality_gate(src_root: pathlib.Path, *, skip_build: bool, full_
             "tests/test_track_o1_deploy_and_s3.py",
             "tests/test_track_s1_rbac_and_sessions.py",
             "tests/test_track_t1_openapi_and_e2e_contract.py",
+            "tests/test_document_ai_integration.py",
+            "tests/test_document_ai_phase2.py",
+            "tests/test_document_ai_phase2_final.py",
+            "tests/test_document_ai_perf_v2.py",
+            "tests/test_document_ai_intranet_cli.py",
+            "tests/test_document_ai_audit_remediation.py",
             "tests/test_compare_platform_api.py",
             "tests/test_compare_engines_phase2_3.py",
             "tests/test_multi_format_accuracy_and_security.py",

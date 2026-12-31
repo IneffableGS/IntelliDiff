@@ -24,7 +24,11 @@ from app.services.document_ai.budget_telemetry import (
 from app.services.document_ai.circuit_breaker import CircuitBreaker
 from app.services.document_ai.config import DocumentAIConfig
 from app.services.document_ai.limiter import LimiterRejection, SingleFlightConcurrencyLimiter
-from app.services.document_ai.normalizer import SchemaValidationError, normalize_paddle_response
+from app.services.document_ai.normalizer import (
+    SchemaValidationError,
+    is_page_evidence_empty,
+    normalize_paddle_response,
+)
 from app.services.document_ai.paddle_client import PaddleDocumentAIProvider, PaddleTransportError
 from app.services.document_ai.persistent_cache import (
     NORMALIZER_PROTOCOL_VERSION,
@@ -316,6 +320,7 @@ class DocumentAIService:
         request: DocumentAIRequest,
         *,
         is_sync_interactive: bool = True,
+        timeout_override_seconds: float | None = None,
     ) -> DocumentAIResult:
         mode = self._config.effective_mode
         contract_ok, contract_reason = self._config.contract_verification_status()
@@ -331,12 +336,20 @@ class DocumentAIService:
             pages: list[Any] | None = None,
             remote_invoked: bool = False,
             remote_state: str = "not_invoked",
+            extra_metadata: dict[str, Any] | None = None,
         ) -> DocumentAIResult:
             safe_reason = redact_document_ai_text(
                 reason,
                 secrets=(self._config.auth_token,),
                 max_chars=300,
             )
+            meta = {
+                "contractReason": contract_reason,
+                "remoteInvoked": remote_invoked,
+                "remoteExecutionState": remote_state,
+            }
+            if extra_metadata:
+                meta.update(extra_metadata)
             res = DocumentAIResult(
                 status=status,
                 mode=mode,
@@ -355,11 +368,7 @@ class DocumentAIService:
                 degrade_reason=status.value if status in DEGRADED_STATUSES else "",
                 error_message=safe_reason,
                 contract_verified=contract_ok,
-                metadata={
-                    "contractReason": contract_reason,
-                    "remoteInvoked": remote_invoked,
-                    "remoteExecutionState": remote_state,
-                },
+                metadata=meta,
             )
             self._record_metrics(res, task_id=request.task_id)
             return res
@@ -480,6 +489,8 @@ class DocumentAIService:
             request.profile,
             diagnostic_long_run=bool(request.diagnostic_long_run),
         )
+        if timeout_override_seconds is not None and timeout_override_seconds > 0:
+            inf_timeout = min(inf_timeout, max(0.5, float(timeout_override_seconds)))
 
         # Cross-task & cross-process Single-Flight coalescing (P0-5)
         sf_claim = None
@@ -574,158 +585,224 @@ class DocumentAIService:
                     error_message=err,
                 )
 
-        allowed, cb_state = self._cb.allow_request()
-        if not allowed:
-            _finish_sf(False, err=f"circuit_{cb_state}")
-            return _make_degraded(
-                DocumentAIStatus.CIRCUIT_OPEN,
-                f"Document AI 熔断器处于 {cb_state} 状态，已快速降级至确定性引擎",
-            )
-
-        t0 = self._clock()
-        t_net_start = t0
-        remote_invoked = False
+        # DEF-02: Guaranteed Single-Flight leader lease release on EVERY return or exception path
         try:
-            with self._limiter.acquire(
-                request_id=req_id,
+            allowed, cb_state = self._cb.allow_request()
+            if not allowed:
+                _finish_sf(False, err=f"circuit_{cb_state}")
+                return _make_degraded(
+                    DocumentAIStatus.CIRCUIT_OPEN,
+                    f"Document AI 熔断器处于 {cb_state} 状态，已快速降级至确定性引擎",
+                )
+
+            t0 = self._clock()
+            t_net_start = t0
+            remote_invoked = False
+            try:
+                with self._limiter.acquire(
+                    request_id=req_id,
+                    profile=request.profile.value,
+                    inference_timeout_seconds=inf_timeout,
+                ):
+                    t_net_start = self._clock()
+                    stage_timings["queueWaitMs"] = round(max(0.0, (t_net_start - t0) * 1000.0), 2)
+                    remote_invoked = True
+                    try:
+                        raw_response = self._provider.parse_page(request, timeout_seconds=inf_timeout)
+                    except PaddleTransportError as exc:
+                        if exc.remote_state_uncertain:
+                            self._limiter.mark_remote_busy_uncertain(
+                                request_id=req_id,
+                                reason=str(exc),
+                            )
+                        raise
+                    t_net_end = self._clock()
+                    total_call_ms = max(0.0, (t_net_end - t_net_start) * 1000.0)
+                    build_ms = float(getattr(self._provider, "last_request_build_ms", 0.0) or 0.0)
+                    stage_timings["requestBuildMs"] = round(min(total_call_ms, build_ms), 2)
+                    stage_timings["networkApiMs"] = round(max(0.0, total_call_ms - stage_timings["requestBuildMs"]), 2)
+            except LimiterRejection as exc:
+                elapsed_ms = (self._clock() - t0) * 1000.0
+                _finish_sf(False, remote_uncertain=(exc.code == "server_busy"), err=exc.message)
+                status_map = {
+                    "queue_full": DocumentAIStatus.QUEUE_FULL,
+                    "queue_timeout": DocumentAIStatus.AI_TIMEOUT,
+                    "server_busy": DocumentAIStatus.SERVER_BUSY,
+                    "state_store_error": DocumentAIStatus.STATE_STORE_ERROR,
+                }
+                return _make_degraded(
+                    status_map.get(exc.code, DocumentAIStatus.QUEUE_FULL),
+                    exc.message,
+                    elapsed_ms=elapsed_ms,
+                    remote_invoked=False,
+                    remote_state="not_invoked",
+                )
+            except PaddleTransportError as exc:
+                elapsed_ms = (self._clock() - t0) * 1000.0
+                _finish_sf(False, remote_uncertain=exc.remote_state_uncertain, err=str(exc))
+                phase = getattr(exc, "error_phase", "unknown")
+                extra_meta: dict[str, Any] = {"errorPhase": phase}
+                if exc.status_code is not None:
+                    extra_meta["httpStatusCode"] = exc.status_code
+                if exc.retry_after_seconds is not None:
+                    extra_meta["retryAfterSeconds"] = exc.retry_after_seconds
+                rem_st = "uncertain_after_timeout" if exc.remote_state_uncertain else "failed_known"
+                # Pre-send URL validation errors did not actually invoke remote HTTP
+                actually_invoked = remote_invoked and phase != "url_validation"
+                if exc.is_timeout:
+                    self._cb.record_failure(f"timeout:{exc}")
+                    return _make_degraded(
+                        DocumentAIStatus.AI_TIMEOUT,
+                        str(exc),
+                        elapsed_ms=elapsed_ms,
+                        remote_invoked=actually_invoked,
+                        remote_state=rem_st,
+                        extra_metadata=extra_meta,
+                    )
+                if exc.status_code == 404:
+                    self._cb.record_failure(f"profile_mismatch_404:{exc}")
+                    return _make_degraded(
+                        DocumentAIStatus.PROFILE_MISMATCH,
+                        str(exc),
+                        elapsed_ms=elapsed_ms,
+                        remote_invoked=actually_invoked,
+                        remote_state=rem_st,
+                        extra_metadata=extra_meta,
+                    )
+                # DEF-10: HTTP 429 is remote rate-limit / server busy (advisory Retry-After only, NO auto-retry)
+                if exc.status_code == 429:
+                    return _make_degraded(
+                        DocumentAIStatus.SERVER_BUSY,
+                        str(exc),
+                        elapsed_ms=elapsed_ms,
+                        remote_invoked=actually_invoked,
+                        remote_state=rem_st,
+                        extra_metadata=extra_meta,
+                    )
+                # DEF-10: Per-request client errors (HTTP 400/422) MUST NOT trip the global circuit breaker
+                if exc.status_code in {400, 422}:
+                    return _make_degraded(
+                        DocumentAIStatus.INPUT_REJECTED,
+                        str(exc),
+                        elapsed_ms=elapsed_ms,
+                        remote_invoked=actually_invoked,
+                        remote_state=rem_st,
+                        extra_metadata=extra_meta,
+                    )
+                self._cb.record_failure(str(exc))
+                return _make_degraded(
+                    DocumentAIStatus.AI_UNAVAILABLE,
+                    str(exc),
+                    elapsed_ms=elapsed_ms,
+                    remote_invoked=actually_invoked,
+                    remote_state=rem_st,
+                    extra_metadata=extra_meta,
+                )
+            except Exception as exc:  # noqa: BLE001
+                elapsed_ms = (self._clock() - t0) * 1000.0
+                _finish_sf(False, remote_uncertain=False, err=f"{type(exc).__name__}:{exc}")
+                self._cb.record_failure(f"{type(exc).__name__}:{exc}")
+                return _make_degraded(
+                    DocumentAIStatus.AI_UNAVAILABLE,
+                    f"调用异常（{type(exc).__name__}）：{exc}",
+                    elapsed_ms=elapsed_ms,
+                    remote_invoked=remote_invoked,
+                    remote_state="failed_known",
+                )
+
+            t_proc_start = self._clock()
+            server_telemetry = extract_server_telemetry_if_present(raw_response)
+
+            try:
+                pages, is_partial, partial_reason = normalize_paddle_response(
+                    raw_response,
+                    profile=request.profile,
+                    base_page_no=request.page_no,
+                    expected_pages=request.expected_pages,
+                )
+            except (SchemaValidationError, ValueError, TypeError) as exc:
+                # DEF-01, DEF-02, DEF-10: Controlled degradation with accurate remote_invoked=True telemetry
+                elapsed_ms = (self._clock() - t0) * 1000.0
+                _finish_sf(False, err=str(exc))
+                self._cb.record_failure(f"schema:{exc}")
+                return _make_degraded(
+                    DocumentAIStatus.AI_UNAVAILABLE,
+                    str(exc),
+                    elapsed_ms=elapsed_ms,
+                    remote_invoked=True,
+                    remote_state="completed",
+                    extra_metadata={"errorPhase": "response_schema_validation"},
+                )
+
+            stage_timings["responseProcessMs"] = round(max(0.0, (self._clock() - t_proc_start) * 1000.0), 2)
+            elapsed_ms = (self._clock() - t0) * 1000.0
+
+            if is_partial:
+                # NEVER cache partial/truncated outputs!
+                _finish_sf(False, err=partial_reason)
+                self._cb.record_failure(f"partial:{partial_reason}")
+                return _make_degraded(
+                    DocumentAIStatus.AI_PARTIAL,
+                    partial_reason,
+                    elapsed_ms=elapsed_ms,
+                    pages=pages,
+                    remote_invoked=True,
+                    remote_state="completed",
+                )
+
+            empty_parse = is_page_evidence_empty(pages)
+            self._cb.record_success()
+            self._telemetry.record_remote_latency(
                 profile=request.profile.value,
-                inference_timeout_seconds=inf_timeout,
-            ):
-                t_net_start = self._clock()
-                stage_timings["queueWaitMs"] = round(max(0.0, (t_net_start - t0) * 1000.0), 2)
-                remote_invoked = True
-                try:
-                    raw_response = self._provider.parse_page(request, timeout_seconds=inf_timeout)
-                except PaddleTransportError as exc:
-                    if exc.remote_state_uncertain:
-                        self._limiter.mark_remote_busy_uncertain(
-                            request_id=req_id,
-                            reason=str(exc),
-                        )
-                    raise
-                t_net_end = self._clock()
-                total_call_ms = max(0.0, (t_net_end - t_net_start) * 1000.0)
-                build_ms = float(getattr(self._provider, "last_request_build_ms", 0.0) or 0.0)
-                stage_timings["requestBuildMs"] = round(min(total_call_ms, build_ms), 2)
-                stage_timings["networkApiMs"] = round(max(0.0, total_call_ms - stage_timings["requestBuildMs"]), 2)
-        except LimiterRejection as exc:
-            elapsed_ms = (self._clock() - t0) * 1000.0
-            _finish_sf(False, remote_uncertain=(exc.code == "server_busy"), err=exc.message)
-            status_map = {
-                "queue_full": DocumentAIStatus.QUEUE_FULL,
-                "queue_timeout": DocumentAIStatus.AI_TIMEOUT,
-                "server_busy": DocumentAIStatus.SERVER_BUSY,
-                "state_store_error": DocumentAIStatus.STATE_STORE_ERROR,
-            }
-            return _make_degraded(
-                status_map.get(exc.code, DocumentAIStatus.QUEUE_FULL),
-                exc.message,
-                elapsed_ms=elapsed_ms,
-                remote_invoked=False,
-                remote_state="not_invoked",
+                is_full_page=(request.coverage_scope == "full_page"),
+                elapsed_ms=stage_timings["networkApiMs"] or elapsed_ms,
             )
-        except PaddleTransportError as exc:
-            elapsed_ms = (self._clock() - t0) * 1000.0
-            _finish_sf(False, remote_uncertain=exc.remote_state_uncertain, err=str(exc))
-            rem_st = "uncertain_after_timeout" if exc.remote_state_uncertain else "failed_known"
-            if exc.is_timeout:
-                self._cb.record_failure(f"timeout:{exc}")
-                return _make_degraded(DocumentAIStatus.AI_TIMEOUT, str(exc), elapsed_ms=elapsed_ms, remote_invoked=remote_invoked, remote_state=rem_st)
-            if exc.status_code == 404:
-                self._cb.record_failure(f"profile_mismatch_404:{exc}")
-                return _make_degraded(DocumentAIStatus.PROFILE_MISMATCH, str(exc), elapsed_ms=elapsed_ms, remote_invoked=remote_invoked, remote_state=rem_st)
-            self._cb.record_failure(str(exc))
-            return _make_degraded(DocumentAIStatus.AI_UNAVAILABLE, str(exc), elapsed_ms=elapsed_ms, remote_invoked=remote_invoked, remote_state=rem_st)
-        except Exception as exc:  # noqa: BLE001
-            elapsed_ms = (self._clock() - t0) * 1000.0
-            _finish_sf(False, remote_uncertain=False, err=f"{type(exc).__name__}:{exc}")
-            self._cb.record_failure(f"{type(exc).__name__}:{exc}")
-            return _make_degraded(
-                DocumentAIStatus.AI_UNAVAILABLE,
-                f"调用异常（{type(exc).__name__}）：{exc}",
-                elapsed_ms=elapsed_ms,
-                remote_invoked=remote_invoked,
-                remote_state="failed_known",
-            )
+            # DEF-01 & DEF-10: Never persist empty parse evidence into long-term L1/L2 cache
+            if self._config.cache_enabled and content_sha and not empty_parse:
+                self._cache.put(
+                    cache_key,
+                    pages=pages,
+                    observed_elapsed_ms=stage_timings["networkApiMs"] or elapsed_ms,
+                    is_complete_and_valid=True,
+                )
+            # Wake any waiting single-flight tasks AFTER L2 cache is durably populated!
+            _finish_sf(True)
 
-        t_proc_start = self._clock()
-        server_telemetry = extract_server_telemetry_if_present(raw_response)
-
-        try:
-            pages, is_partial, partial_reason = normalize_paddle_response(
-                raw_response,
-                profile=request.profile,
-                base_page_no=request.page_no,
+            res = DocumentAIResult(
+                status=DocumentAIStatus.OK,
+                mode=mode,
+                provider=self._provider.provider_name,
+                profile=request.profile.value,
+                request_id=req_id,
+                pages=pages,
                 expected_pages=request.expected_pages,
-            )
-        except SchemaValidationError as exc:
-            elapsed_ms = (self._clock() - t0) * 1000.0
-            _finish_sf(False, err=str(exc))
-            self._cb.record_failure(f"schema:{exc}")
-            return _make_degraded(DocumentAIStatus.AI_UNAVAILABLE, str(exc), elapsed_ms=elapsed_ms)
-
-        stage_timings["responseProcessMs"] = round(max(0.0, (self._clock() - t_proc_start) * 1000.0), 2)
-        elapsed_ms = (self._clock() - t0) * 1000.0
-
-        if is_partial:
-            # NEVER cache partial/truncated outputs!
-            _finish_sf(False, err=partial_reason)
-            self._cb.record_failure(f"partial:{partial_reason}")
-            return _make_degraded(
-                DocumentAIStatus.AI_PARTIAL,
-                partial_reason,
+                received_pages=len(pages),
+                model_version=self._config.model_version,
+                content_sha256=content_sha,
+                config_hash=cfg_hash,
                 elapsed_ms=elapsed_ms,
-                pages=pages,
-                remote_invoked=True,
-                remote_state="completed",
+                cache_hit=False,
+                cache_tier="none",
+                coalesced=False,
+                degraded=False,
+                contract_verified=contract_ok,
+                stage_timings_ms=stage_timings,
+                server_telemetry=server_telemetry,
+                metadata={
+                    "contractReason": contract_reason,
+                    "cacheKeyDigest": cache_key.digest[:16],
+                    "coverageScope": request.coverage_scope,
+                    "remoteInvoked": True,
+                    "remoteExecutionState": "completed",
+                    "emptyParseResult": empty_parse,
+                    "cacheSkippedReason": "empty_parse_evidence_not_cached" if empty_parse else "",
+                },
             )
-
-        self._cb.record_success()
-        self._telemetry.record_remote_latency(
-            profile=request.profile.value,
-            is_full_page=(request.coverage_scope == "full_page"),
-            elapsed_ms=stage_timings["networkApiMs"] or elapsed_ms,
-        )
-        if self._config.cache_enabled and content_sha:
-            self._cache.put(
-                cache_key,
-                pages=pages,
-                observed_elapsed_ms=stage_timings["networkApiMs"] or elapsed_ms,
-                is_complete_and_valid=True,
-            )
-        # Wake any waiting single-flight tasks AFTER L2 cache is durably populated!
-        _finish_sf(True)
-
-        res = DocumentAIResult(
-            status=DocumentAIStatus.OK,
-            mode=mode,
-            provider=self._provider.provider_name,
-            profile=request.profile.value,
-            request_id=req_id,
-            pages=pages,
-            expected_pages=request.expected_pages,
-            received_pages=len(pages),
-            model_version=self._config.model_version,
-            content_sha256=content_sha,
-            config_hash=cfg_hash,
-            elapsed_ms=elapsed_ms,
-            cache_hit=False,
-            cache_tier="none",
-            coalesced=False,
-            degraded=False,
-            contract_verified=contract_ok,
-            stage_timings_ms=stage_timings,
-            server_telemetry=server_telemetry,
-            metadata={
-                "contractReason": contract_reason,
-                "cacheKeyDigest": cache_key.digest[:16],
-                "coverageScope": request.coverage_scope,
-                "remoteInvoked": True,
-                "remoteExecutionState": "completed",
-            },
-        )
-        self._record_metrics(res, task_id=request.task_id)
-        return res
+            self._record_metrics(res, task_id=request.task_id)
+            return res
+        finally:
+            if not leader_finished:
+                _finish_sf(False, remote_uncertain=False, err="aborted_unexpectedly")
 
     def apply_document_ai_overlay(
         self,

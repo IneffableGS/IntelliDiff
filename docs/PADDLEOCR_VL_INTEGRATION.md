@@ -1,8 +1,8 @@
 # IntelliDiff × PaddleOCR-VL-1.8 / PP-OCRv5 离线集成与运维手册（主干 `v1.0.0-docai-off-rc1` · 默认关闭）
 
-> **适用环境**：银河麒麟 V10（4C8G 纯 CPU 离线部署）+ IntelliDiff 原生离线压缩包部署（标准目录 `/idiff` / 服务 `idiff.service`；非 root 业务账号目录 `/home/ruiapp/idiff`；兼容存量未迁移 `/civs` / `civs.service`）  
-> **安全与核心红线**：`backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**；默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`；确定性 PDF 引擎为唯一权威裁决源。  
-> **版本与验收边界**：本适配层已通过 PR #7 正式合入 `main`（Tag：`v1.0.0-docai-off-rc1`），但**代码合入主干不等同于生产模型可用**；Phase 4 智能核验策略与无泄漏评估工具包独立封存于 `feat/phase4a-intelligent-verification-eval`（Tag：`phase4-final-eval-20261225`），不混入 `/idiff/backend/app`。真实内网 Paddle 接口契约、推理耗时、识别精度、实机 MySQL 并发及 Linux POSIX 文件锁/服务用户权限（`IV-01 ~ IV-07`）仍为 **`DEFERRED`**，未通过内网真机签字验收前严禁开启生产模型调用或 `ASSIST` 模式。
+> **适用环境**：银河麒麟 V10（纯 CPU 离线部署；`10.154.0.54` 历史记录存在 4C8G 与 8C16G 口径冲突，**实际硬件规格须在现场以只读命令核实**）+ IntelliDiff 原生离线压缩包部署（`10.154.0.73`；标准目录 `/idiff` / 服务 `idiff.service`；非 root 业务账号目录 `/home/ruiapp/idiff`；兼容存量未迁移 `/civs` / `civs.service`）  
+> **安全与核心红线**：`backend/app/services/pdf_compare/*`、`backend/app/services/execution_governance.py` 与 `backend/tests/ground_truth/baseline/*` 保持 **0 字节修改**；生产默认 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_MAX_CONCURRENCY=1`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`；确定性 PDF 引擎为唯一权威裁决源。  
+> **版本、打包边界与契约门禁**：Document AI 适配层与 V2 策略模块（含在线依赖 `strategy/`）已合入 `main`（`eb2adea`），并在独立修复分支完成 `DEF-01 ~ DEF-12` 缺陷收敛；**离线正式运行包默认排除 `backend/app/services/document_ai/evaluation/` 纯研究评估目录**（仅保留于 Git 源码仓与独立评估包，不混入 `/idiff/backend/app`），同时完整保留在线依赖的 `strategy/`、`router_v2.py` 与内网实机验收/取证脚本。真实 `10.154.0.54` Paddle 服务端接口契约当前仍为 **`API_CONTRACT_SOURCE_INCOMPLETE`（`API_CONTRACT_VERIFIED=BLOCKED`）**，真实网络、模型推理耗时/精度、MySQL 并发与 Linux POSIX 锁（`IV-01 ~ IV-14`）均为 **`DEFERRED`**，未通过内网真机签字验收前严禁开启生产模型调用或 `ASSIST` 模式。
 
 ---
 
@@ -83,26 +83,54 @@ PY
 python3 scripts/build_idiff_offline_packages.py
 ```
 
-### 3. 内网真机契约、Linux 锁与 MySQL 并发验收（内网测试环境执行）
+### 3. 内网真机契约取证、Linux 锁与 MySQL 并发验收（内网测试环境执行）
 ```bash
+# 3.0 【前置必须】真实 Paddle 服务端只读契约与宿主机规格取证（零推理，先在模型机/测试机执行）
+/idiff/backend/.venv/bin/python /idiff/scripts/collect_paddle_contract_evidence.py \
+  --base-url "http://10.154.0.54:<待确认端口>" \
+  --allowed-hosts "10.154.0.54" \
+  --out /tmp/paddle_contract_evidence.json
+
 # 3.1 使用非敏感合成样本完成 PP-OCRv5 轻量化验收并生成契约指纹
 /idiff/backend/.venv/bin/python /idiff/scripts/verify_document_ai_intranet.py \
-  --base-url http://APPROVED_MODEL_IP:8080 \
-  --allowed-hosts APPROVED_MODEL_IP \
+  --base-url "http://10.154.0.54:<待确认端口>" \
+  --allowed-hosts 10.154.0.54 \
   --profile lightweight \
   --image /path/to/synthetic_sample.png \
   --timeout 30 --repeat 2 \
-  --record-id INTRANET-ACCEPT-20261225-01 \
+  --record-id INTRANET-ACCEPT-20261229-01 \
   --out /tmp/document_ai_acceptance.json
 
-# 3.2 Linux POSIX fcntl.flock、0700 目录权限与多进程队列验收（在目标麒麟机隔离目录运行）
-/idiff/backend/.venv/bin/python -m pytest \
-  /idiff/backend/tests/test_document_ai_phase2.py \
-  /idiff/backend/tests/test_document_ai_phase2_final.py -v
+# 3.2 Linux POSIX fcntl.flock、0700 目录权限与真实 MySQL 并发事务验收（已纳入离线包 scripts/）
+/idiff/backend/.venv/bin/python /idiff/scripts/verify_intranet_linux_mysql.py \
+  --test-mysql-url "<TEST_MYSQL_URL>"
 ```
 > 若需验收 PaddleOCR-VL-1.8 档位，请将 `--profile vl --timeout 1800` 与模型机 `ACTIVE_PROFILE=vl` 对齐后单独记录冷/热耗时与内存峰值；未完成真实样本精度与耗时验收前，禁止开启 `DOCUMENT_AI_MODE=assist` 或 `DOCUMENT_AI_VL_ALLOWED_IN_SYNC=true`。
 
-### 4. 配置级与版本级回滚
+### 4. 内网受控测试配置模板（严禁作为生产默认值）
+生产 `.env` 必须保持 `DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_MAX_CONCURRENCY=1`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`、`DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false`。  
+仅在完成 `3.0` 契约取证并经授权进入内网测试窗口时，可在隔离测试实例临时配置如下参数（`<待确认端口>` 与鉴权头须以实机取证结果为准，严禁盲抄 `8080`）：
+```dotenv
+DOCUMENT_AI_ENABLED=true
+DOCUMENT_AI_MODE=shadow
+DOCUMENT_AI_BASE_URL=http://10.154.0.54:<待确认端口>
+DOCUMENT_AI_ALLOWED_HOSTS=10.154.0.54
+DOCUMENT_AI_BYPASS_PROXY=true
+DOCUMENT_AI_MAX_CONCURRENCY=1
+DOCUMENT_AI_CONNECT_TIMEOUT_SEC=5
+DOCUMENT_AI_WRITE_TIMEOUT_SEC=30
+DOCUMENT_AI_POOL_TIMEOUT_SEC=10
+DOCUMENT_AI_SYNC_TOTAL_BUDGET_SEC=45
+DOCUMENT_AI_BATCH_ALLOWED=false
+DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false
+DOCUMENT_AI_AUTO_TRIGGER_ON_PDF_COMPLETE=false
+```
+> **安全红线与能力边界**：
+> - `DOCUMENT_AI_ALLOWED_HOSTS` 为空时强制 **Fail-Closed** 拒绝一切出站探活与推理（`DEF-04` P0），并执行 DNS 解析校验与解析 IP 绑定以防 DNS Rebinding。
+> - `DOCUMENT_AI_MAX_CONCURRENCY > 1` 在当前版本会显式降级为 `1` 并记录告警（`DEF-07`）；未来如需在 8C16G+ 环境开放多并发，须先完成真实单/多并发容量基准测试并引入多槽位租约池与独立单槽 `remoteBusyUncertain` 隔离后再经审批实施。
+> - 表格解析结果当前透出 `Markdown 原文` 与 `HTML 原文`，`TableBlock.rows` 结构化单元格矩阵在真实 Paddle 表格契约核实前保持为空并已在前端如实声明（`DEF-12`）。
+
+### 5. 配置级与版本级回滚
 - **配置级即时回滚（秒级）**：在 `/idiff/.env`（或 `/home/ruiapp/idiff/.env` / `/civs/.env`）中设置 `DOCUMENT_AI_ENABLED=false` 与 `DOCUMENT_AI_MODE=off`，重启 `idiff.service`（或执行 `bash deploy/offline-nohup.sh restart`），外部调用立即归零。
 - **V2 性能优化策略回退（保留 V1 安全治理）**：设置 `DOCUMENT_AI_PERF_OPT_ENABLED=false` 并重启服务即可回退至上一版整页双侧策略，同时保持单并发、跨进程状态锁、远端忙碌保护与 RBAC 有效。详见 [`docs/DOCUMENT_AI_PERF_V2_REPORT.md`](DOCUMENT_AI_PERF_V2_REPORT.md)。
 - **版本级回滚**：执行 `bash deploy/offline-rollback.sh <STAMP>` 恢复升级前运行文件，`.data/document_ai/` 状态目录与数据库现有记录均不受破坏性影响。

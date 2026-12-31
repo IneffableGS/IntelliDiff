@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sys
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from app.services.document_ai.protocol import DocumentAIMode, DocumentAIProfile
+
+logger = logging.getLogger(__name__)
 
 CONTRACT_SCHEMA_VERSION = "paddlex-serving-v2"
 FIELD_MAPPING_VERSION = "intellidiff-docai-map-v1"
@@ -215,14 +218,24 @@ class DocumentAIConfig:
     ca_bundle: str = ""
     bypass_proxy: bool = True
 
+    connect_timeout_seconds: float = 5.0
+    write_timeout_seconds: float = 30.0
+    pool_timeout_seconds: float = 10.0
     health_timeout_seconds: float = 5.0
     health_probe_min_interval_seconds: float = 3.0
     queue_timeout_seconds: float = 10.0
     lightweight_timeout_seconds: float = 30.0
     vl_timeout_seconds: float = 180.0
+    # DEPRECATED (DEF-09): Retained solely for constructor compatibility. Timeout protection uses
+    # Fail-Closed `remoteBusyUncertain` + audited admin `ack-idle`, never fixed-time auto-unlock.
     post_timeout_cooldown_seconds: float = 45.0
+    deprecated_config_warnings: tuple[str, ...] = ()
 
+    # DEF-07: Production concurrency is strictly capped at 1 until real capacity validation completes.
     max_concurrency: int = 1
+    requested_max_concurrency: int = 1
+    concurrency_clamped_warning: str = ""
+    sync_total_budget_seconds: float = 45.0
     queue_maxsize: int = 4
     state_file_path: str = ""
     lock_file_path: str = ""
@@ -266,6 +279,18 @@ class DocumentAIConfig:
     contract_verified_record_id: str = ""
     contract_verified_fingerprint: str = ""
     contract_verified_at: str = ""
+
+    def __post_init__(self) -> None:
+        req_c = max(1, int(self.requested_max_concurrency if self.requested_max_concurrency > 1 else self.max_concurrency))
+        if int(self.max_concurrency) > 1:
+            object.__setattr__(self, "requested_max_concurrency", req_c)
+            object.__setattr__(self, "max_concurrency", 1)
+            msg = (
+                f"DOCUMENT_AI_MAX_CONCURRENCY={req_c} 已按单并发治理策略显式降级为 1"
+                "（真实内网容量验收完成前禁止开放 >1 并发推理）"
+            )
+            object.__setattr__(self, "concurrency_clamped_warning", msg)
+            logger.warning(msg)
 
     @property
     def resolved_state_file_path(self) -> str:
@@ -367,6 +392,13 @@ class DocumentAIConfig:
             "vlAllowedInSync": self.vl_allowed_in_sync,
             "autoTriggerOnPdfComplete": self.auto_trigger_on_pdf_complete,
             "maxConcurrency": self.max_concurrency,
+            "requestedMaxConcurrency": self.requested_max_concurrency,
+            "concurrencyClampedWarning": self.concurrency_clamped_warning,
+            "deprecatedConfigWarnings": list(self.deprecated_config_warnings),
+            "connectTimeoutSeconds": self.connect_timeout_seconds,
+            "writeTimeoutSeconds": self.write_timeout_seconds,
+            "poolTimeoutSeconds": self.pool_timeout_seconds,
+            "syncTotalBudgetSeconds": self.sync_total_budget_seconds,
             "queueMaxsize": self.queue_maxsize,
             "maxPagesPerTask": self.max_pages_per_task,
             "maxImagePixels": self.max_image_pixels,
@@ -430,6 +462,15 @@ class DocumentAIConfig:
         mode = _parse_mode(src.get("DOCUMENT_AI_MODE"), enabled=enabled)
         profile = _parse_profile(src.get("DOCUMENT_AI_PROFILE"))
         base_url = str(src.get("DOCUMENT_AI_BASE_URL") or "").strip().rstrip("/")
+        raw_mc = _parse_int(src.get("DOCUMENT_AI_MAX_CONCURRENCY"), 1, lo=1, hi=16)
+        dep_warnings: list[str] = []
+        if str(src.get("DOCUMENT_AI_POST_TIMEOUT_COOLDOWN_SEC") or "").strip():
+            w = (
+                "DOCUMENT_AI_POST_TIMEOUT_COOLDOWN_SEC 已废弃且不会自动解除远端忙碌保护（DEF-09）；"
+                "超时保护统一采用 Fail-Closed remoteBusyUncertain + 管理员 ack-idle 审计解除。"
+            )
+            dep_warnings.append(w)
+            logger.warning(w)
         return cls(
             enabled=enabled,
             mode=mode,
@@ -443,6 +484,15 @@ class DocumentAIConfig:
             verify_ssl=_parse_bool(src.get("DOCUMENT_AI_VERIFY_SSL"), default=True),
             ca_bundle=str(src.get("DOCUMENT_AI_CA_BUNDLE") or "").strip(),
             bypass_proxy=_parse_bool(src.get("DOCUMENT_AI_BYPASS_PROXY"), default=True),
+            connect_timeout_seconds=_parse_float(
+                src.get("DOCUMENT_AI_CONNECT_TIMEOUT_SEC"), 5.0, lo=0.5, hi=30.0
+            ),
+            write_timeout_seconds=_parse_float(
+                src.get("DOCUMENT_AI_WRITE_TIMEOUT_SEC"), 30.0, lo=1.0, hi=120.0
+            ),
+            pool_timeout_seconds=_parse_float(
+                src.get("DOCUMENT_AI_POOL_TIMEOUT_SEC"), 10.0, lo=0.5, hi=60.0
+            ),
             health_timeout_seconds=_parse_float(src.get("DOCUMENT_AI_HEALTH_TIMEOUT_SEC"), 5.0, lo=1.0, hi=30.0),
             health_probe_min_interval_seconds=_parse_float(
                 src.get("DOCUMENT_AI_HEALTH_PROBE_MIN_INTERVAL_SEC"), 3.0, lo=0.0, hi=60.0
@@ -453,9 +503,17 @@ class DocumentAIConfig:
             ),
             vl_timeout_seconds=_parse_float(src.get("DOCUMENT_AI_VL_TIMEOUT_SEC"), 180.0, lo=1.0, hi=1800.0),
             post_timeout_cooldown_seconds=_parse_float(
-                src.get("DOCUMENT_AI_POST_TIMEOUT_COOLDOWN_SEC"), 45.0, lo=0.0, hi=600.0
+                src.get("DOCUMENT_AI_POST_TIMEOUT_SEC", src.get("DOCUMENT_AI_POST_TIMEOUT_COOLDOWN_SEC")),
+                45.0,
+                lo=0.0,
+                hi=600.0,
             ),
-            max_concurrency=_parse_int(src.get("DOCUMENT_AI_MAX_CONCURRENCY"), 1, lo=1, hi=2),
+            deprecated_config_warnings=tuple(dep_warnings),
+            max_concurrency=raw_mc,
+            requested_max_concurrency=raw_mc,
+            sync_total_budget_seconds=_parse_float(
+                src.get("DOCUMENT_AI_SYNC_TOTAL_BUDGET_SEC"), 45.0, lo=5.0, hi=55.0
+            ),
             queue_maxsize=_parse_int(src.get("DOCUMENT_AI_QUEUE_MAXSIZE"), 4, lo=0, hi=32),
             state_file_path=str(src.get("DOCUMENT_AI_STATE_FILE") or "").strip(),
             lock_file_path=str(src.get("DOCUMENT_AI_LOCK_FILE") or "").strip(),

@@ -65,6 +65,7 @@ class TestDocumentAIIntegration(unittest.TestCase):
 
     def _cfg(self, **kwargs: Any) -> DocumentAIConfig:
         kwargs.setdefault("state_file_path", str(self.state_file))
+        kwargs.setdefault("allowed_hosts", ("127.0.0.1", "10.154.0.54"))
         return DocumentAIConfig(**kwargs)
 
     def test_off_mode_makes_zero_external_calls(self) -> None:

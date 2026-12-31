@@ -10,6 +10,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiJson } from '../utils/api';
+import {
+  formatDocumentAiProfileLabel as formatProfileLabel,
+  resolveDocumentAiReadiness,
+} from '../utils/documentAiReadiness';
 import type { DocumentAIDiagnosticsSnapshot } from '../types/documentAi';
 
 export interface DocumentAiStatusPanelProps {
@@ -20,11 +24,6 @@ function formatModeLabel(mode?: string): string {
   if (mode === 'assist') return 'ASSIST（受控辅助复核）';
   if (mode === 'shadow') return 'SHADOW（影子旁路）';
   return 'OFF（已关闭）';
-}
-
-function formatProfileLabel(profile?: string): string {
-  if (profile === 'vl') return 'PaddleOCR-VL-1.8（/layout-parsing）';
-  return 'PP-OCRv5 轻量档位（/ocr）';
 }
 
 export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
@@ -76,7 +75,7 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
       if (response.ok) {
         setNotice(
           data?.data?.remoteBusyUncertain
-            ? '熔断器已重置；远端忙碌保护（Fail-Closed）仍保持开启，须核验模型机空闲后单独确认。'
+            ? '熔断器已重置；远端推理状态不确定保护（Fail-Closed）仍保持开启，须核验模型服务空闲后单独确认。'
             : '熔断器已重置为 closed 状态。'
         );
         await fetchStatus(false);
@@ -163,6 +162,11 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
   const telTotals = obs?.telemetry?.totals;
   const contract = cfg?.contractVerification;
   const needsIdleAck = Boolean(limiter?.remoteBusyUncertain || limiter?.stateIntegrityError);
+  const readiness = resolveDocumentAiReadiness(cfg, health, cb, limiter);
+  const configWarnings = [
+    ...(cfg?.concurrencyClampedWarning ? [cfg.concurrencyClampedWarning] : []),
+    ...(cfg?.deprecatedConfigWarnings || []),
+  ];
 
   return (
     <section className="glass-panel rounded-none p-5 sm:p-6 space-y-5" aria-label="外部文档解析引擎诊断">
@@ -179,7 +183,13 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
             {contract?.verified ? (
               <span className="wb-badge wb-badge-success">契约已验收</span>
             ) : (
-              <span className="wb-badge wb-badge-warning">契约待内网验收</span>
+              <span className="wb-badge wb-badge-warning">真实契约待内网验证</span>
+            )}
+            {health?.reachable && health?.profileMatches === false && (
+              <span className="wb-badge wb-badge-danger">档位不匹配</span>
+            )}
+            {health?.reachable && health?.healthy && health?.profileMatches == null && (
+              <span className="wb-badge wb-badge-warning">远端档位未知</span>
             )}
           </div>
           <p className="wb-meta">
@@ -188,15 +198,17 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void fetchStatus(true)}
-            disabled={probing || loading}
-            className="wb-btn-primary h-9 px-3 text-[13px] inline-flex items-center gap-1.5"
-          >
-            {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
-            <span>{probing ? '探测中…' : '实时探活 /health'}</span>
-          </button>
+          {canAdmin && (
+            <button
+              type="button"
+              onClick={() => void fetchStatus(true)}
+              disabled={probing || loading}
+              className="wb-btn-primary h-9 px-3 text-[13px] inline-flex items-center gap-1.5"
+            >
+              {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+              <span>{probing ? '探测中…' : '实时探活 /health'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void fetchStatus(false)}
@@ -204,7 +216,7 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
             className="wb-btn-secondary h-9 px-3 text-[13px] inline-flex items-center gap-1.5"
           >
             {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>刷新</span>
+            <span>刷新状态</span>
           </button>
           {canAdmin && cb && cb.state !== 'closed' && (
             <button
@@ -242,33 +254,47 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
           {notice}
         </div>
       )}
+      {configWarnings.length > 0 && (
+        <div className="rounded-none border border-warning-line bg-warning-soft px-3.5 py-2.5 text-[12.5px] text-warning space-y-1">
+          {configWarnings.map((w, idx) => (
+            <div key={idx}>{w}</div>
+          ))}
+        </div>
+      )}
 
       {/* 4-Cell Hairline Status Grid */}
       <div className="wb-hairline-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
         <div className="wb-hairline-cell p-4 space-y-1.5">
-          <div className="wb-meta">服务连通性与档位</div>
+          <div className="wb-meta">服务可用性与档位核验</div>
           <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink-900">
-            {health?.healthy ? (
+            {readiness.tone === 'success' ? (
               <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+            ) : readiness.tone === 'danger' ? (
+              <ShieldAlert className="w-4 h-4 text-danger shrink-0" />
             ) : (
               <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
             )}
-            <span>
-              {!cfg?.enabled
-                ? '已关闭（OFF）'
-                : health?.healthy
-                  ? `在线 · ${health.latencyMs ?? 0} ms`
-                  : '未就绪 / 不可达'}
-            </span>
+            <span>{readiness.label}</span>
           </div>
           <div className="wb-meta wb-mono text-[12px] truncate" title={formatProfileLabel(cfg?.profile)}>
-            {formatProfileLabel(cfg?.profile)}
+            配置档位：{formatProfileLabel(cfg?.profile)}
           </div>
-          {health?.error && <div className="text-[12px] text-danger break-words">{health.error}</div>}
+          <div className="wb-meta text-[12px] break-words">
+            远端上报：{health?.activeProfile ? formatProfileLabel(health.activeProfile) : '未知（未返回或未探活）'}
+          </div>
+          {readiness.detail && (
+            <div
+              className={`text-[12px] break-words ${
+                readiness.tone === 'danger' ? 'text-danger' : 'text-ink-600'
+              }`}
+            >
+              {readiness.detail}
+            </div>
+          )}
         </div>
 
         <div className="wb-hairline-cell p-4 space-y-1.5">
-          <div className="wb-meta">全局并发与远端忙碌保护</div>
+          <div className="wb-meta">全局并发与远端状态保护</div>
           <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink-900">
             {needsIdleAck ? (
               <ShieldAlert className="w-4 h-4 text-danger shrink-0" />
@@ -279,8 +305,8 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
               {limiter?.stateIntegrityError
                 ? '状态文件异常（Fail-Closed）'
                 : limiter?.remoteBusyUncertain
-                  ? '远端忙碌未确认（已阻断）'
-                  : `运行中 ${limiter?.inFlight ?? 0}/${limiter?.maxConcurrency ?? 1}`}
+                  ? '远端推理状态不确定（已阻断）'
+                  : `单并发槽位 ${limiter?.inFlight ?? 0}/${limiter?.maxConcurrency ?? 1}`}
             </span>
           </div>
           <div className="wb-meta wb-mono text-[12px]">
@@ -320,14 +346,13 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
         <div className="wb-glass-well border border-danger-line p-4 space-y-3">
           <div className="space-y-1">
             <div className="text-[13.5px] font-semibold text-danger">
-              Fail-Closed 资源保护已触发：禁止向 4C8G 模型机叠加提交推理请求
+              Fail-Closed 资源保护已触发：禁止向纯 CPU 模型服务叠加提交推理请求
             </div>
             <p className="text-[12.5px] text-ink-700 break-words">
               {limiter?.stateIntegrityError || limiter?.remoteBusyReason}
             </p>
             <p className="wb-meta text-[12px]">
-              普通 /health 探活与重置熔断器均不会解除本保护。请先登录模型机执行{' '}
-              <span className="wb-mono">bash /app/paddleocr-vl/scripts/status.sh</span> 与日志核验，确认无残留推理后再由管理员提交审计确认。
+              普通 /health 探活与重置熔断器均不会解除本保护。请先在远端模型服务器核查模型进程状态与推理日志，确认无残留计算任务后再由管理员提交审计确认。
             </p>
           </div>
 
@@ -337,7 +362,7 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
                 type="text"
                 value={ackReason}
                 onChange={(e) => setAckReason(e.target.value)}
-                placeholder="空闲确认原因（至少 6 字，如：已在模型机确认超时请求已退出）"
+                placeholder="空闲确认原因（至少 6 字，如：已在模型服务器确认超时请求已结束）"
                 className="wb-input h-9 px-3 text-[12.5px]"
                 required
                 minLength={6}
@@ -347,7 +372,7 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
                   type="text"
                   value={ackEvidence}
                   onChange={(e) => setAckEvidence(e.target.value)}
-                  placeholder="核验依据（至少 8 字，如：status.sh / ps / service.log 摘要）"
+                  placeholder="核验依据（至少 8 字，如：远端进程状态与服务日志核查摘要）"
                   className="wb-input h-9 px-3 text-[12.5px] flex-1"
                   required
                   minLength={8}
