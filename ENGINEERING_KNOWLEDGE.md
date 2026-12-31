@@ -76,6 +76,7 @@
 | `EK-AI-09` | Document AI V3 基准画像 210× 图像解码瓶颈、共享信笺底图/600 DPI `ImageMask` 误判、稀疏页对比度与无框 `coreChecks` 覆盖视觉 ROI | OCR 与 AI | P1 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-AI-10` | Document AI V3.1 独立审计 12 项缺陷（执行链未接线、多数值/前导零/日期/表头单位 Decimal 漏洞、小数点微墨迹盲区、600 DPI `ImageMask` 内存瓶颈与空标签误配） | OCR 与 AI | P0 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-AI-11` | 核心 PDF 严格核验模式、解耦 600 DPI `ImageMask` 视觉主链、矢量下划线降部校准、MySQL 多副本启动误杀运行任务与跨进程取消加固 | 严格核验与取消 | P0 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
+| `EK-AI-12` | 前端「页码映射置信度不足」五处根因（共享底图污染、`>4MP` `ImageMask` 漏标、相邻页交换/不等重复页/损坏页边界）、容错微点漏检、严格三层容差与 Worker Claim Fencing | 页面映射与严核收敛 | P0 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-DEP-01` | 麒麟 V10 `pidfd_open ENOSYS`、8011 端口冲突与 `200/CHDIR` | 部署与运维 | P0 | 2026-12-11 | 是（2 轮） | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-02` | Oracle 11.2 `DPY-3010` 与离线 Thick 缺 `libnsl.so.1` / 升级错序 | 部署与运维 | P0 | 2026-12-11 | 否 | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-03` | 离线打包清单漂移、`glibc >= 2.27` 门槛与 `/civs → /idiff` 迁移坑 | 部署与运维 | P1 | 2026-12-07 | 是（3 轮） | `[已修复·待合入]` | A 级 |
@@ -510,6 +511,15 @@
 - **关联变更与文档**：`feat/pdf-strict-verification-engine`、`docs/PDF_STRICT_VERIFICATION_ENGINE_REPORT.md`、`docs/benchmarks/strict_pdf_and_cancel_local_windows.json`、`backend/tests/test_pdf_strict_verification.py`、`backend/tests/test_cross_process_cancellation.py`。
 - **验证证据与状态**：`[已修复·待内网核验]` — 后端 31 套件 `303 passed, 0 failed`（含真实 `multiprocessing.spawn` 跨进程取消实测）、前端 `123/123 PASS` + `tsc` + `vite build`、37/42 未授权核心文件零字节修改门禁通过；真实内网模型与业务精度保持 `DEFERRED`，离线包保持 `DEFERRED_BY_OWNER`。
 - **来源与可信度**：独立源码审计 + 双模 GT 测试 + 双进程实测 + 本地可复现基准 ｜ **A 级（本地代码与合成基准），内网实机 DEFERRED** ｜ v3.1+。
+
+#### `EK-AI-12` 前端「页码映射置信度不足」五处根因、容错 `>4MP` 1-bit 微点漏检、严格三层容差与 Worker Claim Fencing
+- **首次发现与演进**：2026-12-31 在 `feat/pdf-strict-verification-engine` 开展 P0 页码映射专项与严格核验收敛审计期间，通过 19 场景独立 GT 与 48 页全结构合成保单暴露并一次性根治 8 处源码级缺陷。
+- **分类 / 严重度 / 模块**：页面映射算法、双模内容安全与分布式状态一致性 ｜ **P0** ｜ `pdf_compare/{graphics,extract,match,text_diff,engine,strict_policy,strict_visual}.py`、`api/v1/{pdf_compare,compare,batch}.py`、`batch_runner.py`、`compare_platform/{cancellation,service}.py`、`RealPdfDualViewer.tsx`、`pdfCompareHelpers.ts`
+- **环境、触发条件与现象**：(1) 48 页保单中 34 页 600 DPI 1-bit `/ImageMask` 条款页因共享信笺底图 `repeatedBgXrefs` 污染 `_page_visual_hash()`/`_asset_thumb_score()` 且短页眉占 74% 权重，引发大面积假 `uncertain`（「页码映射置信度不足，需人工复核」）；(2) `graphics.py` 对 `>4MP`（含 `2400×1696` 与生产 `6066×4291`）1-bit `/ImageMask` 未标 `isImageMask`，致容错模式 96 DPI 模糊漏检小数点；(3) `match.py` 存在相邻页交换未释压（`stronger_cross` 阈值过严）、不等重数重复页打平被 `bracketed_strong` 强配、损坏页被 `_is_blank_page` 误判空白页、及 `skip_native_dhash=True` 致原生→扫描跨表示无法匹配；(4) `fusion.py` 容错逻辑曾把严格模式 `0.25–0.5pt` 字号变化降级为 `informational`；(5) `/api/v1/compare/tasks` 与三入口对非法 `documentProfile` 静默回落 `"none"`；(6) 暂停越过心跳超时的陈旧原生 worker 复苏后存在覆写已恢复 `failed` 行的理论窗口。
+- **解决方案**：(1) 6/42 受控授权纳入 `match.py`（36/42 零字节不变），全量提取非底图 `rawStreamSha256`/`isImageMask` 与稀有主体资产指纹（`DF≤2` 注入 `asset:<sha16>`），增加 F1（1-bit `ImageMask` XOR）/ F2（严格等重数重复页等价）/ F3（严格模式 Track A+B 双轨）零 AI 有界确定性回退与跨表示懒算 dHash；(2) 在 `engine.py` 接入容错 1-bit `ImageMask` 安全网（零改 `visual.py`）、三层严格容差（`0.25/1.0pt` 位置、`0.05/0.25pt` 字号）防 `fusion.py` 降级保护、高分降采样 `screened_only_downsampled` 诚实门禁与字节一致快路径规范必检；(3) 三 API 入口 `validate_document_spec_profile` 统一 `400` 拒收非法参数、批量 `strict:` 指纹隔离、`_workerClaimId` 原子 Fencing 与 `compute_line_diff` 每 256 行检查点；(4) 前端透出具体页码、候选得分与回退路径诊断。
+- **关联变更与文档**：`555492b`、`b6c52fc`、`c9f1eb4`、`6d2ce63`、`docs/PDF_STRICT_VERIFICATION_ENGINE_REPORT.md`、`backend/tests/test_page_mapping_accuracy.py`。
+- **验证证据与状态**：`[已修复·待内网核验]` — 独立干净 `git worktree` 后端 42 套件 **`432 passed, 0 failed`**（含 19 场景页码映射 GT、48 页保单 `48/48` 零歧义、`0.001..2.0pt` 与 `8.99..8.5pt` 阈值扫描、双模 1-bit `1×1..6×6px` 微点与边界行、快路径 6 场景、陈旧 worker Fencing），前端 `124/124 PASS` + `tsc` + `vite build`。
+- **来源与可信度**：独立源码审计 + 19 场景 GT + 干净 worktree 432 项全量回归 + 48 页与交错 20 轮实测基准 ｜ **A 级（本地），内网实机 DEFERRED** ｜ v3.1+。
 
 ---
 

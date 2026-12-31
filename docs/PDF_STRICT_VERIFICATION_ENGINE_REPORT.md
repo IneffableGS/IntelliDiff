@@ -1,109 +1,133 @@
-# IntelliDiff 核心 PDF 严格合同核验引擎、全分辨率确定性视觉治理与跨进程任务取消专项交付报告
+# IntelliDiff 核心 PDF 严格合同核验引擎、P0 双轨页面映射收敛、双模内容安全、全分辨率证据门禁与跨进程任务取消权威交付报告
 
-> **专项分支**：`feat/pdf-strict-verification-engine`（基于 `feat/docai-v3-profiler-precision-verification` `77be2eb4faadc198d9af5530a59945866775c618`）  
-> **核心授权范围**：42 个受保护核心文件中仅受控修改 **5 个直接相关文件**，其余 **37 / 42 文件保持字节级不变**（含 `execution_governance.py`、`visual.py`、`chrome_stripper.py`、`session.py`、`ocr_qr.py` 及全部 8 个 `ground_truth/baseline/*` 文件）  
-> **停靠状态**：`OFFLINE_PACKAGE_BUILD = DEFERRED_BY_OWNER` · `API_CONTRACT_VERIFIED = BLOCKED` · `REAL_MODEL_PERFORMANCE = DEFERRED` · `REAL_BUSINESS_ACCURACY = DEFERRED` · `PRODUCTION_READY = NO`
+> **专项分支**：`feat/pdf-strict-verification-engine`（基于 `feat/docai-v3-profiler-precision-verification` `77be2eb4faadc198d9af5530a59945866775c618`，Draft PR `#11`）  
+> **核心授权范围**：42 个受保护核心文件中仅受控修改 **6 个直接相关文件**（`routing.py`、`extract.py`、`graphics.py`、`match.py`、`text_diff.py`、`engine.py`），其余 **36 / 42 文件保持 0 字节不变**（含 `visual.py`、`fusion.py`、`execution_governance.py`、`chrome_stripper.py`、`session.py`、`ocr_qr.py` 及全部 8 个冻结 `ground_truth/baseline/*` 文件）  
+> **独立干净 Worktree 全量回归**：后端 42 套件 **`432 passed, 0 failed`**（`395 + 37`, exit 0）· 前端 **`tsc --noEmit` 0 错误、`124/124` PASS、`vite build 2.02s`**  
+> **冻结与诚实边界**：`OFFLINE_PACKAGE_BUILD = DEFERRED_BY_OWNER` · `API_CONTRACT_VERIFIED = BLOCKED` · `REAL_MODEL_PERFORMANCE = DEFERRED` · `REAL_BUSINESS_ACCURACY = DEFERRED` · `PRODUCTION_READY = NO`
 
 ---
 
-## 一、核心保护文件有限解锁审计与指纹追踪
+## 一、核心保护文件有限解锁审计与双口径指纹追踪
 
-### 1.1 修改前后指纹对照（LF 归一化 SHA-256）
+> **口径严正声明**：严格区分 **Git Blob 哈希**、**工作区原始字节 SHA-256（含 CRLF）** 与 **LF 归一化 SHA-256**，绝不将 LF 归一化哈希一致等同于原始字节一致。全部 6 个已授权修改的核心文件已重新纳入候选保护基线，其余 36/42 文件由 `backend/tests/test_document_ai_v3_acceptance_gates.py` 强制门禁锁死零修改。
 
-- **原始 42 文件聚合 SHA-256（基线 `77be2eb`）**：`1885443B97ED2631CE4687B9FCCF5E05B794538C8A9356204E1364B468890BE6`
-- **候选 42 文件聚合 SHA-256（仅 5 文件受控修改）**：`EB5FA3B806389A0B83972C2557F248C4DDC46CB8E92F808F446ED4B64B7095E7`
-- **未修改保持字节级不变**：**37 / 42**（`backend/tests/test_document_ai_v3_acceptance_gates.py` 强制门禁校验 37 个未授权文件零字节修改）
+- **原始 42 文件聚合 LF SHA-256（基线 `eb2adea` / `77be2eb`）**：`1885443B97ED2631CE4687B9FCCF5E05B794538C8A9356204E1364B468890BE6`
+- **候选 42 文件聚合原始字节 SHA-256**：`42F4B90F55960F7D3A24541656FD9436ECCBEDCAFFA5547C16A60D4A678339FF`
+- **候选 42 文件聚合 LF 归一化 SHA-256**：`F4BB992994D9D0AF2E3964526E9750077404A2DC18FE39CE335B386DE0FF38B5`
+- **未修改保持字节级不变**：**36 / 42**
 
-| 授权修改文件 | 修改前 SHA-256（前 16 位） | 修改后 SHA-256（前 16 位） | 变更规模 | 必要性与容错模式兼容性 |
+| 授权核心文件 (6/42) | Git Blob (`eb2adea` → 候选) | 原始字节 SHA-256 前 16 位（大小 B） | LF 归一化 SHA-256 前 16 位（大小 B） | 必要性与兼容性说明 |
 |---|---|---|---|---|
-| `backend/app/services/pdf_compare/routing.py` | `773208792b8d972c` (9,933 B) | `d96329990ddba23a` (10,909 B) | +25 行 | 新增 `VerificationMode(TOLERANT/STRICT)` 与 `normalize_verification_mode()`；默认 `tolerant` 完全兼容既有 `CompareMode` |
-| `backend/app/services/pdf_compare/extract.py` | `0a818c520c5c84c6` (68,483 B) | `89357e2c61d977d9` (70,658 B) | +48 行 | 提取 `pageBoxes`（`MediaBox`/`CropBox` 及显式 `TrimBox`/`BleedBox`/`ArtBox`、`/UserUnit`、有效旋转）与 `italic` 标志；不影响 `fp_v2` 与容错路径 |
-| `backend/app/services/pdf_compare/text_diff.py` | `67402413ce7c2396` (50,064 B) | `2a2e4e820a4e60b1` (54,670 B) | +163/-62 行 | 新增 `strict_mode: bool = False`（默认关闭）；严格模式下禁用 `_normalized_shift`、页脚降级、语义等价清洗、列表前缀降级与跨页重排掩盖，引入 `1.5 pt` 绝对位移、`0.25 pt` 字号、斜体及原始/归一化双轨显示差异检查 |
-| `backend/app/services/pdf_compare/graphics.py` | `00bb882c6d021d17` (112,683 B) | `57ed5748ce9da7a8` (114,905 B) | +49/-5 行 | 新增 `strict_mode: bool = False`；严格模式下 `_images_perceptually_similar` 禁用 `128–256 px` 缩略图/dHash/SSIM 放行、禁用锚点带位移掩盖并记录 `>1.5 pt` 图片位置/尺寸偏移 |
-| `backend/app/services/pdf_compare/engine.py` | `fa08757ca6c15a86` (103,641 B) | `c5aa649b86bb79e3` (111,655 B) | +197/-37 行 | 接入 `verification_mode`/`document_profile`、策略指纹、`strict_policy.py`、`strict_visual.py`；严格模式关闭 `is_layout_shift_diff` 过滤、`LAYOUT_REFLOW_PAGE_TOLERANCE=0`、禁用 `ADAPTIVE_COMPARE` 短路与 `refine_semantic_diffs` 清洗，容错模式 100% 保持原行为 |
+| `pdf_compare/routing.py` | `e90544555471` → `2f565c65618c` | `773208792b8d972c` (9,933) → `dbab0cbf09e3839e` (11,167) | `773208792b8d972c` (9,933) → `d96329990ddba23a` (10,909) | 新增 `VerificationMode(TOLERANT/STRICT)`；默认 `tolerant` 100% 兼容 |
+| `pdf_compare/extract.py` | `7d97be20a350` → `07296720d524` | `0a818c520c5c84c6` (68,483) → `255aa50ce6592f85` (74,221) | `0a818c520c5c84c6` (68,483) → `4b43aa20fd747d60` (72,362) | 提取五盒、`/UserUnit`、有效旋转、`italic`；`_page_visual_hash` 排除共享底图 `repeatedBgXrefs`；`pageFeatures["assets"]` 导出非底图主体指纹与 `chromeOnlyText` |
+| `pdf_compare/graphics.py` | `3f87ef506caf` → `db1c4fd6a43f` | `00bb882c6d021d17` (112,683) → `44f57c713e861403` (119,598) | `00bb882c6d021d17` (112,683) → `b4d6af9873c9cba0` (116,695) | 严格模式禁 128–256px 缩略图放行并报 `>1.5pt` 图位偏移；为全部图像（含 >4MP 与 ≤4MP 1-bit `/ImageMask`）补齐 `rawStreamSha256` 与 `isImageMask` |
+| `pdf_compare/match.py` | `99bbab6dc3d5` → `1cd3ccd91a98` | `b12e6bf9f81e638a` (77,015) → `a6065ae8207a5743` (109,061) | `b12e6bf9f81e638a` (77,015) → `07c7fb81d87721c8` (106,692) | **本轮新增有限授权**：非底图稀有主体资产指纹（`DF≤2`）、光栅条款页降权页眉、跨表示懒算 dHash、相邻页交换唯一锚点释放、防不等重数重复页强配、损坏页禁判空白页、F1/F2/F3 零 AI 有界确定性消歧与严格双轨（Track A + Track B） |
+| `pdf_compare/text_diff.py` | `49a28ae8319a` → `6e948016abaf` | `67402413ce7c2396` (50,064) → `729b1a90ec6434e0` (59,283) | `67402413ce7c2396` (50,064) → `4d3be1ccede48d9d` (57,904) | 严格三层容差（位置 `0.25pt` 检出 / `1.0pt` 中危；字号 `0.05pt` 检出 / `0.25pt` 中危）、斜体、原始/归一化双轨；`uncertain`/`unreadable` 携带 `topCandidates`/`fallbackAttempted`/`mappingStatus` |
+| `pdf_compare/engine.py` | `d4b888cdb77d` → `d505f8bf9c5b` | `fa08757ca6c15a86` (103,641) → `b2919a3b0445b1dc` (120,491) | `fa08757ca6c15a86` (103,641) → `58fb931e369d5efb` (117,953) | 接入双策略、严格视觉与容错 1-bit `ImageMask` 内容安全网（零改 `visual.py`）、防 `fusion.py` 降级严格排版/字号、快路径强制执行文档规范与对象检查、输出 `pageMappingSummary`/`fastPathAudit`/`rawDiffCount`/`distinctEventCount` |
 
-**新增独立外围模块（避免修改 `visual.py` / `chrome_stripper.py` / `session.py`）**：
-- [`backend/app/services/pdf_compare/strict_policy.py`](../backend/app/services/pdf_compare/strict_policy.py)：独立可扩展 `DocumentSpecProfile` 注册表、五盒与 `/UserUnit` 规范核验、确定性字体/下划线/删除线/排版/边距/表框核验、原始与归一化双轨比对及策略缓存指纹 `build_strategy_fingerprint()`。
-- [`backend/app/services/pdf_compare/strict_visual.py`](../backend/app/services/pdf_compare/strict_visual.py)：与 `DOCUMENT_AI_ENABLED` 完全解耦的确定性 V0–V3 视觉核验主链（复用 `document_ai.imagemask_comparator.compare_imagemask_open_docs()` 600 DPI 1-bit `ImageMask` + `150 DPI → 240/300 DPI` 防低分误判升级 + 配准前微墨迹双通道 + 大图原生解码像素校验 + 完整逐页 `dpiTelemetry`）。
-
----
-
-## 二、双核验策略与独立文档规范体系（Phase 1–5）
-
-### 2.1 双策略隔离与可扩展规范
-
-- **策略隔离**：`verificationMode = tolerant`（历史默认兼容）与 `verificationMode = strict`（严格基准核验），由策略指纹 `build_strategy_fingerprint(mode, profile)` 贯通 Document AI 缓存命名空间（`orchestrator.py`），**严格模式绝不复用容错模式历史缓存结论**。
-- **不与 B5 硬编码耦合**：独立 `DocumentSpecProfile` 注册表支持：
-  - `none`（通用严格规范，无固定纸型约束）
-  - `insurance_policy_b5_landscape`（ISO B5 横版 `250×176 mm` ≈ `708.66×498.90 pt`）
-  - `a4_portrait`（`210×297 mm`）与 `a4_landscape`（`297×210 mm`）
-  - `product_manual`（产品说明书规范）与 `policy_endorsement`（保险批单规范）
-- **规格偏离非阻断**：目标或基准文档偏离目标规格（如 A4 误按 B5 核验）时明确输出 `page_geometry (document_spec_mismatch)` 证据并判 `FAIL`，同时**继续执行全部内容、版式与视觉核验**。
-
-### 2.2 全链路策略贯通
-
-- 手工 PDF 比对 API（`POST /api/v1/pdf-compare/tasks`）与 `pdf_compare_store.py`（同步、异步、暖子进程、一次性子进程全路径透传）。
-- 统一多格式平台 PDF 引擎（`POST /api/v1/compare/tasks` 支持 `compareMode=strict` 或 `options.verificationMode/documentProfile`）。
-- 批量核验链路（`POST /api/v1/batch/run` → `batch_runner.py` 写入 `job.config_json` → `batch_pipeline.py` / `batch_verify.py` / `batch_audit.py` 保留严格差异，不被 `is_layout_shift_diff` 过滤）。
-- 统一终裁 `final_verdict.py` 与导出报告 `report_export.py`（严格模式任务保留全部 `layout`/`technical`/`page_geometry` 差异并输出策略标识，不改变历史容错任务语义）。
-- 前端工作台（`ThreeWayUploadPanel.tsx` 新增「容错兼容 | 严格核验」与文档规范选择器，`RealPdfDualViewer.tsx` 与 `pdfCompareHelpers.ts` 在严格模式放行全部版式/字体/几何差异并渲染规格偏离徽章，遵循 `DESIGN.md` 零圆角/微倒角/樱桃红规范）。
+**独立外围模块（零入侵 `visual.py` / `fusion.py` / `chrome_stripper.py` / `session.py`）**：
+- [`backend/app/services/pdf_compare/strict_policy.py`](../backend/app/services/pdf_compare/strict_policy.py)：三层容差定义（`numeric_epsilon_pt=0.01`、`position_pt=0.25/1.0`、`font_size_pt=0.05/0.25`）、可扩展 `DocumentSpecProfile` 注册表、`validate_document_spec_profile()`（拒绝非法 profile 静默降级）、五盒/`/UserUnit`/排版/矢量下划线核验。
+- [`backend/app/services/pdf_compare/strict_visual.py`](../backend/app/services/pdf_compare/strict_visual.py)：与 `DOCUMENT_AI_ENABLED` 完全解耦的确定性 V0–V3 视觉主链（`evidenceCoverageTier` 诚实分级：无 V3 精确证明的高分降采样页显式输出 `screened_only_downsampled` 与 `uninspectedRegions` 拒发 `PASS`）+ 容错模式 1-bit `ImageMask` 内容安全网 `run_tolerant_imagemask_content_safety_check()`。
 
 ---
 
-## 三、跨进程任务取消与安全治理加固（Phase 7）
+## 二、P0 专项根因修复：「页码映射置信度不足，需人工复核」全链路治理
 
-1. **真实跨进程取消（OS 进程 A ↔ 进程 B）**：
-   - `TaskCancellationToken.set_db_cancel_probe()` 在原生异步执行器（`compare_platform/service.py`）中每 `0.25s` 轻量轮询共享 DB `compare_tasks.status == 'cancelled'`（同时每 `5s` 刷新 `updated_at` 存活心跳）。
-   - `pdf_compare_store.py` 新增 `_is_cancelled_cross_process(db_engine, task_id)`，在暖子进程与一次性子进程等待循环中每 `0.5s` 检查共享 DB 取消标记，实现进程 B 写库即可终止进程 A 中的运行中 PDF 子进程。
-2. **最小权限任务取消授权**：收紧 `enforce_cancel_permission()` —— 认证态下无主/历史遗留任务（`owner in {"", "legacy", "未署名复核人", "system", "compare"}`）**仅限 `admin` 管理员取消**，非管理员 `reviewer` / Service Account 返回 `403 forbidden`。
-3. **多副本安全启动孤儿恢复**：修复 `main.py` 在 MySQL 环境下启动时无条件将其他存活副本正在运行的原生任务标为 `failed` 的缺陷；`recover_interrupted_unified_compare_tasks(session, stale_seconds=...)` 在 MySQL 下仅回收超过心跳超时的陈旧任务。
-4. **严格目录边界与状态模型**：`_cleanup_task_temp_files()` 强制校验目录名匹配 `^PC-[0-9A-F]{8}$`；返回显式 `cancelState`（`stopped` / `terminating` / `cancel_requested` / `already_completed` / `remote_still_running`）与 `crossProcessSignalPersisted: true`，前端完整透出 `externalCancelNote`。
+### 2.1 五处源码级根因定位
 
----
+1. **共享信笺底图污染视觉哈希与缩略图（`graphics.py` + `extract.py` + `match.py`）**：原 `_page_visual_hash()` 与 `_asset_thumb_score()` 未排除跨页复用的信笺底图 `repeatedBgXrefs`，且 `graphics.py` 对 `≤4MP` 1-bit `/ImageMask` 置空 `sha256`、对 `>4MP` 1-bit `/ImageMask` 未标记 `isImageMask`，导致 34 页光栅条款页共享相同底图 `dhash`（两两得分 `0.92–1.00`，差值 `< 0.06`）批量落入 `uncertain`。
+2. **光栅条款页短页眉主导 74% 文本权重（`match.py`）**：条款页仅含约 15 字原生页眉页脚时，`isNoTextAssetPair=False`，文本得分占 74% 权重，相邻条款页页眉相似度高达 `0.93`（分差 `< RIVAL_GAP=0.08`），且 `48×48=2304 > 225` 长文档剪枝矩阵未索引稀有主体资产指纹。
+3. **缺少零 AI 确定性消歧与严格模式双轨机制（`match.py`）**：暂挂对未尝试 1-bit `ImageMask` XOR 消歧、未区分等重数完全一致重复页与真实歧义重复页，也未建立严格模式 Track A 物理页序 + Track B 内容关联双轨。
+4. **相邻页交换、不等重数重复页、跨表示退化与损坏页四处边界缺陷（独立 GT 实测发现并根治）**：
+   - `stronger_cross` 原门槛 `> sc + 0.05` 过严，相邻交换页（`0.9597` vs `1.0000` 带唯一锚点）未释放至重排恢复；
+   - `bracketed_strong` 在页数不等且精确打平时曾放行 1 旧页 vs 2 相同新页的歧义；
+   - `_is_blank_page()` 未检查 `page["error"]` / `garbledNativeText`，曾将双侧损坏页误配为空白页；
+   - `skip_native_dhash=True` 导致原生页退化为扫描页时 `pageVisualHash` 为空无法跨表示匹配。
+5. **前端仅展示笼统文案（`text_diff.py` + `pdfCompareHelpers.ts` + `RealPdfDualViewer.tsx`）**：缺少涉及页码、Top-K 候选页得分、已执行回退路径与触发原因展示。
 
-## 四、可复现本地基准实测与回归验证（Phase 8）
+### 2.2 根治方案与 19 场景 Ground Truth 验收结果
 
-> **环境口径声明**：以下基准均在 `LOCAL_WINDOWS_SYNTHETIC`（Windows 10 / Python 3.11.9 / `DOCUMENT_AI_ENABLED=false`）下基于零 PII 合成 10 页 ISO B5 保单（4 页原生 + 6 页 1-bit `ImageMask` 条款页，含 P2 `+4 pt` 位移与 P10 `6×6 px` 小数点墨迹变更）实测生成，原始 JSON 归档于 [`docs/benchmarks/strict_pdf_and_cancel_local_windows.json`](benchmarks/strict_pdf_and_cancel_local_windows.json)。**真实内网银河麒麟 V10 4C8G 模型机推理性能与业务精度保持 `DEFERRED`，不以本地合成数据冒充。**
-
-### 4.1 PDF 严格模式 vs 容错模式对比实测（3 次重复，零远程 AI）
-
-| 实验组 | 结论 | 检出差异 | P50 耗时 (ms) | P95 耗时 (ms) | Python tracemalloc 峰值 (MB) | OS 进程 RSS 峰值 (MB) | ImageMask 命中 / 回退 | 高 DPI 复核升级 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **A · 容错兼容基线（有差异样本）** | `PASS`（漏检位移与微点） | `0` | `1,942.27` | `3,760.23` | `150.09` | `1,199.36` | `—` | `—` |
-| **B · 严格模式 + ISO B5 规范（有差异样本）** | **`FAIL`（全检出）** | **`5`** | `2,807.79` | `3,102.33` | **`146.06`** | `1,246.27` | **`6 / 4`**（100% 条款页直走 1-bit） | **`3`**（所有一致原生页均升 240 DPI 确认） |
-| **C · 严格模式 + ISO B5 规范（字节一致快路径）** | `PASS` | `0` | `294.69` | `297.09` | `0.19` | `937.30` | `—` | `—` |
-| **D · 严格模式 + 通用无固定纸型（有差异样本）** | **`FAIL`（全检出）** | **`5`** | `2,675.05` | `2,702.96` | `146.06` | `992.50` | `6 / 4` | `3` |
-
-### 4.2 协作式任务取消实测开销（纠偏早期 `<0.05%` 理论估计）
-
-| 测试项 | 无 `cancel_check` P50 (ms) | 开启 `cancel_check` P50 (ms) | 实测开销 | 说明 |
-|---|---:|---:|---:|---|
-| `text_v1`（10,000 行文本逐行比对，5 次重复） | `227.63` | `256.78` | **`+12.81%`** | 密集循环内高频调用检查点存在可测开销，已如实披露替代旧文档 `<0.05%` 理论估算 |
-| `image_v1`（1024×1024 PNG 像素比对，5 次重复） | `106.98` | `102.18` | **`-4.48%`** | 在操作系统调度抖动误差范围内，每 64 行检查开销可忽略 |
-| 协作式取消响应延迟（`cancel()` → 线程退出） | — | — | **`1.33 ms`** | 本地线程内停止延迟；跨 OS 进程（`multiprocessing.spawn` 共享 SQLite WAL）实测 `<1.5s` 停止 |
-
-### 4.3 全量自动化回归证据
-
-- **后端新增严格模式专项测试**（`tests/test_pdf_strict_verification.py`）：**13/13 PASS**（覆盖规范注册表、B5/A4 规格、规格偏离不阻断内容检查、CropBox/旋转/`/UserUnit`、零页数容差增删重排、双模位移/字体/字号/斜体/颜色/矢量下划线与删除线/行距/原始空格与标点/页脚、解耦 `DOCUMENT_AI_ENABLED=false` 的 600 DPI 1-bit `ImageMask` 微点、大图拒绝缩略图放行、`final_verdict`/`batch_audit` 保留及手工/统一 API 贯通）。
-- **后端新增跨进程与安全取消专项测试**（`tests/test_cross_process_cancellation.py`）：**4/4 PASS**（覆盖真实双 OS 进程 `multiprocessing.spawn` 跨进程取消、历史无主任务仅管理员可取消 `403/200`、多副本陈旧心跳孤儿恢复及 `PC-XXXXXXXX` 临时目录作用域边界）。
-- **后端全量多套件回归（31 个测试文件）**：**`303 passed, 0 failed`**（22 套件 `234 passed` + 9 核心/RBAC/OpenAPI/视觉/保单/终裁套件 `69 passed`）。
-- **前端全量校验（`npm run check`）**：`tsc --noEmit` **0 错误**；**`123/123` 单元测试 PASS**（含新增严格模式侧栏差异放行断言与 `u1DesignGovernance.test.ts`）；`vite build` 生产构建通过（`2.52s`）。
-- **离线包与核心边界**：历史离线包 `dist-offline/docai-v3-rc/`（`full` `21BE301B...`、`upgrade` `81596900...`）原样未动；未新增数据库表/DDL、未新增第三方依赖。
+- **多维非底图主体资产指纹**：提取并倒排索引 `bodyDigests`（`DF ≤ 2` 注入 `asset:<sha16>` 唯一锚点），降权 `repeatedBgXrefs` 共享底图但不免除其下游核验义务；对 `chromeOnlyText` 光栅条款页主干权重切换至非底图资产/视觉（58%）。
+- **零 AI 有界确定性回退（Stage C-Fallback）**：**F1** 有界 1-bit `ImageMask` XOR 消歧（最多 3 个竞争页）→ **F2** 严格等重数完全一致重复页等价消歧（重数不等或仅相似模板继续 Fail-Closed `uncertain`）→ **F3** 严格模式 Track A 物理页序回退（保留 Track B 候选证据且仅在双侧可读、无更强跨页竞争时生效）。
+- **前端结构化状态**：`summary.pageMappingSummary` 与 `formatPageMappingDiagnostic()` / `summarizePageMappingBadge()` 明确区分「已确认 / 确定性回退确认 / 页序结构变更 / 页码映射复核（附具体页码、候选分值与已尝试回退路径）」。
+- **19 场景页面映射 GT（`backend/tests/test_page_mapping_accuracy.py`）**：48 页 B5 保单（字节一致、重序列化非字节一致、客户字段变更 + P25 `6×6 px` 小数点微变、页眉变更、关闭 AI）**48/48 全部精确映射，错误配对 `0`，无意义人工复核 `0`，AI 调用 `0`**；插页、删页、相邻交换、跨带大范围重排、等重数/不等重数重复页、原生转扫描、图像偏移、模板漂移、损坏不可读页与无匹配页 **19/19 全部通过**。
 
 ---
 
-## 五、最终停靠门禁状态表
+## 三、双模内容安全、三层严格精度、快路径合规与取消治理收敛
 
-| 门禁项 | 状态 | 依据 |
+1. **三层严格容差分离（`strict_policy.py` + `text_diff.py` + `engine.py`）**：
+   - **位置扫描（`0.001..2.0 pt`）**：`≤0.10 pt` 浮点噪声不误报；`≥0.25 pt` 检出（`0.25–0.50 pt` 记 `low` / `micro_detect_shift`，`≥1.00 pt` 记 `medium` / `major_business_shift`）；
+   - **字号扫描（`9.0` vs `8.99..8.50 pt`）**：`8.99 pt` 舍入噪声不误报；`8.95–8.80 pt` 记 `low` / `micro_font_size_change`，`≤8.75 pt`（`Δ≥0.25 pt`）记 `medium` / `major_typography_change`，并在 `engine.py` 防止 `fusion.py` 容错逻辑将其回降为 `informational`；
+2. **双模内容安全（零改 `visual.py`）**：`run_tolerant_imagemask_content_safety_check()` 为容错模式补齐 1-bit `ImageMask` 原生分辨率安全网，同时修复 `graphics.py` `>4MP` 1-bit `ImageMask` 的 `isImageMask` 标识。实测 **容错与严格双模式 100% 检出** 全部 9 类业务内容差异（小数点、单数字、负号、百分号、单位、保单号、日期、否定极性、单字符）及 6 组 1-bit `ImageMask` 对抗样本（`1×1 / 2×2 / 4×4 / 6×6 px` 微点、非 8 位对齐宽度 `1203×848`、255/256 条带边界及 `<256` 行尾部）。
+3. **全分辨率视觉证据诚实门禁**：`strict_visual.py` 显式区分 `verified_exact_1bit_native` / `verified_exact_xobject_pixels` / `verified_high_dpi_rendered` / `screened_only_downsampled`；对包含 `≥350 DPI` 图像且因透明/裁剪回退至降采样渲染的无差异页，显式写入 `uninspectedRegions` 拒绝输出 `PASS`；同时在 `summary` 独立暴露 `rawDiffCount` 与 `distinctEventCount` 并为重叠视觉差异标注 `corroboratesStructuralDiff`。
+4. **字节一致快路径 6 场景合规与防静默降级**：
+   - `identical_bytes` 快路径在严格模式或显式指定 `documentProfile != "none"` 时强制执行 `inspect_document_spec_and_geometry()` 与 `inspect_pdf_objects()`，输出 `summary.fastPathAudit`（6 项测试全绿：合法 B5 `PASS`、A4 对 B5 `FAIL`、损坏件 `INCOMPLETE`、加密件 `INCOMPLETE`、超页数 `413`、对象/签章非 `not_run`）。
+   - `/api/v1/pdf-compare/tasks`、`/api/v1/compare/tasks`（含 `optionsJson` 与直传表单）及 `/api/v1/batch/run` 对非法 `verificationMode`/`documentProfile` 统一返回 **HTTP `400`**（零静默降级）；批量指纹 `_compute_intake_fingerprint` / `_local_vendor_pair_fingerprint` / `_oracle_pair_fingerprint` 在 `strict:` 策略下并入 `strategyVersion`，杜绝严格跑批误跳过历史容错通过的保单。
+5. **跨进程取消性能优化与原子 Worker Fencing**：
+   - `compute_line_diff()` 补齐每 256 行协作取消检查点；`TaskCancellationToken.is_cancelled()` 增加轻量调用步长守卫；
+   - `_execute_native_async_task()` 在 `queued → running` 写入唯一 `_workerClaimId` 并在心跳与终态提交（`WHERE status='running'`）双重校验 claim 令牌，防止暂停越过心跳超时的陈旧 worker 复苏后覆写已恢复为 `failed` 或 `cancelled` 的任务行。
+
+---
+
+## 四、历史测试失败追溯、可复现 1/10/48 页基准与干净 Worktree 全量回归
+
+### 4.1 上一轮历史测试失败追溯（Section 3.2 透明审计）
+
+上一轮（`08c839b`）开发期曾出现 7 处阶段性 `Exited with code 1`，已逐一核验根因与修复真实性（零弱化断言、零修改冻结真值）：
+1. 测试脚本导入路径笔误（`app.db.base` → `app.models.records.Base`、`sqlite:///` → `sqlite+pysqlite:///`、`/api/v1/admin/users` → `/api/v1/auth/users`）；
+2. 测试辅助函数间接 `Resources/XObject` 写入语法修正；
+3. 捕获真实实现缺陷 #1：`strict_visual.py` 传入内存句柄但旧函数期望路径 → 抽取零重开 `compare_imagemask_open_docs()`；
+4. 捕获真实实现缺陷 #2：Helvetica 字体降部 box 导致下划线被过滤 → 校准基线下划线带 `[sy1 - max(2.5, 0.24*sh), sy1 + 4.5]`；
+5. `test_document_ai_v3_acceptance_gates.py` 原硬编码 `0` 核心改动检查 → 更新为显式白名单仅允许授权核心文件（现为 6/42），同时对未授权的 36/42 文件继续严格 0 字节门禁失败。
+
+### 4.2 可复现本地基准（1 页 / 10 页 / 48 页全结构保单 + 交错 20 轮 A/B 取消开销）
+
+> **环境口径**：`LOCAL_WINDOWS_SYNTHETIC`（Windows 10 / Python 3.11.9 / `DOCUMENT_AI_ENABLED=false`），完整原始数据见 [`docs/benchmarks/strict_pdf_and_cancel_local_windows.json`](benchmarks/strict_pdf_and_cancel_local_windows.json)。**真实内网银河麒麟 V10 4C8G 模型机推理性能与业务精度保持 `null / DEFERRED`。**
+
+| 实验组 | 结论 | 映射确认 / 回退 / 歧义 | 原始差异 / 独立事件 | 匹配 P50 (ms) | 总耗时 P50 / P95 (ms) | tracemalloc 峰值 (MB) | OS RSS 峰值 (MB) | ImageMask 命中 / 回退 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `S1_1p_strict_b5_diff`（1 页） | `FAIL` | `1 / 0 / 0` | `5 / 5` | `0.0` | `431.11 / 541.87` | `23.64` | `154.51` | `0 / 1` |
+| `A_10p_tolerant_content_safety_diff`（10 页） | **`FAIL`**（已补齐微点安全网） | `10 / 0 / 0` | `8 / 8` | `187.0` | `7,813.94 / 9,113.30` | `150.31` | `1,322.30` | `—` |
+| `B_10p_strict_b5_imagemask_and_adaptive_dpi`（10 页） | **`FAIL`** | `10 / 0 / 0` | `5 / 5` | `203.0` | `8,739.90 / 9,114.56` | `146.36` | `1,398.93` | **`6 / 4`** |
+| `C_10p_strict_identical_bytes_b5_spec_fastpath`（10 页） | `PASS` | `10 / 0 / 0` | `0 / 0` | `0.0` | `461.17 / 534.58` | `0.21` | `1,075.61` | `—` |
+| `D_48p_tolerant_b5_full_policy_diff`（48 页全结构） | **`FAIL`** | **`48 / 0 / 0`** | `4 / 4` | `5,500.0` | `21,991.89 / 23,599.26` | `147.65` | `950.48` | `—` |
+| `E_48p_strict_b5_full_policy_diff`（48 页全结构） | **`FAIL`** | **`48 / 0 / 0`** | `6 / 6` | `5,000.0` | **`19,632.52 / 19,823.67`** | `147.65` | `861.02` | **`34 / 14`**（100% 34 条款页直走 1-bit） |
+
+**交错 A/B 20 轮取消开销复测（热身 2 轮 + AB/BA 交替消除热漂移与 GC 抖动）**：
+- `text_v1`（10,000 行，20 轮交错，已接入 `compute_line_diff` 每 256 行检查点）：无检查 `243.64 ms` vs 开启检查 `248.99 ms` → **`+2.20%`**（证实上轮 5 轮非交错 `+12.81%` 主因系 OS/GC 抖动，且现已获得真正循环内中止能力）；
+- `image_v1`（1024×1024 PNG，10 轮交错）：无检查 `101.53 ms` vs 开启检查 `100.05 ms` → **`-1.46%`**（测量噪声内）；
+- 协作式取消到退出延迟：**`1.241 ms`**。
+
+### 4.3 独立干净 `git worktree` 全量回归实证（`HEAD = 6d2ce63`）
+
+在完全隔离于工作区未提交用户文件的独立检出目录 `D:\IntelliDiff-clean-verify`（验证 `app.__file__ = D:\IntelliDiff-clean-verify\backend\app\__init__.py`）执行全量回归后清理临时目录：
+- **后端 36 套件核心+严核+映射+取消+DocAI+多格式+RBAC+OpenAPI+V3.1 回归**：**`395 passed, 0 failed`**（`361.42s`，exit code `0`）；
+- **后端 6 套件冻结基线 GT (`test_baseline_evaluation.py`) + 保单字段 + Track A1–A3 回归**：**`37 passed, 0 failed`**（`20.33s`，exit code `0`）；
+- **后端合计**：**42 个测试套件 `432 passed, 0 failed`（exit code `0`）**；
+- **前端干净 Worktree 全量校验（`npm run check`）**：`tsc --noEmit` **0 错误**、**`124/124` 单元测试 PASS**、`vite build` **2.02s**（exit code `0`）；
+- **历史离线部署包完整性核验（原样未动）**：
+  - `idiff-1.0.0-linux-x86_64-offline-full.tar.gz`：`534,043,747 B`，SHA-256 `21BE301BDDBA0670186CCFADDB0663F58DD4079D15D9F1CE334D1444A0B4B704`
+  - `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`：`66,446,910 B`，SHA-256 `815969006A3C2F4FEE3228B5D6F967813CD5F0A49712BCC2AE5976271A731C24`
+
+---
+
+## 五、12 项最终研发门禁状态表
+
+| 门禁项 | 状态 | 实证依据 |
 |---|---|---|
-| `STRICT_PDF_CORE_UNLOCK_AUDIT` | `PASS` | 5/42 授权核心文件最小受控修改，37/42 字节级不变且受自动化门禁保护 |
-| `DUAL_STRATEGY_AND_DOC_SPECS` | `PASS` | `tolerant`/`strict` 策略与 6 种独立文档规范贯通全链路与缓存指纹 |
-| `STRICT_VISUAL_AND_IMAGEMASK_DECOUPLED` | `PASS` | `DOCUMENT_AI_ENABLED=false` 独立执行 600 DPI 1-bit `ImageMask` 与 V1/V2 防低分误判升级 |
-| `STRICT_TYPOGRAPHY_AND_LAYOUT` | `PASS` | 字体/字号/斜体/颜色/矢量下划线与删除线/行距/边距/表框/原始双轨全绿 |
-| `CROSS_PROCESS_CANCEL_CREDIBILITY` | `PASS` | 真实双 OS 进程取消、最小权限 `403/200`、多副本心跳孤儿恢复与目录安全边界全绿 |
-| `CORE_ENGINE_REGRESSION` | `PASS` | 后端 31 套件 **303/303 PASS**，前端 **123/123 PASS** + `tsc` + `vite build` |
+| `PAGE_MAPPING_ACCURACY_GATE` | `PASS` | 19 场景 GT 全绿；48 页全结构保单 `48/48` 精确映射，错误配对 `0`，无意义人工复核 `0`，AI 调用 `0` |
+| `STRICT_PRECISION_THRESHOLD_GATE` | `PASS` | 位置 `0.001..2.0pt`、字号 `8.99..8.50pt` 三层分离扫描全绿，防 `fusion.py` 严格降级保护生效 |
+| `DUAL_MODE_CONTENT_SAFETY_GATE` | `PASS` | 容错与严格双模 100% 检出 9 类业务内容差异与 6 组 1-bit `ImageMask` 微点/非对齐/条带边界 |
+| `VISUAL_RESOLUTION_EVIDENCE_GATE` | `PASS` | `evidenceCoverageTier` 诚实分级生效；高分降采样无 V3 精确证明拒发 `PASS`；独立披露 `rawDiffCount`/`distinctEventCount` |
+| `FAST_PATH_COMPLIANCE_GATE` | `PASS` | 字节一致快路径 6 场景合规全绿（B5 规范、A4 拒判、损坏/加密 `INCOMPLETE`、超页 `413`、对象自检） |
+| `STRICT_POLICY_NON_DEGRADATION_GATE` | `PASS` | 三入口非法参数统一 `400`；批量 `strict:` 指纹隔离；策略全链路透传无静默降级 |
+| `CROSS_PROCESS_CANCEL_CREDIBILITY_GATE` | `PASS` | 跨 OS 进程取消、最小权限 `403/200`、心跳孤儿恢复、原子 `_workerClaimId` Fencing、交错 20 轮取消开销 `+2.2%` 全绿 |
+| `CORE_PROTECTION_BASELINE_GATE` | `PASS` | 6/42 授权核心双口径指纹（Blob / 原始 / LF）建档，36/42 零字节修改门禁通过 |
+| `CLEAN_WORKTREE_REGRESSION_GATE` | `PASS` | 干净 `git worktree` 后端 42 套件 `432/432` PASS + 前端 `124/124` PASS + `tsc` + `vite build` |
+| `STRICT_PDF_CODE_FREEZE_READINESS` | `PASS WITH CONDITIONS` | 研发代码已达冻结就绪，待内网真实模型机契约核验与真实授权脱敏保单验收后统一打包发布 |
 | `OFFLINE_PACKAGE_BUILD` | `DEFERRED_BY_OWNER` | 按要求继续冻结，历史离线包原样保留为 `HISTORICAL_ARTIFACT` |
-| `API_CONTRACT_VERIFIED` | `BLOCKED` | 未直连内网真实 PaddleOCR 模型服务器 |
-| `REAL_MODEL_PERFORMANCE` | `DEFERRED` | 未在公司内网银河麒麟 V10 4C8G 实机测得真实推理耗时 |
+| `API_CONTRACT_VERIFIED` | `BLOCKED` | 未直连公司内网真实 PaddleOCR 模型服务器 |
+| `REAL_MODEL_PERFORMANCE` | `DEFERRED` | 未在银河麒麟 V10 4C8G 实机测得真实推理耗时与 cgroup/Swap 峰值 |
 | `REAL_BUSINESS_ACCURACY` | `DEFERRED` | 未在公司内网使用真实完整授权保单集完成人工双盲核验 |
 | `PRODUCTION_READY` | `NO` | 须待内网契约与真机验收完成后由负责人批准发布与统一离线打包 |
