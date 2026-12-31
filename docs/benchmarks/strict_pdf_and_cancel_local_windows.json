@@ -1,0 +1,90 @@
+{
+  "environmentTag": "LOCAL_WINDOWS_SYNTHETIC",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.9",
+  "documentAiEnabled": false,
+  "syntheticCorpus": {
+    "pagesTotal": 10,
+    "nativePages": 4,
+    "imageMaskPages": 6,
+    "size": "ISO B5 Landscape (708.66x498.90 pt)"
+  },
+  "pdfStrictGroups": [
+    {
+      "group": "A_tolerant_existing_diff",
+      "repeats": 3,
+      "wallMsP50": 1942.27,
+      "wallMsP95": 3760.23,
+      "pythonTracemallocPeakMb": 150.09,
+      "processRssPeakMb": 1199.36,
+      "processRssDeltaMb": 1045.73,
+      "verdict": "PASS",
+      "diffCount": 0,
+      "imageMaskHits": null,
+      "imageMaskFallbacks": null,
+      "highDpiEscalations": null
+    },
+    {
+      "group": "B_strict_b5_diff_with_imagemask_and_adaptive_dpi",
+      "repeats": 3,
+      "wallMsP50": 2807.79,
+      "wallMsP95": 3102.33,
+      "pythonTracemallocPeakMb": 146.06,
+      "processRssPeakMb": 1246.27,
+      "processRssDeltaMb": 357.36,
+      "verdict": "FAIL",
+      "diffCount": 5,
+      "imageMaskHits": 6,
+      "imageMaskFallbacks": 4,
+      "highDpiEscalations": 3
+    },
+    {
+      "group": "C_strict_identical_bytes_b5_spec_fastpath",
+      "repeats": 3,
+      "wallMsP50": 294.69,
+      "wallMsP95": 297.09,
+      "pythonTracemallocPeakMb": 0.19,
+      "processRssPeakMb": 937.3,
+      "processRssDeltaMb": 0.08,
+      "verdict": "PASS",
+      "diffCount": 0,
+      "imageMaskHits": null,
+      "imageMaskFallbacks": null,
+      "highDpiEscalations": null
+    },
+    {
+      "group": "D_strict_generic_none_profile_diff",
+      "repeats": 3,
+      "wallMsP50": 2675.05,
+      "wallMsP95": 2702.96,
+      "pythonTracemallocPeakMb": 146.06,
+      "processRssPeakMb": 992.5,
+      "processRssDeltaMb": 55.21,
+      "verdict": "FAIL",
+      "diffCount": 5,
+      "imageMaskHits": 6,
+      "imageMaskFallbacks": 4,
+      "highDpiEscalations": 3
+    }
+  ],
+  "cancellationBenchmark": {
+    "textEngine10kLines": {
+      "withoutCancelCheckP50Ms": 227.63,
+      "withCancelCheckP50Ms": 256.78,
+      "measuredOverheadPct": 12.81
+    },
+    "imageEngine1024px": {
+      "withoutCancelCheckP50Ms": 106.98,
+      "withCancelCheckP50Ms": 102.18,
+      "measuredOverheadPct": -4.48
+    },
+    "cooperativeCancelToStopLatencyMs": 1.33
+  },
+  "deferredRealIntranetMetrics": {
+    "paddleOcrVlRealLatencyMs": null,
+    "ppOcrV5RealLatencyMs": null,
+    "kylin4c8gCgroupPeakMb": null,
+    "kylin4c8gSwapMb": null,
+    "status": "DEFERRED_REAL_INTRANET"
+  }
+}

@@ -75,6 +75,7 @@
 | `EK-AI-08` | Document AI 独立审计 12 项缺陷（P0 SSRF Fail-Open、Schema 缓存污染、跨语言误锁、同步孤儿与 `request.state.principal` 取值错位） | OCR 与 AI | P0 | 2026-12-29 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-AI-09` | Document AI V3 基准画像 210× 图像解码瓶颈、共享信笺底图/600 DPI `ImageMask` 误判、稀疏页对比度与无框 `coreChecks` 覆盖视觉 ROI | OCR 与 AI | P1 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-AI-10` | Document AI V3.1 独立审计 12 项缺陷（执行链未接线、多数值/前导零/日期/表头单位 Decimal 漏洞、小数点微墨迹盲区、600 DPI `ImageMask` 内存瓶颈与空标签误配） | OCR 与 AI | P0 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
+| `EK-AI-11` | 核心 PDF 严格核验模式、解耦 600 DPI `ImageMask` 视觉主链、矢量下划线降部校准、MySQL 多副本启动误杀运行任务与跨进程取消加固 | 严格核验与取消 | P0 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-DEP-01` | 麒麟 V10 `pidfd_open ENOSYS`、8011 端口冲突与 `200/CHDIR` | 部署与运维 | P0 | 2026-12-11 | 是（2 轮） | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-02` | Oracle 11.2 `DPY-3010` 与离线 Thick 缺 `libnsl.so.1` / 升级错序 | 部署与运维 | P0 | 2026-12-11 | 否 | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-03` | 离线打包清单漂移、`glibc >= 2.27` 门槛与 `/civs → /idiff` 迁移坑 | 部署与运维 | P1 | 2026-12-07 | 是（3 轮） | `[已修复·待合入]` | A 级 |
@@ -500,6 +501,15 @@
 - **验证证据与状态**：`[已修复·待内网核验]` — 后端 23 套件全量回归 `223 passed, 0 failed`、前端 `npm run check` `119/119 PASS` + `tsc` 0 错误 + `vite build` 通过、28 场景合成 GT Dev/Holdout 召回率/精确率/关键字段/路由均为 `1.000`、42 受保护核心文件 0 字节修改、历史 `8c59198` 离线包原样保留（`OFFLINE_PACKAGE_BUILD=DEFERRED_BY_OWNER`）；真实内网模型契约（`BLOCKED`）与实机性能/精度保持 `DEFERRED`，`PRODUCTION_READY=NO`。
 - **工程经验**：(1) 任何「已实现的模块」在未从在线入口 `orchestrator.py` 端到端实跑并验证响应落盘前，都必须怀疑存在 `UNWIRED` 断层；(2) 结构相似度函数对「双空特征（空标签/0 表格）」绝不可直接给满分，否则会导致任意两份无关普通文档虚高匹配；(3) 局部高 DPI 增强必须严格绑定紧凑尺寸门禁，防止对整段上下文盲目放大导致像素反涨；(4) 用户人为脱敏/隐私遮盖绝不可被错误沉淀为生产业务特性。
 - **来源与可信度**：零信任独立代码审计 + 28 场景 GT / 隔离消融 / 全量回归实测 ｜ **A 级（本地代码与合成基准），内网真实契约 BLOCKED / 真机 DEFERRED** ｜ v3.1+。
+
+#### `EK-AI-11` 核心 PDF 严格核验模式、解耦 600 DPI `ImageMask` 视觉主链、矢量下划线降部校准、MySQL 多副本启动误杀运行任务与跨进程取消加固
+- **首次发现与演进**：2026-12-31 在有限核心授权分支 `feat/pdf-strict-verification-engine` 上完成双策略严格 PDF 核验引擎与跨进程任务取消加固期间发现并一次性根治 4 类深层工程隐患。
+- **分类 / 严重度 / 模块**：严格合同核验、确定性视觉精度与多副本并发安全 ｜ **P0** ｜ `pdf_compare/{routing,extract,text_diff,graphics,engine,strict_policy,strict_visual}.py`、`document_ai/imagemask_comparator.py`、`compare_platform/{cancellation,service}.py`、`pdf_compare_store.py`、`main.py`
+- **环境、触发条件与现象**：(1) 原容错引擎 6 处过滤机制（`is_layout_shift_diff`、`LAYOUT_REFLOW_PAGE_TOLERANCE=2`、`96 DPI` 视觉与仿射配准、`128–256px` 大图缩略图、语义等价清洗、页脚降级）在保险合同严格印制核验中会隐藏真实位移、字体、规格与微点差异；(2) PyMuPDF 字体 span bbox 的 `y1` 包含降部（descender，较基线低 ~24% 行高），按 `y1 - 1.5pt` 匹配会漏掉紧贴基线的标准下划线；(3) `main.py` 启动 lifespan 在 MySQL 多副本下无条件调用 `recover_interrupted_unified_compare_tasks(session)` 会误杀其他存活副本正在运行的原生任务；(4) `enforce_cancel_permission()` 对无主历史任务曾放行非管理员，且单进程 `threading.Event` 无法跨 OS 进程取消任务。
+- **解决方案**：(1) 仅受控修改 5/42 核心文件（37/42 字节级不变）并新增外围模块 `strict_policy.py` / `strict_visual.py`，建立 `tolerant`/`strict` 双策略与 6 种可扩展 `DocumentSpecProfile`，抽取零重开 `compare_imagemask_open_docs()` 实现不依赖 `DOCUMENT_AI_ENABLED` 的 600 DPI 1-bit `ImageMask` + V1/V2 高 DPI 确定性视觉主链；(2) 将下划线区间放宽至 `[sy1 - max(2.5, 0.24*sh), sy1 + 4.5]` 精准区分基线下划线与中部删除线；(3) 为 `recover_interrupted_unified_compare_tasks()` 新增 `stale_seconds` 心跳窗口并在 MySQL 下启用，同时在执行器中周期刷写 `updated_at`；(4) 新增 `TaskCancellationToken.set_db_cancel_probe()` 与 `_is_cancelled_cross_process()` 共享 DB 节流轮询，收紧无主任务仅管理员可取消，限定临时清理于 `^PC-[0-9A-F]{8}$` 目录。
+- **关联变更与文档**：`feat/pdf-strict-verification-engine`、`docs/PDF_STRICT_VERIFICATION_ENGINE_REPORT.md`、`docs/benchmarks/strict_pdf_and_cancel_local_windows.json`、`backend/tests/test_pdf_strict_verification.py`、`backend/tests/test_cross_process_cancellation.py`。
+- **验证证据与状态**：`[已修复·待内网核验]` — 后端 31 套件 `303 passed, 0 failed`（含真实 `multiprocessing.spawn` 跨进程取消实测）、前端 `123/123 PASS` + `tsc` + `vite build`、37/42 未授权核心文件零字节修改门禁通过；真实内网模型与业务精度保持 `DEFERRED`，离线包保持 `DEFERRED_BY_OWNER`。
+- **来源与可信度**：独立源码审计 + 双模 GT 测试 + 双进程实测 + 本地可复现基准 ｜ **A 级（本地代码与合成基准），内网实机 DEFERRED** ｜ v3.1+。
 
 ---
 
