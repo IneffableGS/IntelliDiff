@@ -33,6 +33,7 @@ from app.services.document_ai.budget_telemetry import (
     JobTelemetrySummary,
     UnitStageTelemetry,
 )
+from app.services.document_ai.evidence_fusion import fuse_deterministic_and_ai_evidence
 from app.services.document_ai.protocol import (
     DocumentAIMode,
     DocumentAIRequest,
@@ -1187,10 +1188,37 @@ def execute_claimed_document_ai_job(
         svc.telemetry.record_job_summary(job_telemetry)
         telemetry_dict = job_telemetry.to_dict()
 
+        # Section 9.2 explicit 5-timeout governance taxonomy
+        timeout_taxonomy = {
+            "queueTimeoutSeconds": round(cfg.queue_timeout_seconds, 2),
+            "connectTimeoutSeconds": round(cfg.connect_timeout_seconds, 2),
+            "requestReadTimeoutSeconds": round(unit_inf_timeout, 2),
+            "serverExecutionCeilingSeconds": round(
+                max(cfg.vl_diagnostic_timeout_seconds if diagnostic_long_run else unit_inf_timeout, unit_inf_timeout),
+                2,
+            ),
+            "e2eTaskDeadlineSeconds": round(task_wall_budget_sec, 2),
+        }
+
         if fault_hook:
             fault_hook("before_final_db_commit")
 
         with session_factory() as sess:
+            # Build read-only deterministic evidence fusion overlay (Section 10.3: tri-dimensional verdict separation)
+            row_snap = sess.get(model_cls, task_id) if model_cls is not None else (
+                sess.load_for_update(task_id) if hasattr(sess, "load_for_update") else None
+            )
+            det_res_snap = (
+                row_snap.result_json
+                if (row_snap is not None and isinstance(getattr(row_snap, "result_json", None), dict))
+                else {}
+            )
+            fusion_overlay = fuse_deterministic_and_ai_evidence(
+                deterministic_result=det_res_snap,
+                ai_unit_results=collected,
+                manual_review_units=list(plan_meta.get("manualReviewUnits") or []),
+            ).to_dict()
+
             _applied, final_section = atomic_merge_document_ai_section(
                 sess,
                 task_id,
@@ -1208,6 +1236,7 @@ def execute_claimed_document_ai_job(
                     "advisoryNotes": advisory_notes,
                     "results": collected,
                     "telemetry": telemetry_dict,
+                    "evidenceFusion": fusion_overlay,
                     "job": {
                         **((prev or {}).get("job") or {}),
                         "jobId": job_id,
@@ -1225,6 +1254,7 @@ def execute_claimed_document_ai_job(
                         "pendingUnits": max(0, total_units - (ok_count + degraded_count)),
                         "budgetExhausted": budget_stopped_count > 0,
                         "heartbeatRenewCount": hb.renew_count,
+                        "timeoutTaxonomy": timeout_taxonomy,
                         "leaseExpiresAt": None,
                         "updatedAt": _utc_now_iso(),
                         "finishedAt": _utc_now_iso(),

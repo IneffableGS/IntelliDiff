@@ -12,10 +12,15 @@ from app.api.deps import get_operator, get_principal_org_scope, get_session, req
 from app.models.pdf_compare import PdfCompareTaskRow
 from app.services.audit_logs import record_audit_log
 from app.services.document_ai import (
+    CacheTier,
+    DocumentProfileStore,
+    TieredArtifactKey,
     cancel_task_document_ai,
     get_document_ai_service,
+    profile_pdf_document,
     trigger_task_document_ai,
 )
+from app.services.document_ai.profiler import PROFILE_SCHEMA_VERSION, _sha256_file
 from app.services.records import ApiError
 
 router = APIRouter(prefix="/document-ai", tags=["document-ai"])
@@ -296,3 +301,167 @@ def cancel_document_ai_task_route(
     )
     session.commit()
     return {"data": outcome}
+
+
+def _profile_store_dir(request: Request) -> Path:
+    pdf_dir = Path(getattr(request.app.state.settings, "pdf_compare_dir", ".data/pdf-compare"))
+    return pdf_dir.parent / "document_ai" / "profiles"
+
+
+@router.get("/profiles")
+def list_document_profiles(request: Request) -> dict[str, Any]:
+    store = DocumentProfileStore(_profile_store_dir(request))
+    return {"data": {"items": store.list_profiles()}}
+
+
+@router.get("/profiles/{template_id}")
+def get_document_profile(
+    template_id: str,
+    request: Request,
+    version: str = Query(default="1.0.0"),
+) -> dict[str, Any]:
+    store = DocumentProfileStore(_profile_store_dir(request))
+    try:
+        prof = store.load_dict(template_id, version)
+    except ValueError as exc:
+        raise ApiError(400, "validation_error", str(exc)) from exc
+    if prof is None:
+        raise ApiError(404, "not_found", f"未找到文档画像：{template_id}@{version}")
+    return {"data": {"profile": prof}}
+
+
+@router.post("/profiles/from-task/{task_id}")
+def create_profile_from_task(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(default_factory=dict),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    row = session.get(PdfCompareTaskRow, task_id)
+    if row is None:
+        raise ApiError(404, "not_found", f"未找到 PDF 对比任务：{task_id}")
+    side = str(body.get("side") or "old").strip().lower()
+    if side not in {"old", "new"}:
+        raise ApiError(400, "validation_error", "side 必须为 old 或 new")
+    role = str(body.get("baselineRole") or "template_profile_reference").strip()
+    if role not in {"authoritative_reference", "template_profile_reference"}:
+        raise ApiError(400, "validation_error", "baselineRole 必须为 authoritative_reference 或 template_profile_reference")
+    tpl_id = str(body.get("templateId") or "").strip()
+    tpl_ver = str(body.get("templateVersion") or "1.0.0").strip()
+    pdf_dir = Path(getattr(request.app.state.settings, "pdf_compare_dir", ".data/pdf-compare"))
+    pdf_file = pdf_dir / task_id / f"{side}.pdf"
+    if not pdf_file.is_file():
+        raise ApiError(404, "not_found", f"任务 {task_id} 缺少 {side}.pdf 源文件")
+    try:
+        profile = profile_pdf_document(
+            pdf_file,
+            baseline_role=role,
+            template_id=tpl_id,
+            template_version=tpl_ver,
+            render_dpi=150,
+        )
+        store = DocumentProfileStore(_profile_store_dir(request))
+        store.save(profile)
+    except ValueError as exc:
+        raise ApiError(400, "validation_error", str(exc)) from exc
+    record_audit_log(
+        session,
+        operator=get_operator(request),
+        action="DOCUMENT_AI_PROFILE_CREATED",
+        target_type="document_profile",
+        target_id=f"{profile.template_id}@{profile.template_version}",
+        detail={"taskId": task_id, "side": side, "baselineRole": role, "pageCount": profile.page_count},
+    )
+    session.commit()
+    return {"data": {"profile": profile.to_dict()}}
+
+
+@router.patch("/profiles/{template_id}/review")
+def review_document_profile(
+    template_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    operator = get_operator(request)
+    version = str(body.get("templateVersion") or "1.0.0").strip()
+    review_status = str(body.get("reviewStatus") or "REVIEWED").strip().upper()
+    note = str(body.get("note") or "").strip()
+    overrides = body.get("regionRouteOverrides")
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ApiError(400, "validation_error", "regionRouteOverrides 必须为对象映射")
+    store = DocumentProfileStore(_profile_store_dir(request))
+    try:
+        updated = store.update_review_status(
+            template_id,
+            version,
+            review_status=review_status,
+            reviewer=operator,
+            note=note,
+            region_route_overrides=overrides,
+        )
+    except FileNotFoundError as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "validation_error", str(exc)) from exc
+    record_audit_log(
+        session,
+        operator=operator,
+        action="DOCUMENT_AI_PROFILE_REVIEWED",
+        target_type="document_profile",
+        target_id=f"{template_id}@{version}",
+        detail={"reviewStatus": review_status, "overrideCount": len(overrides or {})},
+    )
+    session.commit()
+    return {"data": {"profile": updated}}
+
+
+@router.get("/tasks/{task_id}/profile")
+def read_task_document_profile(
+    task_id: str,
+    request: Request,
+    side: str = Query(default="old", pattern="^(old|new)$"),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Deterministically profile (or serve from C0 content-addressed cache) a task PDF without calling external AI."""
+    row = session.get(PdfCompareTaskRow, task_id)
+    if row is None:
+        raise ApiError(404, "not_found", f"未找到 PDF 对比任务：{task_id}")
+    pdf_dir = Path(getattr(request.app.state.settings, "pdf_compare_dir", ".data/pdf-compare"))
+    pdf_file = pdf_dir / task_id / f"{side}.pdf"
+    if not pdf_file.is_file():
+        return {"data": {"taskId": task_id, "side": side, "available": False, "profile": None, "cacheHit": False}}
+
+    svc = get_document_ai_service()
+    org_scope = get_principal_org_scope(request) or f"task:{task_id}"
+    doc_sha = _sha256_file(pdf_file)
+    c0_key = TieredArtifactKey(
+        tier=CacheTier.C0_DOC_PROFILE,
+        content_sha256=doc_sha,
+        version_fingerprint=PROFILE_SCHEMA_VERSION,
+        namespace=org_scope,
+    )
+    cached = svc._cache.get_artifact(c0_key)
+    if cached.hit and cached.payload is not None:
+        return {
+            "data": {
+                "taskId": task_id,
+                "side": side,
+                "available": True,
+                "cacheHit": True,
+                "cacheLevel": cached.cache_level,
+                "profile": cached.payload,
+            }
+        }
+    profile_dict = profile_pdf_document(pdf_file, render_dpi=120).to_dict()
+    svc._cache.put_artifact(c0_key, payload=profile_dict, is_complete_and_valid=True)
+    return {
+        "data": {
+            "taskId": task_id,
+            "side": side,
+            "available": True,
+            "cacheHit": False,
+            "cacheLevel": "none",
+            "profile": profile_dict,
+        }
+    }

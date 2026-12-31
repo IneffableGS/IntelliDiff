@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from app.services.document_ai.profiler import DocumentProfile, TemplateMatchResult
 from app.services.document_ai.protocol import DocumentAIMode, DocumentAIProfile
 from app.services.document_ai.roi_renderer import (
     DEFAULT_PAGE_HEIGHT_PT,
@@ -35,12 +36,14 @@ from app.services.document_ai.roi_renderer import (
     RoiCandidate,
     RoiPlan,
     extract_roi_candidates_from_result,
+    extract_roi_candidates_from_visual_diff,
     plan_page_rois,
 )
 from app.services.document_ai.strategy.insurance_domain import (
     INSURANCE_CRITICAL_KEYWORDS_RE,
     has_sensitive_numeric_or_clause_signal,
 )
+from app.services.document_ai.visual_prescreen import VisualPrescreenPageResult
 
 _REPLACEMENT_CHAR_RE = re.compile(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f]")
 _PUA_RE = re.compile(r"[\ue000-\uf8ff]")
@@ -591,6 +594,8 @@ class ExecutionUnit:
     single_side_reason: str = ""
     decision_reason: str = ""
     requires_manual_review: bool = False
+    route_source: str = "DYNAMIC_RULES"  # DYNAMIC_RULES | TEMPLATE_PRIOR_WITH_LIVE_VERIFY | VISUAL_PRESCREEN_DIFF | TEMPLATE_DRIFT_FALLBACK
+    fallback_condition: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -610,6 +615,8 @@ class ExecutionUnit:
             "singleSideReason": self.single_side_reason,
             "decisionReason": self.decision_reason,
             "requiresManualReview": self.requires_manual_review,
+            "routeSource": self.route_source,
+            "fallbackCondition": self.fallback_condition,
         }
 
 
@@ -776,13 +783,26 @@ def build_document_execution_plan(
     vl_allowed_in_sync: bool = False,
     perf_opt_enabled: bool = True,
     historical_latency_by_key: dict[tuple[str, str], list[float]] | None = None,
+    template_profile: DocumentProfile | None = None,
+    template_match: TemplateMatchResult | None = None,
+    visual_prescreen_by_page: dict[int, VisualPrescreenPageResult] | None = None,
 ) -> DocumentExecutionPlan:
-    """Build a complete, page-aligned, left/right-aware, ROI-optimized execution plan.
+    """Build a complete, page-aligned, left/right-aware, profile+visual-informed ROI execution plan.
 
     When `perf_opt_enabled=False`, cleanly falls back to V1 full-page dual-side selection
     while preserving all safety boundaries.
+    Template priors NEVER suppress live target text-health degradation, visual diffs, or
+    uninspected regions.
     """
     alignments = extract_page_alignments(result_json)
+    vis_map = visual_prescreen_by_page or {}
+    tpl_page_by_no = {p.page_no: p for p in template_profile.pages} if template_profile is not None else {}
+    tpl_signal_by_live = (
+        {s.live_page_no: s for s in template_match.page_signals}
+        if template_match is not None
+        else {}
+    )
+    tpl_global_fallback = bool(template_match is not None and template_match.fallback_to_dynamic)
 
     # If user explicitly requested specific pages, build alignment-aware pairs for those pages
     if requested_pages:
@@ -857,6 +877,29 @@ def build_document_execution_plan(
         else:
             naive_dual_calls += 1
 
+        # Phase 4 Visual Prescreen Exact-Match Short-Circuit:
+        # If L1-B visual prescreen proved exact visible pixel SHA-256 identity AND zero AI escalation
+        # is required (e.g., identical 600 DPI rasterized clause pages), skip remote AI cleanly!
+        vp_key = al.new_page if al.new_page is not None else al.old_page
+        vis_res = vis_map.get(vp_key) if vp_key is not None else None
+        if (
+            perf_opt_enabled
+            and not requested_pages
+            and vis_res is not None
+            and vis_res.exact_page_pixel_match
+            and not vis_res.ai_escalation_needed
+            and (old_prof is None or not old_prof.has_cmap_anomaly)
+            and (new_prof is None or not new_prof.has_cmap_anomaly)
+            and (old_prof is None or not old_prof.has_uninspected_region)
+            and (new_prof is None or not new_prof.has_uninspected_region)
+        ):
+            reason_v = "L1-B 确定性视觉预筛像素 SHA-256 完全一致，零像素差异且无异常未检区域，无需调用外部模型"
+            if old_prof is not None and al.old_page is not None:
+                skipped_units.append(_make_skipped_unit(task_id, "old", al.old_page, al.new_page, al.alignment_type, old_prof, reason_v))
+            if new_prof is not None and al.new_page is not None:
+                skipped_units.append(_make_skipped_unit(task_id, "new", al.new_page, al.old_page, al.alignment_type, new_prof, reason_v))
+            continue
+
         # Determine which side(s) need remote AI (P0-3)
         sides_plan: list[tuple[str, int, int | None, SideEvidenceProfile, bool, str]] = []
         if requested_side == "old" and al.old_page is not None and old_prof is not None:
@@ -919,9 +962,29 @@ def build_document_execution_plan(
                     )
 
         for s_name, pno, cpno, s_prof, is_single_side, side_reason in sides_plan:
-            # Resolve tier against active remote profile
+            # Resolve tier against active remote profile (combining dynamic evidence + safe template prior)
+            tpl_sig = tpl_signal_by_live.get(pno)
+            tpl_pg = (
+                tpl_page_by_no.get(tpl_sig.template_page_no)
+                if (tpl_sig is not None and tpl_sig.template_page_no is not None and not tpl_global_fallback and not tpl_sig.fallback_to_dynamic)
+                else (tpl_page_by_no.get(pno) if (template_profile is not None and template_match is None) else None)
+            )
+
+            route_src = "DYNAMIC_RULES"
+            fb_cond = "remote_unavailable_or_profile_mismatch->L5_MANUAL_REVIEW"
+            if tpl_global_fallback or (tpl_sig is not None and tpl_sig.fallback_to_dynamic):
+                route_src = "TEMPLATE_DRIFT_FALLBACK"
+            elif tpl_pg is not None:
+                route_src = "TEMPLATE_PRIOR_WITH_LIVE_VERIFY"
+
             allow_vl_for_severe = bool(s_prof.has_cmap_anomaly or s_prof.has_uninspected_region)
             ideal_tier = s_prof.ideal_tier
+            # Template prior can safely UPGRADE complex/merged tables directly to L3 VL (no mechanical L2 first!)
+            # but NEVER downgrades or skips a live degraded/diffed/uninspected target region!
+            if tpl_pg is not None and tpl_pg.recommended_page_route == "L3_VL_CANDIDATE":
+                if s_prof.has_complex_table_or_layout or s_prof.is_scanned_or_low_ocr or (vis_res is not None and vis_res.ai_escalation_needed):
+                    ideal_tier = VerificationTier.L4_REMOTE_PADDLE_VL
+                    fb_cond = "if_active_profile_lightweight_degrade_to_L3_text_plus_manual_review"
             if (requested_pages or not perf_opt_enabled or not s_prof.has_explicit_native_evidence) and ideal_tier in {
                 VerificationTier.L1_DETERMINISTIC_ENGINE,
                 VerificationTier.L2_LOCAL_OCR,
@@ -950,6 +1013,19 @@ def build_document_execution_plan(
                 page_rect=None,
                 low_ocr_conf_threshold=low_ocr_conf_threshold,
             )
+            # Phase 4: Inject L1-B visual prescreen diff boxes snapped to template semantic regions!
+            if vis_res is not None and vis_res.merged_diff_bboxes_pdf:
+                tpl_regs = [r.to_dict() for r in tpl_pg.regions] if tpl_pg is not None else None
+                vis_cands = extract_roi_candidates_from_visual_diff(
+                    vis_res.merged_diff_bboxes_pdf,
+                    side=s_name,
+                    page_no=pno,
+                    page_profile_regions=tpl_regs,
+                    page_rect=None,
+                )
+                if vis_cands:
+                    cands.extend(vis_cands)
+                    route_src = "VISUAL_PRESCREEN_DIFF"
             if not cands:
                 # Manual page request or page-level anomaly without bbox -> explicit full-page candidate
                 cands = [
@@ -1013,6 +1089,8 @@ def build_document_execution_plan(
                     single_side_reason=side_reason,
                     decision_reason=f"{tier_reason}；{rplan.decision_reason}",
                     requires_manual_review=needs_manual,
+                    route_source=route_src,
+                    fallback_condition=fb_cond,
                 )
                 if invoke_remote:
                     planned_units.append(unit)
@@ -1021,8 +1099,17 @@ def build_document_execution_plan(
                 else:
                     skipped_units.append(unit)
 
-    # Sort planned units by priority descending, then page order, then apply task call & cost budgets
-    planned_units.sort(key=lambda u: (-u.roi_candidate.priority, u.page_no, 0 if u.side == "old" else 1))
+    # Sort planned units by model-profile affinity first (prevents per-ROI model thrashing),
+    # then priority descending and page order, then apply task call & cost budgets.
+    planned_units.sort(
+        key=lambda u: (
+            0 if u.target_profile == active_profile else 1,
+            u.target_profile.value if u.target_profile else "",
+            -u.roi_candidate.priority,
+            u.page_no,
+            0 if u.side == "old" else 1,
+        )
+    )
 
     final_units: list[ExecutionUnit] = []
     budget_truncated = False

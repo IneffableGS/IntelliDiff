@@ -1,5 +1,5 @@
 {
-  "routeCount": 119,
+  "routeCount": 124,
   "paths": {
     "/api/v1/analytics/overview": [
       "GET"
@@ -132,6 +132,18 @@
     "/api/v1/document-ai/observability": [
       "GET"
     ],
+    "/api/v1/document-ai/profiles": [
+      "GET"
+    ],
+    "/api/v1/document-ai/profiles/from-task/{task_id}": [
+      "POST"
+    ],
+    "/api/v1/document-ai/profiles/{template_id}": [
+      "GET"
+    ],
+    "/api/v1/document-ai/profiles/{template_id}/review": [
+      "PATCH"
+    ],
     "/api/v1/document-ai/remote-busy/ack-idle": [
       "POST"
     ],
@@ -143,6 +155,9 @@
     ],
     "/api/v1/document-ai/tasks/{task_id}/cancel": [
       "POST"
+    ],
+    "/api/v1/document-ai/tasks/{task_id}/profile": [
+      "GET"
     ],
     "/api/v1/document-ai/tasks/{task_id}/run": [
       "POST"
@@ -324,5 +339,503 @@
     "/api/v1/workbench-settings/test-email": [
       "POST"
     ]
-  }
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/v1/analytics/overview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit-logs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/audit-logs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/audit-logs/export-event"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/me"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/service-accounts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/service-accounts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/service-accounts/{account_id}/revoke"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/users"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/users"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/auth/users/{username}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/users/{username}/revoke-sessions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/connections/check"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/downloads"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/health"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/items/{item_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/items/{item_id}/ai-trace"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/jobs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/jobs/{job_id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/jobs/{job_id}/cancellations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}/email-attachment-summary"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/jobs/{job_id}/email-notifications"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}/events"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}/findings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}/items"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}/items/{item_id}/ai-trace"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}/ledger-report"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/jobs/{job_id}/report"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/jobs/{job_id}/resume"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/jobs/{job_id}/runs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/batch/ledger-reports"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/batch/run"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/compare/capabilities"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/compare/detect"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/compare/tasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/compare/tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/compare/tasks/{task_id}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/compare/tasks/{task_id}/cancel"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/compare/tasks/{task_id}/diffs/{diff_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/compare/tasks/{task_id}/evidences"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/document-ai/cache/clear"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/document-ai/circuit-breaker/reset"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/document-ai/health-check"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/document-ai/observability"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/document-ai/profiles"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/document-ai/profiles/from-task/{task_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/document-ai/profiles/{template_id}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/document-ai/profiles/{template_id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/document-ai/remote-busy/ack-idle"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/document-ai/status"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/document-ai/tasks/{task_id}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/document-ai/tasks/{task_id}/cancel"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/document-ai/tasks/{task_id}/profile"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/document-ai/tasks/{task_id}/run"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/evidence/{record_id}/{filename}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/governance/ai-logs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/governance/ai-probe"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/governance/legal-holds"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/governance/legal-holds"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/governance/legal-holds/{hold_id}/release"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/governance/outbox"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/governance/outbox/recover"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/governance/outbox/{item_id}/replay"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/home/summary"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ignore-rules"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ignore-rules"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/ignore-rules/{rule_id}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/ignore-rules/{rule_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf-compare/ai-invocations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf-compare/tasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf-compare/tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}/cancellations"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}/diffs/{diff_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}/evidence-relations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}/heatmaps/{name}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}/raw-evidences"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf-compare/tasks/{task_id}/report"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/compare-page"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/final-verifications"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/final-verify"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/one-click-page"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/page-audits"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/page-comparisons"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/page-recognition-batches"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/page-recognitions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/recognize-batch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/pdf/recognize-page"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/pdf/vision-health"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/records/export"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/records/{record_id}/evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/records/{record_id}/restore"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/report-pushes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/report-pushes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/report-pushes/recipients"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/roadmap-entries"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/roadmap-entries"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/roadmap-entries/{entry_id}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/roadmap-entries/{entry_id}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/sessions"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/sessions/current"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/sessions/current"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/cleanup-files"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/file-cleanups"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/system/status"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/verification-records"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/verification-records"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/verification-records/exports"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/verification-records/{record_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/verification-records/{record_id}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/verification-records/{record_id}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/verification-records/{record_id}/evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/verification-records/{record_id}/restorations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/verification-records/{record_id}/restore"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/verification-records/{record_id}/round-diff"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workbench-settings"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/workbench-settings"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workbench-settings/email-tests"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workbench-settings/test-email"
+    }
+  ]
 }

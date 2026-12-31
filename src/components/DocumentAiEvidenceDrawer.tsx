@@ -9,7 +9,10 @@ import {
   Square,
 } from 'lucide-react';
 import { apiJson } from '../utils/api';
-import type { DocumentAIOverlayPayload } from '../types/documentAi';
+import type {
+  DocumentAIOverlayPayload,
+  DocumentProfileSummary,
+} from '../types/documentAi';
 
 export interface DocumentAiEvidenceDrawerProps {
   taskId?: string;
@@ -33,6 +36,11 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
   const [cancelling, setCancelling] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const [taskProfile, setTaskProfile] = useState<DocumentProfileSummary | null>(null);
+  const [profileCacheHit, setProfileCacheHit] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [showProfilePanel, setShowProfilePanel] = useState(false);
   const activeTaskIdRef = useRef<string | undefined>(taskId);
 
   useEffect(() => {
@@ -65,12 +73,68 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
   useEffect(() => {
     setActionMsg(null);
     setActionErr(null);
+    setTaskProfile(null);
+    setShowProfilePanel(false);
     if (!taskId) {
       setOverlay(null);
       return;
     }
     void fetchTaskOverlay();
   }, [fetchTaskOverlay, taskId]);
+
+  const loadTaskProfile = useCallback(async () => {
+    if (!taskId) return;
+    setLoadingProfile(true);
+    setActionErr(null);
+    try {
+      const targetSide = side === 'new' ? 'new' : 'old';
+      const { response, data } = await apiJson<{
+        data?: { available?: boolean; cacheHit?: boolean; profile?: DocumentProfileSummary | null };
+        error?: { message?: string };
+      }>(`/api/v1/document-ai/tasks/${encodeURIComponent(taskId)}/profile?side=${targetSide}`);
+      if (response.ok && data?.data) {
+        setTaskProfile(data.data.profile ?? null);
+        setProfileCacheHit(Boolean(data.data.cacheHit));
+        setShowProfilePanel(true);
+        setExpanded(true);
+      } else {
+        setActionErr(data?.error?.message || `加载文档画像失败 (HTTP ${response.status})`);
+      }
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : '加载文档画像异常');
+    } finally {
+      setLoadingProfile(false);
+    }
+  }, [side, taskId]);
+
+  const saveAsReferenceProfile = useCallback(async () => {
+    if (!taskId) return;
+    setSavingProfile(true);
+    setActionErr(null);
+    setActionMsg(null);
+    try {
+      const targetSide = side === 'new' ? 'new' : 'old';
+      const { response, data } = await apiJson<{
+        data?: { profile?: DocumentProfileSummary };
+        error?: { message?: string };
+      }>(`/api/v1/document-ai/profiles/from-task/${encodeURIComponent(taskId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ side: targetSide, baselineRole: 'template_profile_reference' }),
+      });
+      if (response.ok && data?.data?.profile) {
+        setTaskProfile(data.data.profile);
+        setShowProfilePanel(true);
+        setActionMsg(`已保存脱敏基准文档画像 ${data.data.profile.templateId}（仅结构与路由先验，不含客户动态业务值）。`);
+      } else {
+        setActionErr(data?.error?.message || `保存文档画像失败 (HTTP ${response.status})`);
+      }
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : '保存文档画像异常');
+    } finally {
+      setSavingProfile(false);
+    }
+  }, [side, taskId]);
 
   const jobStatus = overlay?.job?.status;
   const isJobActive = jobStatus === 'QUEUED' || jobStatus === 'RUNNING';
@@ -164,6 +228,17 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
   const canResume = !isJobActive && (jobStatus === 'INTERRUPTED' || jobStatus === 'PARTIAL');
   const costAttr = overlay?.telemetry?.costAttribution;
   const timingSep = overlay?.telemetry?.timingSeparation;
+  const fusion = overlay?.evidenceFusion;
+  const currentProfilePage =
+    taskProfile?.pages?.find((p) => p.pageNo === (currentPage || 1)) || taskProfile?.pages?.[0] || null;
+
+  const formatAiAuxLabel = (status?: string) => {
+    if (status === 'AVAILABLE_AGREED') return '可用 · 无冲突';
+    if (status === 'AVAILABLE_CONFLICTED') return '可用 · 存在冲突';
+    if (status === 'PARTIAL_DEGRADED') return '部分降级';
+    if (status === 'UNAVAILABLE_TIMEOUT') return '不可用 / 超时';
+    return '无需调用';
+  };
 
   const formatScopeBadge = (scope?: string) => {
     if (!scope || scope === 'full_page') return '整页';
@@ -205,60 +280,83 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
           </span>
         </button>
 
-        {canTrigger && taskId && (
+        {taskId && (
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="选择文档侧"
-              value={side}
-              onChange={(e) => setSide(e.target.value as 'both' | 'old' | 'new')}
-              className="wb-input h-8 px-2 text-[12px] bg-white"
-            >
-              <option value="both">智能单/双侧</option>
-              <option value="old">仅基准文档 (old)</option>
-              <option value="new">仅目标文档 (new)</option>
-            </select>
-            {typeof currentPage === 'number' && currentPage > 0 && (
-              <button
-                type="button"
-                disabled={submitting || isJobActive}
-                onClick={() => void triggerRun([currentPage], true)}
-                className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
-              >
-                {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                <span>复核第 {currentPage} 页</span>
-              </button>
-            )}
-            {canResume && (
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => void triggerRun(undefined, true)}
-                className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
-                title="跳过已完成区域，仅续跑未完成区域"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>断点续跑</span>
-              </button>
-            )}
             <button
               type="button"
-              disabled={submitting || isJobActive}
-              onClick={() => void triggerRun(undefined, true)}
-              className="wb-btn-primary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+              disabled={loadingProfile}
+              onClick={() => void loadTaskProfile()}
+              className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+              title="纯确定性本地画像，零外部模型调用，不含敏感业务正文"
             >
-              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-              <span>智能筛选困难区域复核</span>
+              {loadingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{showProfilePanel ? '刷新文档画像' : '文档画像与路由'}</span>
             </button>
-            {isJobActive && (
-              <button
-                type="button"
-                disabled={cancelling}
-                onClick={() => void handleCancel()}
-                className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1 text-danger"
-              >
-                <Square className="w-3 h-3" />
-                <span>取消</span>
-              </button>
+            {canTrigger && (
+              <>
+                <button
+                  type="button"
+                  disabled={savingProfile}
+                  onClick={() => void saveAsReferenceProfile()}
+                  className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+                >
+                  {savingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>保存基准画像</span>
+                </button>
+                <select
+                  aria-label="选择文档侧"
+                  value={side}
+                  onChange={(e) => setSide(e.target.value as 'both' | 'old' | 'new')}
+                  className="wb-input h-8 px-2 text-[12px] bg-white"
+                >
+                  <option value="both">智能单/双侧</option>
+                  <option value="old">仅基准文档 (old)</option>
+                  <option value="new">仅目标文档 (new)</option>
+                </select>
+                {typeof currentPage === 'number' && currentPage > 0 && (
+                  <button
+                    type="button"
+                    disabled={submitting || isJobActive}
+                    onClick={() => void triggerRun([currentPage], true)}
+                    className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+                  >
+                    {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                    <span>复核第 {currentPage} 页</span>
+                  </button>
+                )}
+                {canResume && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void triggerRun(undefined, true)}
+                    className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+                    title="跳过已完成区域，仅续跑未完成区域"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>断点续跑</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={submitting || isJobActive}
+                  onClick={() => void triggerRun(undefined, true)}
+                  className="wb-btn-primary h-8 px-2.5 text-[12px] inline-flex items-center gap-1"
+                >
+                  {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>智能筛选困难区域复核</span>
+                </button>
+                {isJobActive && (
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => void handleCancel()}
+                    className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1 text-danger"
+                  >
+                    <Square className="w-3 h-3" />
+                    <span>取消</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -295,6 +393,101 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                   <span>{note}</span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {fusion && (
+            <div className="space-y-2">
+              <div className="wb-hairline-grid grid grid-cols-1 sm:grid-cols-3 text-[12px]">
+                <div className="wb-hairline-cell px-3 py-2">
+                  <div className="wb-meta">差异核验状态</div>
+                  <div className={`font-semibold ${fusion.hasActualDifference ? 'text-danger' : 'text-success'}`}>
+                    {fusion.hasActualDifference
+                      ? `发现实际差异（L1:${fusion.l1DiffCount} · 视觉:${fusion.visualDiffCount}）`
+                      : '未发现业务差异'}
+                  </div>
+                </div>
+                <div className="wb-hairline-cell px-3 py-2">
+                  <div className="wb-meta">必要范围覆盖状态</div>
+                  <div className={`font-semibold ${fusion.verificationCoverageComplete ? 'text-success' : 'text-warning'}`}>
+                    {fusion.verificationCoverageComplete
+                      ? '全部必要区域覆盖完整'
+                      : `存在 ${fusion.unverifiedRegionCount} 处未完成核验/降级区域`}
+                  </div>
+                </div>
+                <div className="wb-hairline-cell px-3 py-2">
+                  <div className="wb-meta">AI 辅助证据可用性</div>
+                  <div className="font-semibold text-ink-900">
+                    {formatAiAuxLabel(fusion.aiAuxiliaryEvidenceStatus)}
+                    {fusion.conflictCount > 0 ? `（冲突 ${fusion.conflictCount} 项）` : ''}
+                  </div>
+                </div>
+              </div>
+              {fusion.conflicts.length > 0 && (
+                <div className="space-y-1">
+                  {fusion.conflicts.map((cf, cIdx) => (
+                    <div
+                      key={cIdx}
+                      className="rounded-none border border-danger-line bg-danger-soft px-3 py-1.5 text-[12px] text-danger"
+                    >
+                      <span className="wb-mono font-semibold mr-2">[{cf.conflictType}]</span>
+                      {cf.pageNo ? `P${cf.pageNo}：` : ''}
+                      {cf.rationale}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {showProfilePanel && taskProfile && (
+            <div className="wb-glass-well border border-border-subtle p-3 space-y-2.5 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-ink-900">基准文档画像与 L1/L2/L3 路由分布</span>
+                  <span className="wb-badge wb-mono">{taskProfile.templateId}</span>
+                  <span className="wb-badge">文本健康度 {(taskProfile.documentTextHealthScore * 100).toFixed(0)}%</span>
+                  {profileCacheHit && <span className="wb-badge wb-badge-success">C0 缓存命中</span>}
+                </div>
+                <span className="wb-meta wb-mono">
+                  L1:{(taskProfile.routeDistribution.L1_NATIVE || 0) + (taskProfile.routeDistribution.L1_VISUAL || 0)} · L2:{taskProfile.routeDistribution.L2_OCR || 0} · L3:{taskProfile.routeDistribution.L3_VL_CANDIDATE || 0} · 复核:{taskProfile.routeDistribution.MANUAL_REVIEW || 0}
+                </span>
+              </div>
+              {currentProfilePage && (
+                <div className="space-y-1.5">
+                  <div className="wb-meta">
+                    当前页 P{currentProfilePage.pageNo}（{currentProfilePage.pageCategory} · 推荐 {currentProfilePage.recommendedPageRoute} · 文本 {currentProfilePage.textLayerHealth.charCount} 字 · 表格 {currentProfilePage.tableSummary.tableCount} · 红章 {currentProfilePage.visualSignals.redSealCount} · 遮盖 {currentProfilePage.visualSignals.blueRedactionMaskCount}）
+                  </div>
+                  {currentProfilePage.regions.length > 0 && (
+                    <div className="overflow-x-auto border border-border-subtle bg-white">
+                      <table className="w-full text-left border-collapse text-[12px]">
+                        <thead>
+                          <tr className="bg-surface-2 border-b border-border-subtle text-ink-600">
+                            <th className="px-2 py-1.5 font-medium">区域 ID</th>
+                            <th className="px-2 py-1.5 font-medium">类型</th>
+                            <th className="px-2 py-1.5 font-medium">坐标框 (pt)</th>
+                            <th className="px-2 py-1.5 font-medium">风险</th>
+                            <th className="px-2 py-1.5 font-medium">推荐路径</th>
+                            <th className="px-2 py-1.5 font-medium">回退</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {currentProfilePage.regions.slice(0, 12).map((reg) => (
+                            <tr key={reg.regionId} className="border-b border-border-subtle last:border-b-0">
+                              <td className="px-2 py-1 wb-mono">{reg.regionId}</td>
+                              <td className="px-2 py-1">{reg.regionType}</td>
+                              <td className="px-2 py-1 wb-mono">[{reg.bboxPdf.join(', ')}]</td>
+                              <td className="px-2 py-1">{reg.businessRiskLevel}</td>
+                              <td className="px-2 py-1"><span className="wb-badge wb-mono">{reg.recommendedRoute}</span></td>
+                              <td className="px-2 py-1 wb-mono text-ink-500">{reg.fallbackRoute}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -369,6 +562,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                       {item.regionRender && !item.regionRender.isFullPage
                         ? ` · ${item.regionRender.widthPx}×${item.regionRender.heightPx} (${item.regionRender.dpi}DPI)`
                         : ''}
+                      {item.regionRender?.mappingReversible === false ? ' · 坐标不可逆' : ''}
                       {' · '}
                       {item.requestId}
                     </div>
