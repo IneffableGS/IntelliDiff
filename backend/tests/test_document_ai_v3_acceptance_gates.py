@@ -31,10 +31,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _AUTHORIZED_STRICT_PDF_CORE_FILES = frozenset(
     {
-        # Limited controlled core unlock explicitly authorized for the Strict PDF Verification Engine:
+        # Limited controlled core unlock explicitly authorized for the Strict PDF Verification Engine
+        # + P0 Page Mapping Accuracy Convergence (6/42 core files; 36/42 remain 0-byte unchanged):
         "backend/app/services/pdf_compare/engine.py",
         "backend/app/services/pdf_compare/extract.py",
         "backend/app/services/pdf_compare/graphics.py",
+        "backend/app/services/pdf_compare/match.py",
         "backend/app/services/pdf_compare/routing.py",
         "backend/app/services/pdf_compare/text_diff.py",
         # New additive strict companion modules (zero rewrite of existing core algorithms):
@@ -45,7 +47,7 @@ _AUTHORIZED_STRICT_PDF_CORE_FILES = frozenset(
 
 
 def test_gate_zero_unauthorized_modifications_to_42_protected_core_files() -> None:
-    """Hard Gate: 37 untouched protected core files (incl. execution_governance.py & 8 baseline GT) remain 0-byte changed."""
+    """Hard Gate: 36 untouched protected core files (incl. visual.py, execution_governance.py & 8 baseline GT) remain 0-byte changed."""
     protected = [
         "backend/app/services/pdf_compare",
         "backend/app/services/execution_governance.py",

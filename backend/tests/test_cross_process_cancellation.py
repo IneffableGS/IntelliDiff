@@ -332,3 +332,127 @@ def test_cleanup_task_temp_files_strictly_scoped_to_task_id(tmp_path: Path) -> N
     tmp_res.write_text("remove", encoding="utf-8")
     assert _cleanup_task_temp_files(task_dir) == 1
     assert not tmp_res.exists()
+
+
+def test_stale_heartbeat_worker_fencing_never_overwrites_recovered_task(tmp_path: Path) -> None:
+    """If a running worker pauses past the stale-heartbeat window and another replica recovers the task
+    as `failed`, the resuming stale worker MUST NOT overwrite the terminal `failed` row with `succeeded`."""
+    import threading
+    from app.services.compare_engines.base_native import NativeCompareEnginePlugin
+
+    db_file = tmp_path / "fencing.db"
+    eng = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(eng)
+    now = datetime.now(timezone.utc)
+    task_id = "CMP-FENCE0000001"
+    entered_exec = threading.Event()
+    allow_finish = threading.Event()
+
+    class _PausingPlugin(NativeCompareEnginePlugin):
+        def capability(self):  # pragma: no cover
+            raise NotImplementedError
+
+        def validate_options(self, options=None):
+            return dict(options or {})
+
+        def execute_native(self, **kwargs):
+            entered_exec.set()
+            allow_finish.wait(timeout=5.0)
+            return ComparisonResult(
+                protocolVersion=UNIFIED_PROTOCOL_VERSION,
+                taskId=kwargs.get("task_id") or task_id,
+                formatFamily="text",
+                engineId="text_v1",
+                engineVersion="2.0.0",
+                compareMode="strict",
+                status="succeeded",
+                verdict="PASS",
+                summary={},
+                differences=[],
+                coverage=UnifiedCoverageLedger(),
+            )
+
+    with Session(eng) as sess:
+        sess.add(
+            CompareTaskRow(
+                id=task_id,
+                source_table="compare_tasks",
+                source_task_id=task_id,
+                format_family="text",
+                engine_id="text_v1",
+                engine_version="2.0.0",
+                compare_mode="strict",
+                status="queued",
+                verdict="INCOMPLETE",
+                baseline_file_name="a.txt",
+                target_file_name="b.txt",
+                baseline_size=2,
+                target_size=2,
+                baseline_sha256="aa",
+                target_sha256="bb",
+                created_by="alice",
+                options_json={},
+                unified_result_json=None,
+                reviews_json={},
+                error_message="",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        sess.commit()
+
+    worker = threading.Thread(
+        target=_execute_native_async_task,
+        args=(eng, task_id, _PausingPlugin(), "light_inline"),
+        kwargs={
+            "baseline_name": "a.txt",
+            "target_name": "b.txt",
+            "baseline_bytes": b"aa",
+            "target_bytes": b"bb",
+            "validated_options": {},
+        },
+    )
+    worker.start()
+    assert entered_exec.wait(timeout=5.0)
+
+    # Simulate stale heartbeat -> sibling replica marks task failed
+    with Session(eng) as sess:
+        row = sess.get(CompareTaskRow, task_id)
+        assert row is not None and row.status == "running"
+        assert isinstance(row.options_json, dict) and row.options_json.get("_workerClaimId")
+        row.updated_at = now - timedelta(seconds=600)
+        sess.commit()
+        assert recover_interrupted_unified_compare_tasks(sess, stale_seconds=60) == 1
+
+    # Resume paused worker; fencing guard MUST prevent overwriting `failed` with `succeeded`!
+    allow_finish.set()
+    worker.join(timeout=5.0)
+
+    with Session(eng) as sess:
+        final_row = sess.get(CompareTaskRow, task_id)
+        assert final_row is not None
+        assert final_row.status == "failed"
+        assert final_row.verdict == "INCOMPLETE"
+        assert final_row.unified_result_json is None
+    eng.dispose()
+
+
+def test_text_compute_line_diff_cooperative_cancel_mid_loop() -> None:
+    """`compute_line_diff` cooperatively aborts mid-loop via `cancel_check` on large text inputs."""
+    from app.services.compare_engines.text_common import compute_line_diff
+
+    big_a = "\n".join(f"Row {i:05d} baseline clause" for i in range(2000))
+    big_b = "\n".join(f"Row {i:05d} target clause" for i in range(2000))
+    calls = [0]
+
+    def _cancel_after_three() -> bool:
+        calls[0] += 1
+        return calls[0] >= 4
+
+    try:
+        compute_line_diff(big_a, big_b, cancel_check=_cancel_after_three)
+        raise AssertionError("Expected TaskCancelledError mid-diff")
+    except TaskCancelledError as exc:
+        assert exc.stage.startswith("line_diff")
+        assert calls[0] >= 4
+

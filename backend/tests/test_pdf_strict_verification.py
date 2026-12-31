@@ -491,3 +491,318 @@ def test_api_manual_pdf_and_unified_compare_propagate_strict_mode(tmp_path: Path
         assert r_uni.status_code == 201, r_uni.text
         uni_task = r_uni.json()["data"]["task"]
         assert uni_task["verdict"] == "FAIL"
+
+
+# ---------------------------------------------------------------------------
+# Phase 2–4 Convergence Tests: Position/Font Sweeps, Dual-Mode Content Safety,
+# Fast-Path 6-Case Compliance, Strict Non-Degradation & Visual Coverage Honesty
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "shift_pt,expect_detected,expect_risk",
+    [
+        (0.001, False, None),
+        (0.01, False, None),
+        (0.05, False, None),
+        (0.10, False, None),
+        (0.25, True, "low"),
+        (0.50, True, "low"),
+        (1.00, True, "medium"),
+        (1.49, True, "medium"),
+        (1.50, True, "medium"),
+        (2.00, True, "medium"),
+    ],
+)
+def test_strict_position_threshold_sweep_three_layer_separation(
+    shift_pt: float,
+    expect_detected: bool,
+    expect_risk: str | None,
+) -> None:
+    """Verify 3-layer separation: numeric epsilon (<=0.1pt) vs detection (>=0.25pt) vs major severity (>=1.0pt)."""
+    base = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 80.0, "y": 120.0, "text": "Insured Sum: 500,000.00 CNY", "size": 11.0}]}])
+    shifted = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 80.0 + shift_pt, "y": 120.0, "text": "Insured Sum: 500,000.00 CNY", "size": 11.0}]}])
+    res = compare_pdf_bytes(
+        base, shifted, task_id=f"SWEEP-POS-{shift_pt}", old_name="a.pdf", new_name="b.pdf",
+        verification_mode="strict", llm_enabled=False,
+    )
+    pos_diffs = [d for d in res["diffs"] if (d.get("evidence") or {}).get("kind") == "position"]
+    if expect_detected:
+        assert pos_diffs, f"Expected shift {shift_pt} pt to be detected in strict mode!"
+        assert pos_diffs[0]["risk"] == expect_risk
+        assert res["standardVerdict"] == "FAIL"
+    else:
+        assert not pos_diffs, f"Float noise {shift_pt} pt should NOT emit spurious position diff!"
+
+
+@pytest.mark.parametrize(
+    "new_pt,expect_detected,expect_risk",
+    [
+        (8.99, False, None),
+        (8.95, True, "low"),
+        (8.90, True, "low"),
+        (8.80, True, "low"),
+        (8.75, True, "medium"),
+        (8.50, True, "medium"),
+    ],
+)
+def test_strict_font_size_threshold_sweep_three_layer_separation(
+    new_pt: float,
+    expect_detected: bool,
+    expect_risk: str | None,
+) -> None:
+    """Verify strict font-size sweep around 9.0 pt (ignores 0.01pt rounding, catches >=0.05pt with layered severity)."""
+    base = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 80.0, "y": 120.0, "text": "Policy Contract Clause Section 4.1", "size": 9.0}]}])
+    mut = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 80.0, "y": 120.0, "text": "Policy Contract Clause Section 4.1", "size": new_pt}]}])
+    res = compare_pdf_bytes(
+        base, mut, task_id=f"SWEEP-FS-{new_pt}", old_name="a.pdf", new_name="b.pdf",
+        verification_mode="strict", llm_enabled=False,
+    )
+    font_diffs = [d for d in res["diffs"] if (d.get("evidence") or {}).get("kind") == "font"]
+    if expect_detected:
+        assert font_diffs, f"Expected font size 9.0 -> {new_pt} pt to be detected in strict mode!"
+        assert font_diffs[0]["risk"] == expect_risk
+    else:
+        assert not font_diffs, f"Rounding noise 9.0 -> {new_pt} pt should NOT emit spurious font diff!"
+
+
+@pytest.mark.parametrize(
+    "case_name,old_txt,new_txt",
+    [
+        ("decimal_dot", "Amount: 100.00 CNY", "Amount: 10000 CNY"),
+        ("single_digit", "Sum Insured: 500,000.00", "Sum Insured: 500,001.00"),
+        ("negative_sign", "Adjustment: -5.20%", "Adjustment: +5.20%"),
+        ("percent_symbol", "Rate: 3.50%", "Rate: 3.50"),
+        ("unit_change", "Benefit: 500,000 Yuan", "Benefit: 500,000 TenThousand"),
+        ("policy_no", "PolicyNo: 8808128327101488", "PolicyNo: 8808128327101489"),
+        ("date_change", "Effective Date: 2026-01-15", "Effective Date: 2026-01-16"),
+        ("negation_polarity", "Insurer shall pay death benefit", "Insurer shall not pay death benefit"),
+        ("single_char", "Plan Type: A", "Plan Type: B"),
+    ],
+)
+def test_dual_mode_content_safety_never_misses_business_diffs(
+    case_name: str,
+    old_txt: str,
+    new_txt: str,
+) -> None:
+    """BOTH tolerant and strict modes MUST detect every real business content change (zero false PASS)."""
+    p_old = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 60, "y": 100, "text": old_txt, "size": 11.0}]}])
+    p_new = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 60, "y": 100, "text": new_txt, "size": 11.0}]}])
+    for mode in ("tolerant", "strict"):
+        res = compare_pdf_bytes(
+            p_old, p_new, task_id=f"SAFE-{mode}-{case_name}", old_name="a.pdf", new_name="b.pdf",
+            verification_mode=mode, llm_enabled=False,
+        )
+        assert res["standardVerdict"] == "FAIL", f"{mode} mode missed {case_name}: {old_txt} -> {new_txt}"
+
+
+@pytest.mark.parametrize(
+    "w_px,h_px,dot_row,dot_col,dot_size",
+    [
+        (2400, 1696, 500, 700, 1),   # 1x1 px single bit!
+        (2400, 1696, 500, 700, 2),   # 2x2 px
+        (2400, 1696, 500, 700, 4),   # 4x4 px
+        (2400, 1696, 500, 700, 6),   # 6x6 px decimal dot
+        (1203, 848, 255, 601, 2),    # Non-byte-aligned width (1203 % 8 = 3) + strip boundary row 255/256!
+        (1203, 848, 840, 1198, 2),   # Tail <256 rows + right padding edge!
+    ],
+)
+def test_dual_mode_1bit_imagemask_micro_dots_and_boundary_rows(
+    w_px: int,
+    h_px: int,
+    dot_row: int,
+    dot_col: int,
+    dot_size: int,
+) -> None:
+    """BOTH tolerant (content safety net) and strict modes detect 1x1..6x6 px dots, non-byte-aligned widths,
+    strip boundaries (row 255/256), and tail rows on 1-bit ImageMask clause pages."""
+    def _build_mask_pdf(with_dot: bool) -> bytes:
+        doc = pymupdf.open()
+        pw, ph = B5_LANDSCAPE
+        try:
+            arr = np.zeros((h_px, w_px), dtype=np.uint8)
+            arr[100:120, 100 : w_px - 100] = 1
+            if with_dot:
+                arr[dot_row : dot_row + dot_size, dot_col : dot_col + dot_size] = 1
+            packed = np.packbits(arr, axis=1, bitorder="big").tobytes()
+            comp = zlib.compress(packed)
+            pg = doc.new_page(width=pw, height=ph)
+            ix = doc.get_new_xref()
+            doc.update_object(
+                ix,
+                f"<< /Type /XObject /Subtype /Image /Width {w_px} /Height {h_px} "
+                f"/BitsPerComponent 1 /ImageMask true /Decode [1 0] /Filter /FlateDecode /Length {len(comp)} >>",
+            )
+            doc.update_stream(ix, comp, compress=False)
+            doc.xref_set_key(pg.xref, "Resources", f"<< /XObject << /Im1 {ix} 0 R >> >>")
+            content = f"q 0 0 0 rg {pw:.2f} 0 0 {ph:.2f} 0 0 cm /Im1 Do Q\n".encode("ascii")
+            cx = doc.get_new_xref()
+            doc.update_object(cx, f"<< /Length {len(content)} >>")
+            doc.update_stream(cx, content)
+            doc.xref_set_key(pg.xref, "Contents", f"{cx} 0 R")
+            return doc.tobytes()
+        finally:
+            doc.close()
+
+    p_old = _build_mask_pdf(False)
+    p_new = _build_mask_pdf(True)
+    for mode in ("tolerant", "strict"):
+        res = compare_pdf_bytes(
+            p_old, p_new, task_id=f"IM-DOT-{mode}-{w_px}-{dot_row}-{dot_size}",
+            old_name="a.pdf", new_name="b.pdf", verification_mode=mode, llm_enabled=False,
+        )
+        assert res["standardVerdict"] == "FAIL", f"{mode} missed {dot_size}x{dot_size}px dot at ({dot_row},{dot_col}) in {w_px}x{h_px}"
+
+
+def test_identical_bytes_fast_path_six_compliance_cases(tmp_path: Path) -> None:
+    """Identical-bytes fast path NEVER bypasses DocumentSpecProfile, corruption, encryption, page limits, or objects."""
+    b5 = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 60, "y": 100, "text": "Valid B5 Policy", "size": 11.0}]}])
+    a4 = _make_pdf([{"size": A4_PORTRAIT, "texts": [{"x": 60, "y": 100, "text": "Wrong Paper A4", "size": 11.0}]}])
+
+    # 1. Valid identical B5 -> PASS + specCompliant=True
+    r1 = compare_pdf_bytes(
+        b5, b5, task_id="FP-1", old_name="b5.pdf", new_name="b5.pdf",
+        verification_mode="strict", document_profile="insurance_policy_b5_landscape", llm_enabled=False,
+    )
+    assert r1["standardVerdict"] == "PASS"
+    assert r1["summary"]["fastPathAudit"]["fileByteIdentical"] is True
+    assert r1["summary"]["fastPathAudit"]["specCompliant"] is True
+
+    # 2. Byte-identical A4 against B5 spec -> FAIL (strict) & non-PASS (tolerant with explicit profile!)
+    r2_s = compare_pdf_bytes(
+        a4, a4, task_id="FP-2S", old_name="a4.pdf", new_name="a4.pdf",
+        verification_mode="strict", document_profile="insurance_policy_b5_landscape", llm_enabled=False,
+    )
+    assert r2_s["standardVerdict"] == "FAIL"
+    assert r2_s["summary"]["fastPathAudit"]["specCompliant"] is False
+
+    r2_t = compare_pdf_bytes(
+        a4, a4, task_id="FP-2T", old_name="a4.pdf", new_name="a4.pdf",
+        verification_mode="tolerant", document_profile="insurance_policy_b5_landscape", llm_enabled=False,
+    )
+    assert r2_t["standardVerdict"] != "PASS"
+    assert r2_t["summary"]["fastPathAudit"]["specCompliant"] is False
+
+    # 3. Identical corrupt bytes -> INCOMPLETE (never PASS!)
+    corrupt = b"%PDF-1.7\nCORRUPT_GARBAGE_STREAM_NO_EOF"
+    r3 = compare_pdf_bytes(
+        corrupt, corrupt, task_id="FP-3", old_name="bad.pdf", new_name="bad.pdf",
+        verification_mode="strict", llm_enabled=False,
+    )
+    assert r3["standardVerdict"] == "INCOMPLETE"
+
+    # 4. Identical password-encrypted PDF -> INCOMPLETE (never PASS!)
+    enc_doc = pymupdf.open(stream=b5, filetype="pdf")
+    enc_bytes = enc_doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secret123", owner_pw="owner123")
+    enc_doc.close()
+    r4 = compare_pdf_bytes(
+        enc_bytes, enc_bytes, task_id="FP-4", old_name="enc.pdf", new_name="enc.pdf",
+        verification_mode="strict", llm_enabled=False,
+    )
+    assert r4["standardVerdict"] == "INCOMPLETE"
+
+    # 5. Over page limit -> 413 too_many_pages in pdf_compare_store
+    from app.services.pdf_compare_store import _check_pdf_page_limit
+    from app.services.records import ApiError
+
+    many_pdf = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 40, "y": 40, "text": f"P{i}", "size": 10.0}]} for i in range(5)])
+    with pytest.raises(ApiError) as exc_info:
+        _check_pdf_page_limit(many_pdf, many_pdf, Settings(compare_max_pages=3))
+    assert exc_info.value.status_code == 413
+
+    # 6. Identical bytes still runs objects/signature inspection (not_run is never emitted)
+    assert r1["summary"]["fastPathAudit"]["objectsStatus"] != "not_run"
+
+
+def test_strict_policy_non_degradation_rejects_invalid_profile_and_isolates_batch_fps(tmp_path: Path) -> None:
+    """Invalid verificationMode or documentProfile returns HTTP 400 (zero silent downgrade),
+    and batch strict fingerprints never collide with tolerant fingerprints."""
+    from app.services.batch_runner import _local_vendor_pair_fingerprint
+
+    fp_tol = _local_vendor_pair_fingerprint("obj-1", 12345, 99999, strategy_version="tolerant-v3.1:none")
+    fp_str = _local_vendor_pair_fingerprint(
+        "obj-1", 12345, 99999, strategy_version="strict:strict-v1.0:insurance_policy_b5_landscape"
+    )
+    assert fp_tol != fp_str
+
+    settings = Settings(
+        database_url=f"sqlite+pysqlite:///{tmp_path / 'nondeg.db'}",
+        pdf_compare_dir=str(tmp_path / "pdf"),
+        auth_enabled=False,
+        rbac_enabled=False,
+        csrf_enabled=False,
+    )
+    app = create_app(settings=settings)
+    sample = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 50, "y": 80, "text": "Test", "size": 10.0}]}])
+    with TestClient(app) as client:
+        r_pdf = client.post(
+            "/api/v1/pdf-compare/tasks",
+            files={"old_pdf": ("a.pdf", sample, "application/pdf"), "new_pdf": ("b.pdf", sample, "application/pdf")},
+            data={"verificationMode": "strict", "documentProfile": "typo_nonexistent_profile"},
+        )
+        assert r_pdf.status_code == 400
+
+        r_uni = client.post(
+            "/api/v1/compare/tasks",
+            files={"baselineFile": ("a.pdf", sample, "application/pdf"), "targetFile": ("b.pdf", sample, "application/pdf")},
+            data={"compareMode": "strict", "optionsJson": '{"verificationMode":"strict","documentProfile":"typo_nonexistent_profile"}'},
+        )
+        assert r_uni.status_code == 400
+
+        r_uni_form = client.post(
+            "/api/v1/compare/tasks",
+            files={"baselineFile": ("a.pdf", sample, "application/pdf"), "targetFile": ("b.pdf", sample, "application/pdf")},
+            data={"verificationMode": "strict", "documentProfile": "typo_nonexistent_profile"},
+        )
+        assert r_uni_form.status_code == 400
+
+
+def test_visual_coverage_honesty_and_raw_vs_distinct_event_counts() -> None:
+    """High-DPI raster with transparency forced to downsampled render emits screened_only_downsampled
+    (never false PASS), while multi-source diffs report distinctEventCount alongside rawDiffCount."""
+    # 1. High-DPI (>=350 DPI) raster + transparent overlay on non-byte-identical docs -> screened_only_downsampled
+    def _build_hi_dpi_transparent(meta_tag: str) -> bytes:
+        doc = pymupdf.open()
+        pw, ph = B5_LANDSCAPE
+        try:
+            pg = doc.new_page(width=pw, height=ph)
+            arr = np.full((1800, 2600, 3), 245, dtype=np.uint8)
+            arr[200:240, 200:1800] = (30, 30, 30)
+            buf = io.BytesIO()
+            Image.fromarray(arr).save(buf, format="PNG")
+            # Insert 2600x1800 image into 360x250 pt rect -> effective DPI ~ 520 DPI!
+            pg.insert_image(pymupdf.Rect(50, 50, 410, 300), stream=buf.getvalue())
+            # Draw semi-transparent overlay so exact XObject match cannot prove full visible page
+            sh = pg.new_shape()
+            sh.draw_rect(pymupdf.Rect(60, 60, 200, 120))
+            sh.finish(fill=(0.9, 0.2, 0.2), fill_opacity=0.35, color=None)
+            sh.commit()
+            doc.set_metadata({"title": meta_tag})
+            return doc.tobytes()
+        finally:
+            doc.close()
+
+    res_ds = compare_pdf_bytes(
+        _build_hi_dpi_transparent("v1"),
+        _build_hi_dpi_transparent("v2"),
+        task_id="VIS-COV-DS",
+        old_name="a.pdf",
+        new_name="b.pdf",
+        verification_mode="strict",
+        llm_enabled=False,
+    )
+    assert res_ds["visualPages"][0]["evidenceCoverageTier"] == "screened_only_downsampled"
+    assert res_ds["standardVerdict"] != "PASS"
+
+    # 2. Raw multi-source diffs vs distinctEventCount
+    p_a = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 60, "y": 100, "text": "Premium: 100,000.00", "size": 11.0}]}])
+    p_b = _make_pdf([{"size": B5_LANDSCAPE, "texts": [{"x": 66, "y": 100, "text": "Premium: 100,000.00", "size": 11.0}]}])
+    res_ev = compare_pdf_bytes(
+        p_a, p_b, task_id="EVT-CNT", old_name="a.pdf", new_name="b.pdf",
+        verification_mode="strict", llm_enabled=False,
+    )
+    assert res_ev["summary"]["rawDiffCount"] == len(res_ev["diffs"])
+    assert res_ev["summary"]["distinctEventCount"] == len(res_ev["differenceEvents"])
+    assert res_ev["summary"]["distinctEventCount"] >= 1
+    assert res_ev["summary"]["rawDiffCount"] >= res_ev["summary"]["distinctEventCount"]
+
