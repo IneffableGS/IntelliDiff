@@ -1,9 +1,9 @@
 # IntelliDiff 核心 PDF 严格合同核验引擎、P0 双轨页面映射收敛、双模内容安全、全分辨率证据门禁与跨进程任务取消权威交付报告
 
-> **专项分支**：`feat/pdf-strict-verification-engine`（基于 `feat/docai-v3-profiler-precision-verification` `77be2eb4faadc198d9af5530a59945866775c618`，Draft PR `#11`）  
+> **合入基线**：已通过 PR `#11` 正式合入 `main` 主干（发布候选版本 **`v1.1.0-rc.1`**，历史专项分支 `feat/pdf-strict-verification-engine`）  
 > **核心授权范围**：42 个受保护核心文件中仅受控修改 **6 个直接相关文件**（`routing.py`、`extract.py`、`graphics.py`、`match.py`、`text_diff.py`、`engine.py`），其余 **36 / 42 文件保持 0 字节不变**（含 `visual.py`、`fusion.py`、`execution_governance.py`、`chrome_stripper.py`、`session.py`、`ocr_qr.py` 及全部 8 个冻结 `ground_truth/baseline/*` 文件）  
-> **独立干净 Worktree 全量回归**：后端 42 套件 **`432 passed, 0 failed`**（`395 + 37`, exit 0）· 前端 **`tsc --noEmit` 0 错误、`124/124` PASS、`vite build 2.02s`**  
-> **冻结与诚实边界**：`OFFLINE_PACKAGE_BUILD = DEFERRED_BY_OWNER` · `API_CONTRACT_VERIFIED = BLOCKED` · `REAL_MODEL_PERFORMANCE = DEFERRED` · `REAL_BUSINESS_ACCURACY = DEFERRED` · `PRODUCTION_READY = NO`
+> **检测精度与诚实边界说明**：严格模式三层容差将位置检出阈定为 `0.25pt`（中危 `1.0pt`）、字号检出阈定为 `0.05pt`（中危 `0.25pt`）；`0.10–0.25pt` 极微小位置偏移可能受 PDF 浮点舍入与渲染抗锯齿噪声影响，不在自动检出承诺范围内。  
+> **诚实发布边界**：`RELEASE_CANDIDATE_READY = YES` · `LINUX_REAL_ENVIRONMENT_ACCEPTANCE = DEFERRED` · `API_CONTRACT_VERIFIED = BLOCKED` · `REAL_MODEL_PERFORMANCE = DEFERRED` · `REAL_BUSINESS_ACCURACY = DEFERRED` · `PRODUCTION_READY = NO`
 
 ---
 
@@ -12,8 +12,8 @@
 > **口径严正声明**：严格区分 **Git Blob 哈希**、**工作区原始字节 SHA-256（含 CRLF）** 与 **LF 归一化 SHA-256**，绝不将 LF 归一化哈希一致等同于原始字节一致。全部 6 个已授权修改的核心文件已重新纳入候选保护基线，其余 36/42 文件由 `backend/tests/test_document_ai_v3_acceptance_gates.py` 强制门禁锁死零修改。
 
 - **原始 42 文件聚合 LF SHA-256（基线 `eb2adea` / `77be2eb`）**：`1885443B97ED2631CE4687B9FCCF5E05B794538C8A9356204E1364B468890BE6`
-- **候选 42 文件聚合原始字节 SHA-256**：`42F4B90F55960F7D3A24541656FD9436ECCBEDCAFFA5547C16A60D4A678339FF`
-- **候选 42 文件聚合 LF 归一化 SHA-256**：`F4BB992994D9D0AF2E3964526E9750077404A2DC18FE39CE335B386DE0FF38B5`
+- **候选 42 文件聚合原始字节 SHA-256（`v1.1.0-rc.1`）**：`B49464CB50AE4D593EF6B3C32D25DEB9FCD379D9A7676D79E6FD7C2694A53839`
+- **候选 42 文件聚合 LF 归一化 SHA-256（`v1.1.0-rc.1`）**：`83BC6EAAA55BD6D2768E3FC4B999155E2F592171CF5C7A9B8599BCD7CB3B9EF3`
 - **未修改保持字节级不变**：**36 / 42**
 
 | 授权核心文件 (6/42) | Git Blob (`eb2adea` → 候选) | 原始字节 SHA-256 前 16 位（大小 B） | LF 归一化 SHA-256 前 16 位（大小 B） | 必要性与兼容性说明 |
@@ -21,7 +21,7 @@
 | `pdf_compare/routing.py` | `e90544555471` → `2f565c65618c` | `773208792b8d972c` (9,933) → `dbab0cbf09e3839e` (11,167) | `773208792b8d972c` (9,933) → `d96329990ddba23a` (10,909) | 新增 `VerificationMode(TOLERANT/STRICT)`；默认 `tolerant` 100% 兼容 |
 | `pdf_compare/extract.py` | `7d97be20a350` → `07296720d524` | `0a818c520c5c84c6` (68,483) → `255aa50ce6592f85` (74,221) | `0a818c520c5c84c6` (68,483) → `4b43aa20fd747d60` (72,362) | 提取五盒、`/UserUnit`、有效旋转、`italic`；`_page_visual_hash` 排除共享底图 `repeatedBgXrefs`；`pageFeatures["assets"]` 导出非底图主体指纹与 `chromeOnlyText` |
 | `pdf_compare/graphics.py` | `3f87ef506caf` → `db1c4fd6a43f` | `00bb882c6d021d17` (112,683) → `44f57c713e861403` (119,598) | `00bb882c6d021d17` (112,683) → `b4d6af9873c9cba0` (116,695) | 严格模式禁 128–256px 缩略图放行并报 `>1.5pt` 图位偏移；为全部图像（含 >4MP 与 ≤4MP 1-bit `/ImageMask`）补齐 `rawStreamSha256` 与 `isImageMask` |
-| `pdf_compare/match.py` | `99bbab6dc3d5` → `1cd3ccd91a98` | `b12e6bf9f81e638a` (77,015) → `a6065ae8207a5743` (109,061) | `b12e6bf9f81e638a` (77,015) → `07c7fb81d87721c8` (106,692) | **本轮新增有限授权**：非底图稀有主体资产指纹（`DF≤2`）、光栅条款页降权页眉、跨表示懒算 dHash、相邻页交换唯一锚点释放、防不等重数重复页强配、损坏页禁判空白页、F1/F2/F3 零 AI 有界确定性消歧与严格双轨（Track A + Track B） |
+| `pdf_compare/match.py` | `99bbab6dc3d5` → `dcfcf0a02004` | `b12e6bf9f81e638a` (77,015) → `835a593abd3da467` (109,353) | `b12e6bf9f81e638a` (77,015) → `e84b68439ba890bf` (106,974) | **有限授权**：非底图稀有主体资产指纹（`DF≤2`）、光栅条款页降权页眉、跨表示懒算 dHash、相邻页交换唯一锚点释放、防不等重数重复页强配、F2 精确重复页 `rawContentHash`/`rawText` 守卫（防裁切溢出文本误折叠）、损坏页禁判空白页、F1/F2/F3 零 AI 有界确定性消歧与严格双轨（Track A + Track B） |
 | `pdf_compare/text_diff.py` | `49a28ae8319a` → `6e948016abaf` | `67402413ce7c2396` (50,064) → `729b1a90ec6434e0` (59,283) | `67402413ce7c2396` (50,064) → `4d3be1ccede48d9d` (57,904) | 严格三层容差（位置 `0.25pt` 检出 / `1.0pt` 中危；字号 `0.05pt` 检出 / `0.25pt` 中危）、斜体、原始/归一化双轨；`uncertain`/`unreadable` 携带 `topCandidates`/`fallbackAttempted`/`mappingStatus` |
 | `pdf_compare/engine.py` | `d4b888cdb77d` → `d505f8bf9c5b` | `fa08757ca6c15a86` (103,641) → `b2919a3b0445b1dc` (120,491) | `fa08757ca6c15a86` (103,641) → `58fb931e369d5efb` (117,953) | 接入双策略、严格视觉与容错 1-bit `ImageMask` 内容安全网（零改 `visual.py`）、防 `fusion.py` 降级严格排版/字号、快路径强制执行文档规范与对象检查、输出 `pageMappingSummary`/`fastPathAudit`/`rawDiffCount`/`distinctEventCount` |
 

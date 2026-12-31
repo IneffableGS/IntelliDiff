@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     database_url: str = _DEFAULT_MYSQL_URL
     database_auto_migrate: bool = False
     service_name: str = "policy-print-diff-workbench"
-    service_version: str = "1.0.0"
+    service_version: str = "1.1.0-rc.1"
     database_connect_timeout_seconds: int = 5
     database_io_timeout_seconds: int = 30
     database_pool_size: int = 10

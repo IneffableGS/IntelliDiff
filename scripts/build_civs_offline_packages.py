@@ -97,6 +97,8 @@ DEPLOY_DOCS = (
     "DOCUMENT_AI_PERF_V2_REPORT.md",
     "DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md",
     "DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md",
+    "PDF_STRICT_VERIFICATION_ENGINE_REPORT.md",
+    "PDF_STRICT_AUDIT_DPI_TIERED_AND_CANCEL.md",
     "PADDLE_CPU_BOTTLENECK_RESEARCH.md",
     "PADDLEOCR_VL_INTRANET_FIELD_RUNBOOK.md",
 )
@@ -375,6 +377,13 @@ def _run_release_quality_gate(src_root: pathlib.Path, *, skip_build: bool, full_
             "tests/test_document_ai_v3_router_and_fusion.py",
             "tests/test_document_ai_v3_acceptance_gates.py",
             "tests/test_document_ai_v31_audit_and_optimizations.py",
+            "tests/test_document_ai_v31_final_gate.py",
+            "tests/test_pdf_strict_verification.py",
+            "tests/test_page_mapping_accuracy.py",
+            "tests/test_unified_compare_cancellation.py",
+            "tests/test_cross_process_cancellation.py",
+            "tests/test_health.py",
+            "tests/test_roadmap.py",
             "tests/test_compare_platform_api.py",
             "tests/test_compare_engines_phase2_3.py",
             "tests/test_multi_format_accuracy_and_security.py",
@@ -487,6 +496,8 @@ def main(argv: list[str] | None = None) -> int:
         "serviceName": "idiff.service",
         "defaultDeployDir": "/idiff",
         "applicationVersion": version,
+        "releaseStage": "release_candidate",
+        "supportedSourceVersions": ["1.0.0", "1.0.0-docai-off-rc1", "1.1.0-rc.1"],
         "engineVersion": build_manifest["engineVersion"],
         "gitCommitSha": build_manifest["gitCommitSha"],
         "dirty": build_manifest["dirty"],
@@ -518,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "dependencyDelta": {
             "newPackagesRequired": [],
-            "notes": "No new Python wheels, npm packages, or OS RPMs required for Document AI V3 / V3.1 (default OFF: DOCUMENT_AI_ENABLED=false, DOCUMENT_AI_MODE=off, DOCUMENT_AI_BATCH_ALLOWED=false, DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false, DOCUMENT_AI_MAX_CONCURRENCY=1; zero frozen pdf_compare/ changes; zero new MySQL DDL). Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27, pymupdf, numpy, opencv-python-headless, scipy are already present in existing 99-wheel offline wheelhouse.",
+            "notes": "No new Python wheels, npm packages, OS RPMs, or MySQL DDL required for v1.1.0-rc.1 (Document AI V3.1 + Strict PDF Verification + P0 Dual-Track Page Mapping + Universal Cancel). Document AI remains strictly default OFF (DOCUMENT_AI_ENABLED=false, DOCUMENT_AI_MODE=off, DOCUMENT_AI_BATCH_ALLOWED=false, DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false, DOCUMENT_AI_MAX_CONCURRENCY=1). 6/42 authorized PDF core files were updated for Strict PDF & P0 Page Mapping (36/42 unchanged). Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27, pymupdf, numpy, opencv-python-headless, scipy are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
             "alembicRevisions": [

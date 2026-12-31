@@ -5,6 +5,39 @@ import { RoadmapEntry } from '../types/roadmap';
  */
 export const ROADMAP_SEED_20261231: RoadmapEntry[] = [
   {
+    id: 'RM-20261231-03',
+    entryDate: '2026-12-31',
+    title: '发布候选基线（v1.1.0-rc.1）：PDF 严格核验双模式、双轨页面映射、全格式停止对比与离线包收口',
+    summary:
+      '完成多分支研发成果统一合入主干并确立发布候选基线（v1.1.0-rc.1）：上线容错与严格双 PDF 核验策略及独立文档规范（支持 ISO B5 横版保单等），全面优化复杂保单页面映射与置信度诊断，接入 600 DPI 光栅条款低资源精确比较主链，上线全格式工作台运行中「停止对比」与真实后台取消机制，并整合 Document AI V3.1 基准文档画像与多级缓存能力（默认安全关闭，待内网模型服务实测验收后按需启用）。同步交付最新 Linux 全量与增量离线部署候选包，真实内网与生产验收留待环境部署后开展。',
+    category: 'feature',
+    status: 'done',
+    module: 'PDF 严格核验 / 页面映射 / 文档智能 / 任务管理 / 离线发布候选',
+    highlights: [
+      'PDF 核验升级：新增严格核验模式与独立可扩展文档规范（涵盖 ISO B5 横版合同、A4、产品说明书及批单），完整留存细粒度位置、字号、字体样式、颜色、版式与视觉差异，同时保持原有容错核验模式向后兼容',
+      '页面映射优化：升级严格双轨页面映射与稀有主体资产锚点，排除共享信笺底图对页面指纹的干扰并引入确定性有界回退，在工作台清晰展示逐页映射诊断与回退依据，大幅降低正常保单误报人工复核',
+      '文档智能（默认关闭）：整合基准文档画像、语义区域聚焦、多级内容寻址缓存、精确金融数值核验与 PaddleOCR-VL-1.8 / PP-OCRv5 适配能力，默认全量关闭、零外部模型调用，仅在完成内网真实模型契约与资源验收后按配置启用',
+      '性能优化：将 600 DPI 二值光栅条款页原生精确比较接入确定性主链，避免整页高分辨率色彩展开，兼顾细小标点与微墨迹检出精度及服务器内存占用',
+      '任务管理：在 PDF、图片、纯文本、Markdown、结构化数据与代码全格式工作台统一上线「停止对比」交互，贯通前后端协作式与跨进程真实任务取消、并发槽位释放与防陈旧写回保护',
+      '安全与稳定性：严守角色权限门禁、跨站点防护、操作审计与敏感样本隔离边界，完成主干全量自动化回归并构建全新 Linux 离线全量及增量发布候选包（内网真机部署与业务验收尚待执行）',
+    ],
+    affectedPaths: [
+      'backend/app/services/pdf_compare/strict_policy.py',
+      'backend/app/services/pdf_compare/strict_visual.py',
+      'backend/app/services/pdf_compare/match.py',
+      'backend/app/services/pdf_compare/engine.py',
+      'backend/app/services/compare_platform/cancellation.py',
+      'backend/app/services/document_ai/orchestrator.py',
+      'src/components/StopCompareButton.tsx',
+      'src/components/RealPdfDualViewer.tsx',
+      'src/components/MultiFormatWorkbench.tsx',
+      'docs/PDF_STRICT_VERIFICATION_ENGINE_REPORT.md',
+      'docs/DEPLOY_OFFLINE_LINUX.md',
+      'AGENTS.md',
+    ],
+    author: '研发团队',
+  },
+  {
     id: 'RM-20261231-02',
     entryDate: '2026-12-31',
     title: 'Document AI V3.1：独立审计 12 项缺陷收敛、600 DPI ImageMask 低资源引擎与隔离消融验证',

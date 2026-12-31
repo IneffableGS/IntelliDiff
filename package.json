@@ -1,7 +1,7 @@
 {
   "name": "policy-print-diff-workbench",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0-rc.1",
   "description": "瑞智核芯 • 智核比对（RZCore · IntelliDiff）：多格式内容比对、双版 PDF 精准核验、缺陷定位与验证归档工作台",
   "type": "module",
   "engines": {

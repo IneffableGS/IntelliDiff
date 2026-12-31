@@ -2,14 +2,14 @@
 
 本文档面向**完全不联网（无外网访问）**的 Linux x86_64 生产或测试服务器（传统原生离线部署，**不使用 Docker / Docker Compose / CI-CD**，**不要求服务器联网、Git 或 Node.js**），覆盖从**准备机离线打包**到**目标服务器安装、数据库初始化/Alembic 审批升级、服务启动（支持 `systemd` 与非 root `nohup`）、健康检查、运维启停、增量升级/回滚及 V1/V2/V3 验收**的完整操作流程。
 
-已部署实例需要升级时，可直接按[第九节第 4 项](#4-现有实例增量升级整包升级与回滚)执行（推荐使用增量升级包 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`）。首装按第三至八节执行。
+已部署实例需要升级时，可直接按[第九节第 4 项](#4-现有实例增量升级整包升级与回滚)执行（推荐使用最新 `v1.1.0-rc.1` 增量升级包 `idiff-1.1.0-rc.1-linux-x86_64-offline-upgrade.tar.gz`）。首装按第三至八节执行。
 
 > **网络边界总览**
 >
 > | 阶段 | 执行位置 | 网络要求 | 说明 |
 > |---|---|---|---|
 > | 阶段 A：准备与构建 | 开发机 / 联网打包机 | **【需联网准备】**（离线素材齐备后可离线构建） | 构建前端 `dist/`，用 `scripts/build_idiff_offline_packages.py`（兼容旧入口 `scripts/build_civs_offline_packages.py`）校验 99 个 Linux wheels、Python 3.11.18、OCR 模型和 `libgomp.so.1`，生成全量包与增量升级包 |
-> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（首装）或 `idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（增量升级）及同名 `.sha256` 文件 |
+> | 阶段 B：发布包传输与校验 | 开发机 → 目标 Linux 服务器 | **【仅内网/离线介质传输】** | 通过 SFTP 或受控介质传输 `idiff-1.1.0-rc.1-linux-x86_64-offline-full.tar.gz`（首装）或 `idiff-1.1.0-rc.1-linux-x86_64-offline-upgrade.tar.gz`（增量升级）及同名 `.sha256` 文件 |
 > | 阶段 C：安装、配置、建库、启动、验收、运维 | 目标 Linux 服务器 | **【完全离线】** | 全程不访问 PyPI、npm、GitHub、CDN 或任何外网地址；不使用 `--index-url`，全程 `--no-index` |
 
 ---
@@ -53,8 +53,8 @@ IntelliDiff 原生离线部署同时支持**有 root/sudo（systemd 托管）**�
 
 本版本提供两类离线压缩包（均**不包含** Docker/Compose 文件、Windows wheel、真实保单 PDF、`.env` 凭据或 `.data` 本地数据）：
 
-1. **完整离线部署包**：`idiff-1.0.0-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
-2. **增量升级包**：`idiff-1.0.0-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。`UPGRADE_MANIFEST.json` 的 `replacedPaths` 与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 备份替换清单严格一致（含 `docs`、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json`）。
+1. **完整离线部署包**：`idiff-1.1.0-rc.1-linux-x86_64-offline-full.tar.gz`（及 `.sha256`），用于首次安装或完整重建，包含内置 Python 3.11.18、99 个 Linux x86_64 wheel、PP-OCRv4 模型、`libgomp.so.1`、前端 `dist/` 及全部脚本和文档。
+2. **增量升级包**：`idiff-1.1.0-rc.1-linux-x86_64-offline-upgrade.tar.gz`（及 `.sha256`），用于已有内网实例升级，仅包含变动的前后端运行产物、Alembic 迁移、脚本、手册、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json` 与 `SHA256SUMS`，不触碰目标机 `.env`、`.data/`、OCR 模型与 `backend/.venv`。`UPGRADE_MANIFEST.json` 的 `replacedPaths` 与 `deploy/offline-upgrade.sh` / `offline-rollback.sh` 备份替换清单严格一致（含 `docs`、`.env.example`、`BUILD_MANIFEST.json`、`UPGRADE_MANIFEST.json`）。
 
 > **Phase 2–4 多格式引擎离线依赖与打包审计说明**：新增的 `text_v1`（TXT）、`structured_v1`（JSON/XML/YAML/CSV）、`image_v1`（图片）、`markdown_v1`（Markdown）、`code_v1`（多语言代码）与资源守卫（`resource_guard.py`）全部以 **Python 3.11 标准库为核心**，**零新增必选 Linux wheel 依赖**；前端 `dist/index.html` 与本地字体表经打包脚本硬校验**零外网 CDN 引用**（`dist/tesseract/worker.min.js` 内部保留上游库默认字符串但运行时已由前端显式覆盖指向站内 `/tesseract/` 路径）。离线包内置的 `Pillow`、`opencv-python-headless` 与 `PyYAML` 会被引擎自动检测并用于加速/扩展。
 
@@ -955,6 +955,25 @@ tail -n 60 /idiff/.data/diagnostics/server.log
 2. **数据库增量迁移（`20261222_0010`、`20261222_0011`）与列宽/单管理员核对**：生产 MySQL（`DATABASE_AUTO_MIGRATE=false`）须在升级后重启前，由 DBA 备份并按序执行 `docs/mysql-migration-v2.1-users-org-rbac.sql` 与 `docs/mysql-migration-v2.2-users-email-report-push.sql`（若此前未执行新版 `docs/mysql-migration-v3.sql`，请先执行，尤其确保 `6b` 段已将 `workbench_settings.schedule_time` 扩为 `VARCHAR(64)`），或审批执行 `alembic upgrade head` 至 `20261222_0011`。同时确认系统仅存在一名启用管理员账号（`linbowen`，`SELECT username, role, is_active FROM users WHERE role = 'admin';`），并核对「系统设置 → 通知与告警」中 SMTP 主机（无协议/端口前缀、可被服务器解析）与加密方式（`25` 端口明文中继关闭 `STARTTLS`，`465` SSL，`587` STARTTLS）。
 3. **4K 登录页资源回退说明**：`LandscapeLiquidGlassRenderer.ts` 支持按优先级渐进加载 `RUI_wallpaper_4k.webp`、`RUI_wallpaper_masks_4k.webp`、`RUI_wallpaper_brand_mask_4k.webp`；若离线包或目标机未附带 4K 素材，会自动无缝回退至仓库自带的 `RUI_wallpaper_clean.jpg`、`RUI_wallpaper_masks.png`、`RUI_wallpaper_brand_mask.png`，不影响登录与渲染。
 4. **默认配置对齐**：默认批处理调度为每日两次 `11:30` / `16:30`（`BATCH_CRON="30 11,16 * * *"`、`BATCH_SCHEDULE_INTERVAL_MINUTES="1440"`）；默认管理员邮箱 `BOOTSTRAP_ADMIN_EMAIL="linbowen@ruiinsurance.com"`、单位 `BOOTSTRAP_ADMIN_ORG_NAME="总公司"`。
+
+### 2026-12-31 `v1.1.0-rc.1` 发布候选离线升级影响与双服务器部署边界说明
+
+1. **零新增离线依赖与零新增 MySQL DDL**：`v1.1.0-rc.1` 完整整合 Document AI V3.1、Strict PDF 严格核验双模式、独立文档规范（ISO B5 等）、P0 双轨页面映射、600 DPI 1-bit `ImageMask` 解耦主链与全格式跨进程主动取消（Worker Fencing），**零新增 Python wheel（仍为 99 个离线 wheel）、零新增 npm 包、零新增系统 RPM、零新增数据库表或 DDL**；支持从 `1.0.0` / `1.0.0-docai-off-rc1` 通过增量升级包 `idiff-1.1.0-rc.1-linux-x86_64-offline-upgrade.tar.gz` 无损升级。
+2. **默认安全关闭门禁保持不变**：升级后 Document AI 继续默认全量关闭（`DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`、`DOCUMENT_AI_MAX_CONCURRENCY=1`），零外部模型调用；严格核验模式、双轨页面映射、600 DPI `ImageMask` 精确比较与全格式取消**均不依赖远端模型服务即可独立离线运行**。
+3. **两台服务器操作边界明确分离（严禁混用命令）**：
+   - **A. IntelliDiff 应用服务器（默认 `/idiff`、`idiff.service`，端口 `8011`）**：
+     1. 升级前检查磁盘、端口、`alembic_version` 与运行进程，执行 `mysqldump` 逻辑备份与 `.env` / `.data` 备份；
+     2. 停止旧服务（`systemctl stop idiff.service` 或 `bash deploy/offline-nohup.sh stop`）；
+     3. 上传 `idiff-1.1.0-rc.1-linux-x86_64-offline-full.tar.gz`（首装）或 `idiff-1.1.0-rc.1-linux-x86_64-offline-upgrade.tar.gz`（增量）及 `.sha256` 并执行 `sha256sum --check --strict`；
+     4. 首装执行 `bash deploy/offline-install.sh`，增量升级在独立临时目录解压后执行 `bash deploy/offline-upgrade.sh /idiff`；
+     5. 核对 `.env`（保持 `DOCUMENT_AI_ENABLED=false` 及安全默认值），启动服务（`bash deploy/offline-service.sh deploy` 或 `bash deploy/offline-nohup.sh start`）；
+     6. 执行 `curl -fsS http://127.0.0.1:8011/api/v1/health`（确认 `version == "1.1.0-rc.1"` 与 `database == "up"`）、`bash deploy/offline-verify.sh` 及 `backend/.venv/bin/python scripts/verify_intranet_linux_mysql.py`，并在浏览器核对登录、首页、PDF 严格/容错比对、全格式「停止对比」与「更新日志」展示；
+     7. 异常时立即执行 `bash /idiff/deploy/offline-rollback.sh /idiff <STAMP>` 恢复。
+   - **B. PaddleOCR 模型服务器（银河麒麟 V10、海光 x86_64、4C8G、纯 CPU、完全离线）**：
+     1. **无需重复安装本离线包**，继续复用既有离线 PaddleOCR-VL-1.8 与 PP-OCRv5 Mobile 服务、运行 Profile、权重目录、cgroup 内存上限与 Swap 保护机制；
+     2. 在模型机仅执行只读资源基线检查（`bash profile_paddle_cpu_bottleneck.sh`、确认内存/Swap/cgroup 保护及模型权重完整）；
+     3. 在应用机先执行只读契约取证（`backend/.venv/bin/python scripts/collect_paddle_contract_evidence.py --base-url http://<MODEL_HOST>:<PORT>`，仅访问 `/health` 与 `/openapi.json`，默认**零推理调用**），核实 `/ocr` 与 `/layout-parsing` 真实 Schema；
+     4. 仅在契约核实且模型机负载安全后，按 `docs/PADDLEOCR_VL_INTRANET_FIELD_RUNBOOK.md` 串行、单并发执行 `scripts/verify_document_ai_intranet.py --dry-run` → `--stage health` → `--stage ocr-smoke` → `--stage vl-single`，实时监控模型机 CPU/RAM/Swap，严禁并发压测或超时盲目重试。
 
 ### 2026-12-26 离线升级影响说明（Document AI 性能优化 V2，默认保持 OFF）
 

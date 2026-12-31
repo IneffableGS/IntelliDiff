@@ -26,6 +26,7 @@ def test_roadmap_seed_and_crud(client: TestClient) -> None:
     body = res.json()["data"]
     assert body["total"] >= 10
     assert any(item["entryDate"] == "2026-11-25" for item in body["items"])
+    assert any(item["id"] == "RM-20261231-03" for item in body["items"])
 
     # Create
     create_res = client.post(

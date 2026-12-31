@@ -15,7 +15,7 @@ def test_health_reports_live_database():
     assert body["data"] == {
         "ok": True,
         "service": "policy-print-diff-workbench",
-        "version": "1.0.0",
+        "version": "1.1.0-rc.1",
         "database": "up",
         "databaseDialect": "sqlite",
     }

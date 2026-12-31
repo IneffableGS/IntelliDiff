@@ -1,6 +1,6 @@
 [project]
 name = "print-platform-api"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 description = "瑞智核芯 • 智核比对（RZCore · IntelliDiff）多格式内容与双版 PDF 比对 API"
 requires-python = ">=3.11"
 dependencies = [

@@ -10,6 +10,10 @@
 
 ## 2026-12-31（周四）
 
+### 全系统研发收口、PR #9/#10/#11 整合、`v1.1.0-rc.1` 主干发布候选基线确立与 Linux 离线部署候选包交付（`RELEASE_CANDIDATE_READY=YES · PRODUCTION_READY=NO · 42 核心 6 授权/36 零改`）
+
+> 完成当前阶段全系统研发收口与多分支整合：将 PR #9（`fix/docai-audit-remediation`）、PR #10（`feat/docai-v3-profiler-precision-verification`）与 PR #11（`feat/pdf-strict-verification-engine`）按依赖关系自底向上通过 Merge Commit 无冲突合入 `main`（保留 `ai-studio-import` 为 `SUPERSEDED/ARCHIVE_ONLY` 不合并、不删除）。统一升级发布候选版本号至 `1.1.0-rc.1`（`package.json`、`backend/pyproject.toml`、`backend/app/core/config.py`、manifests 及 Git Tag `v1.1.0-rc.1`）；全面收敛 `AGENTS.md`、新增根目录 `CHANGELOG.md`、同步 `README.md` / `ROADMAP.md` / `ARCHITECTURE.md` / `ENGINEERING_KNOWLEDGE.md` / `docs/DEPLOY_OFFLINE_LINUX.md`（明确区分应用服务器与 PaddleOCR 模型服务器双机操作边界）及前后端「更新日志」条目 `RM-20261231-03`；在干净 `main` worktree 执行全量前后端回归并正式解除此前离线打包冻结限制，产出 `dirty=false`、`testsVerified=true` 的最新 Linux x86_64 全量包与增量升级包（保存至独立目录 `dist-offline/v1.1.0-rc.1/`，完整保留历史离线包字节不变）。明确停靠门禁：`INTELLIDIFF_CURRENT_RND=CLOSED`、`RELEASE_CANDIDATE_READY=YES`，而 `LINUX_REAL_ENVIRONMENT_ACCEPTANCE=DEFERRED`、`API_CONTRACT_VERIFIED=BLOCKED`、`REAL_MODEL_PERFORMANCE=DEFERRED`、`REAL_BUSINESS_ACCURACY=DEFERRED`、`PRODUCTION_READY=NO`。
+
 ### Strict PDF 核验精度收敛、P0 双轨页面映射修复、双模内容安全、全分辨率证据门禁与独立干净 Worktree 全量回归（`干净 Worktree 后端 42 套件 432/432 + 前端 124/124 全绿 · 6/42 授权核心 · 36/42 零字节不变 · 离线包继续冻结`）
 
 > 在 `feat/pdf-strict-verification-engine`（承接 `08c839b`，Draft PR `#11`）上完成 P0「页码映射置信度不足，需人工复核」全链路根因修复与 10 项严格核验精度/安全性收敛。本轮新增 `match.py` 最小有限授权，**42 个受保护核心文件共受控修改 6 个**（`routing.py`、`extract.py`、`graphics.py`、`match.py`、`text_diff.py`、`engine.py`），**36/42 文件保持 0 字节不变**（含 `visual.py`、`fusion.py`、`execution_governance.py` 及全部 8 个冻结 `ground_truth/baseline/*` 基线），双口径指纹（Git Blob + 原始字节 SHA-256 + LF 归一化 SHA-256）完整建档；继续冻结离线包构建（`OFFLINE_PACKAGE_BUILD=DEFERRED_BY_OWNER`、`API_CONTRACT_VERIFIED=BLOCKED`、`REAL_MODEL_PERFORMANCE=DEFERRED`、`REAL_BUSINESS_ACCURACY=DEFERRED`、`PRODUCTION_READY=NO`）。详见 [`docs/PDF_STRICT_VERIFICATION_ENGINE_REPORT.md`](docs/PDF_STRICT_VERIFICATION_ENGINE_REPORT.md) 与 `ENGINEERING_KNOWLEDGE.md`（`EK-AI-12`）。
