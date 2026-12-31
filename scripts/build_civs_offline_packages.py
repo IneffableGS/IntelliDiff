@@ -72,7 +72,7 @@ OCR_REQUIRED_WHEELS = (
 )
 
 FORBIDDEN_ARCHIVE_PATTERNS = (
-    re.compile(r"(^|/)(\.env|\.data|oldContracts|newContracts|node_modules|\.venv|__pycache__)(/|$)"),
+    re.compile(r"(^|/)(\.env|\.data|oldContracts|newContracts|reference-corpus|node_modules|\.venv|__pycache__)(/|$)"),
     re.compile(r"\.pdf$", re.IGNORECASE),
     re.compile(r"(win32|win_amd64|macosx).*\.whl$", re.IGNORECASE),
     re.compile(r"(^|/)(Dockerfile\.|docker-compose|docker-entrypoint\.sh|offline-docker-verify\.sh)"),
@@ -96,6 +96,7 @@ DEPLOY_DOCS = (
     "PADDLEOCR_VL_INTEGRATION.md",
     "DOCUMENT_AI_PERF_V2_REPORT.md",
     "DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md",
+    "DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md",
     "PADDLE_CPU_BOTTLENECK_RESEARCH.md",
     "PADDLEOCR_VL_INTRANET_FIELD_RUNBOOK.md",
 )
@@ -121,6 +122,7 @@ RUNTIME_SCRIPTS = (
     "verify_document_ai_intranet.py",
     "verify_intranet_linux_mysql.py",
     "collect_paddle_contract_evidence.py",
+    "profile_reference_pdf.py",
     "profile_paddle_cpu_bottleneck.sh",
 )
 

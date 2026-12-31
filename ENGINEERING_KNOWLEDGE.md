@@ -73,6 +73,7 @@
 | `EK-AI-06` | Benchmark 真值信号泄漏、模拟回退误标真实证据、回放耗时失真与独立工具包隔离缺陷治理 | 评估与治理 | P0 | 2026-12-25 | 否 | `[已合入主干·已验证·真机 DEFERRED]` | A 级 |
 | `EK-AI-07` | Document AI V1 整页双侧冗余调用、跨任务缓存 `pageNo` 串染与共享差异误染单侧路由 | OCR 与 AI | P0 | 2026-12-26 | 否 | `[已合入主干·默认关闭·待内网核验]` | A 级 |
 | `EK-AI-08` | Document AI 独立审计 12 项缺陷（P0 SSRF Fail-Open、Schema 缓存污染、跨语言误锁、同步孤儿与 `request.state.principal` 取值错位） | OCR 与 AI | P0 | 2026-12-29 | 否 | `[已修复·待内网核验]` | A 级 |
+| `EK-AI-09` | Document AI V3 基准画像 210× 图像解码瓶颈、共享信笺底图/600 DPI `ImageMask` 误判、稀疏页对比度与无框 `coreChecks` 覆盖视觉 ROI | OCR 与 AI | P1 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-DEP-01` | 麒麟 V10 `pidfd_open ENOSYS`、8011 端口冲突与 `200/CHDIR` | 部署与运维 | P0 | 2026-12-11 | 是（2 轮） | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-02` | Oracle 11.2 `DPY-3010` 与离线 Thick 缺 `libnsl.so.1` / 升级错序 | 部署与运维 | P0 | 2026-12-11 | 否 | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-03` | 离线打包清单漂移、`glibc >= 2.27` 门槛与 `/civs → /idiff` 迁移坑 | 部署与运维 | P1 | 2026-12-07 | 是（3 轮） | `[已修复·待合入]` | A 级 |
@@ -476,6 +477,14 @@
 - **解决方案**：(1) 强制空白名单 Fail-Closed、拒绝八进制/整数 IPv4 与内嵌凭据、DNS 解析后绑定 IP 连接；(2) 严格 Schema 与错误码校验、协议升至 `norm-v3` 并启动清理历史污染缓存、Single-Flight 领导者 `try/finally` 释放；(3) 迁移至既有离线 `httpx.Client` 实现独立 Connect/Read/Write/Pool 超时与跨语言 `errno`/`winerror` 异常分类，显式降级 `max_concurrency > 1` 并废弃死配置；(4) 同步预算守卫 + `claim_specific_queued_job()` 定向领取 + DB 孤儿恢复；(5) `deps.py` 统一 `get_principal_org_scope()` 与 `require_admin_access()`；(6) 前端落地 11 态就绪解析与能力边界披露，离线包排除 `evaluation/`、补齐内网实机验收及只读契约取证脚本并构建 `dirty=false` 候选包。
 - **关联变更与文档**：`fix/docai-audit-remediation`、`docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md`、`backend/tests/test_document_ai_audit_remediation.py`、`scripts/collect_paddle_contract_evidence.py`。
 - **验证证据与状态**：`[已修复·待内网核验]` — 独立 Mock 38/38、Document AI 80/80、前后端全量回归及 42 核心文件指纹核对全绿；真实 `10.154.0.54` 契约仍为 `API_CONTRACT_SOURCE_INCOMPLETE`（`BLOCKED`），真机项 `DEFERRED`。
+
+#### `EK-AI-09` Document AI V3 基准画像 210× 图像解码瓶颈、共享信笺底图/600 DPI `ImageMask` 误判、稀疏页对比度与无框 `coreChecks` 覆盖视觉 ROI
+- **首次发现与演进**：2026-12-31 在专项分支 `feat/docai-v3-profiler-precision-verification` 对真实脱敏 48 页横版基准保单样本（`REF-POLICY-001`）执行零 PII 本地确定性剖析及 A–G 受控消融时实测发现并一次性根治。
+- **分类 / 严重度 / 模块**：PDF 剖析性能与路由精度 ｜ **P1** ｜ `document_ai/{profiler,visual_prescreen,router_v2}.py`
+- **环境、触发条件与现象**：(1) PyMuPDF `page.get_text("dict")` 默认带 `TEXT_PRESERVE_IMAGES`，对 34 页 600 DPI `6066×4291` 1-bit `ImageMask` 条款页强行解码图像致 `extractMs` 达 `12,816 ms`；(2) P03–P11 核心原生页底层的共享 300 DPI 信笺装饰底图 XObject（`2953×2079`）被误判为全页扫描，导致健康原生表格被误升 L3；(3) 白底稀疏扫描页 `p95-p5` 为 0 误标低画质；(4) 模板匹配贪心顺序对齐在单页退化光栅化时错配后续同类扫描页；(5) 无 BBox 的 `coreChecks` 生成全页候选，在扫描页压过 L1-B 视觉预筛精准定位的差异 ROI。
+- **解决方案**：(1) 显式剥离 `TEXT_PRESERVE_IMAGES` 标志，`extractMs` 由 `12,816 ms` 降至 `61 ms`（**210× 提速**）；(2) 新增 Pass 0 跨页 XObject `xref` 复用统计，区分 `native_with_stationery_bg`、`raster_body_native_chrome` 与 `scanned_image`，并补齐无线框高密数字现金价值表检测；(3) 改为前景墨迹百分位对比度与局部拉普拉斯清晰度评估；(4) 升级模板页面匹配为 `scipy.optimize.linear_sum_assignment` 全局最优指派；(5) 当 L1-B 视觉预筛证明 `≥50%` 精确像素一致块且无非重叠区时，保留精确视觉差异语义 ROI（同时严格保留 `cross_page_table` 与 `cmap_garbled` 整页护栏）。
+- **关联变更与文档**：`feat/docai-v3-profiler-precision-verification`、`docs/DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md`、`backend/tests/test_document_ai_v3_{profiler_and_prescreen,roi_and_coords,tiered_cache,router_and_fusion,acceptance_gates}.py`。
+- **验证证据与状态**：`[已修复·待内网核验]` — 48 页真实脱敏样本实测剖析耗时 `20.6s → 7.73s`；A–G 消融调用降 `85.0%`、发送像素降 `98.3%`；本地硬门禁与回归全绿，内网真实模型推理/耗时/业务精度仍为 `DEFERRED`。
 - **工程经验**：(1) 任何跨模块读取中间件写入的 `request.state` 字段，必须通过 `deps.py` 单一封装函数并经真实登录会话测试，防止手写属性名漂移长期沉默失效；(2) 异常分类严禁匹配操作系统本地化错误文案，必须依赖异常类、`errno`/`winerror` 与请求发送阶段。
 - **来源与可信度**：独立审计实测 + 真实 HTTP Mock 回归 ｜ **A 级（本地代码与 Mock），内网真实契约 BLOCKED / 真机 DEFERRED** ｜ v3.1+。
 

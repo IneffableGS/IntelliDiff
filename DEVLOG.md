@@ -8,6 +8,19 @@
 
 ---
 
+## 2026-12-31（周四）
+
+### IntelliDiff Document AI V3：基准文档画像、确定性双轨核验、五级语义 ROI、C0–C4 多级缓存与 Decimal 证据融合（`PASS WITH CONDITIONS · 内网实机与契约门禁 DEFERRED`）
+
+> 在基于 `fix/docai-audit-remediation`（`f3a72b7`，继承 `main` `eb2adea` + 12 项审计修复 `DEF-01`~`DEF-12`）衍生的独立专项分支 `feat/docai-v3-profiler-precision-verification` 上，完成 Document AI V3 文档智能精准核验全链路升级。**42 个受保护核心文件 0 字节修改**，0 新增数据库表/DDL，0 新增第三方 Python/npm/RPM 依赖，默认全量保持关闭（`DOCUMENT_AI_ENABLED=false`、`MODE=off`、`BATCH_ALLOWED=false`、`VL_ALLOWED_IN_SYNC=false`）。同步新增权威技术手册 [`docs/DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md`](docs/DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md)、工程知识库条目 `EK-AI-09` 及前后端「更新日志」条目 `RM-20261231-01`。
+
+- **Phase 0/1 · 零 PII 基准文档画像、真实脱敏样本校准与 L0/L1-B 确定性视觉预筛（`profiler.py`、`visual_prescreen.py`、`scripts/profile_reference_pdf.py`）**：建立 gitignored `reference-corpus/` 隔离语料目录；对 48 页真实脱敏横版基准保单样本执行纯本地确定性剖析（零客户正文与截图外传），实证识别 9 页信笺底图叠加健康原生核心页、34 页 600 DPI 1-bit `ImageMask` 光栅条款页与 5 页纯图封面/隔页，据此修复 `TEXT_PRESERVE_IMAGES` 解码瓶颈（文本提取 `12,816ms → 61ms` 提速 **210×**，全文档 `20.6s → 7.73s`）、补齐无线框高密现金价值表与蓝颜料遮盖下层文本检测；建设基于 `linear_sum_assignment` 的模板匹配与漂移回退（`visualCheckRequiredOnTarget` 恒为 `True`）、XObject 安全直提与可见渲染分离、受限刚体平移配准（保留配准前后差异、矩阵、置信度与非重叠区）及 6×8 分块精确 SHA-256 视觉短接。
+- **Phase 2/3 · 五级语义 ROI、七阶段可逆坐标链与统一 C0–C4 内容寻址缓存（`coordinate_chain.py`、`roi_renderer.py`、`persistent_cache.py`、`service.py`）**：升级 `R1_CHAR_NUM`~`R5_FULL_PAGE_CROSS` 五级语义 ROI 与视觉差异-表格/KV 边界吸附，实现 0°/90°/180°/270° 旋转、非零 CropBox、留白/缩放与刚体仿射的 7 阶段往返坐标链（误差 `<0.05pt`）及非线性不可逆显式 Fail-Closed；在单一 SQLite WAL 存储上扩展 `C0_DOC_PROFILE` / `C1_PAGE_EXTRACT` / `C2_REGION_ROI` / `C3_MODEL_INFERENCE` / `C4_COMPARE_EVIDENCE` 统一多级内容寻址缓存（含规范化像素指纹、尺寸/色彩空间、模型/版面/产线指纹、跨机构 `org_scope` 隔离与损坏自愈）。
+- **Phase 4/5 · 动态路由集成、Exact `Decimal` 18 项保险关键字段融合与前后端产品化（`router_v2.py`、`evidence_fusion.py`、`orchestrator.py`、`api/v1/document_ai.py`、`rbac_policy.py`、`DocumentAiEvidenceDrawer.tsx`、`DocumentAiStatusPanel.tsx`）**：路由器支持 L1-B 像素一致短接、视觉差异语义 ROI、模板先验+漂移回退、复杂表直达 L3 与模型档位亲和排序；新增 `evidence_fusion.py` 严格基于 `Decimal` 精确比较 18 项金融保险字段（含中文大写金额、正负号、千分位、单位缩放、否定词极性与表格行列关联）并强制分离「实际差异 / 覆盖完整度 / AI 辅助可用性」三维状态；新增 5 条 RBAC 保护文档画像 API（OpenAPI 路由 `119 → 124`）及前端 `DESIGN.md` 直角风格画像与融合证据面板。
+- **Phase 6 · A–G 受控消融实验、硬性门禁与离线打包安全加固（`perf_v3_benchmark.py`、`test_document_ai_v3_*.py`、`build_civs_offline_packages.py`）**：A–G 消融实测（`SIMULATED_MOCK`）相对全页双侧基线 B（20 次调用、`38,411,360 px`），候选 G 降至 **3 次调用（-85.0%，热缓存轮 0 次调用）**、**`653,598 px`（-98.3%）**，单页语义 ROI 相对整页降像素 **91.4%**，全部硬门禁与前后端回归 100% 通过；离线打包清单将 `reference-corpus` 列入禁止归档红线并纳入 `profile_reference_pdf.py`。真实内网模型契约、推理耗时与业务精度继续严格停靠 `DEFERRED` 门禁。
+
+---
+
 ## 2026-12-29（周二）
 
 ### IntelliDiff × PaddleOCR-VL-1.8 独立全链路审计缺陷全量收敛（`DEF-01` ~ `DEF-12`）与候选离线包重构（`LOCAL_REMEDIATION_PASS / INTRANET_CONTRACT_GATE_BLOCKED`）

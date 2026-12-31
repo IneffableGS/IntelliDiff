@@ -1024,6 +1024,25 @@ def build_document_execution_plan(
                     page_rect=None,
                 )
                 if vis_cands:
+                    # When L1-B visual prescreen proved >=50% exact pixel-identical tiles with zero
+                    # non-overlap uncovered regions, EVERY visible pixel change on the page is already
+                    # anchored in `vis_cands` (and snapped to table/KV boundaries); drop bbox-less
+                    # generic full-page fallbacks (`scanned_page_full` / bbox-less `core_field`) while
+                    # strictly retaining `cross_page_table` & `cmap_garbled` full-page guards!
+                    if (
+                        not vis_res.uncovered_regions_pdf
+                        and vis_res.exact_identical_tiles >= (vis_res.total_tiles * 0.5)
+                        and not s_prof.has_cmap_anomaly
+                    ):
+                        cands = [
+                            c for c in cands
+                            if not (
+                                c.bbox_pdf is None
+                                and c.kind in {"scanned_image", "core_field", "ocr_low_conf"}
+                                and "cross_page_table" not in c.semantic_tags
+                                and "cmap" not in c.semantic_tags
+                            )
+                        ]
                     cands.extend(vis_cands)
                     route_src = "VISUAL_PRESCREEN_DIFF"
             if not cands:
