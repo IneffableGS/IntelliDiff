@@ -59,6 +59,26 @@ class VerificationTier(str, Enum):
     L5_MANUAL_REVIEW = "L5_MANUAL_REVIEW"
 
 
+# Explicit 1:1 mapping between Business Routing Tiers (L1/L2/L3/MANUAL_REVIEW in specs & profiler)
+# and Internal Technical Execution Tiers (`VerificationTier` L0-L5 in router_v2.py):
+BUSINESS_TO_INTERNAL_TIER_MAP: dict[str, tuple[str, ...]] = {
+    "L0_CACHE": (VerificationTier.L0_CACHE_REUSE.value,),
+    "L1_NATIVE_OR_VISUAL": (VerificationTier.L1_DETERMINISTIC_ENGINE.value, VerificationTier.L2_LOCAL_OCR.value),
+    "L2_OCR": (VerificationTier.L3_REMOTE_PP_OCRV5.value,),
+    "L3_VL_CANDIDATE": (VerificationTier.L4_REMOTE_PADDLE_VL.value,),
+    "MANUAL_REVIEW": (VerificationTier.L5_MANUAL_REVIEW.value,),
+}
+
+INTERNAL_TO_BUSINESS_TIER_MAP: dict[str, str] = {
+    VerificationTier.L0_CACHE_REUSE.value: "L0_CACHE",
+    VerificationTier.L1_DETERMINISTIC_ENGINE.value: "L1_DETERMINISTIC",
+    VerificationTier.L2_LOCAL_OCR.value: "L1_LOCAL_OCR",
+    VerificationTier.L3_REMOTE_PP_OCRV5.value: "L2_OCR",
+    VerificationTier.L4_REMOTE_PADDLE_VL.value: "L3_VL",
+    VerificationTier.L5_MANUAL_REVIEW.value: "MANUAL_REVIEW",
+}
+
+
 @dataclass(frozen=True)
 class CostEstimate:
     """Conservative, uncertainty-aware cost estimate for a planned recognition unit."""
@@ -858,8 +878,12 @@ def build_document_execution_plan(
         )
         if requested_pages:
             pair_score = max(pair_score, 50.0)
-        if pair_score > 0.0 or requested_pages:
-            scored_pairs.append((pair_score, al, old_prof, new_prof))
+        if pair_score > 0.0 or requested_pages or (
+            vis_map.get(al.new_page if al.new_page is not None else al.old_page) is not None
+            and getattr(vis_map.get(al.new_page if al.new_page is not None else al.old_page), "ai_escalation_needed", False)
+        ):
+            eff_score = pair_score if pair_score > 0.0 else 45.0
+            scored_pairs.append((eff_score, al, old_prof, new_prof))
 
     scored_pairs.sort(
         key=lambda item: (
@@ -880,14 +904,19 @@ def build_document_execution_plan(
         else:
             naive_dual_calls += 1
 
-        # Phase 4 / V3.1 Visual Prescreen Exact-Match Short-Circuit:
-        # Short-circuit ONLY when L1-B visual prescreen proved exact match AND zero AI escalation
-        # AND zero critical/cmap/uninspected deterministic flags remain (low-res match NEVER overrides
-        # an explicit deterministic critical numeric/core diff or CMap anomaly!).
+        # Phase 4 / V3.1 + GATE-V31-02 Visual Prescreen Exact-Match Short-Circuit:
+        # Short-circuit ONLY when L1-B visual prescreen proved FULL/HIGH-RESOLUTION exact match
+        # (`NATIVE_1BIT_FULL_RES_EXACT`, `NATIVE_XOBJECT_FULL_RES_EXACT`, or `HIGH_RES_RENDER_PIXEL_EXACT >= 200 DPI`)
+        # AND zero AI escalation AND zero critical/complex/cmap/uninspected deterministic flags remain.
+        # NEVER short-circuit solely on `LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY`!
         vp_key = al.new_page if al.new_page is not None else al.old_page
         vis_res = vis_map.get(vp_key) if vp_key is not None else None
         vis_boundary = getattr(vis_res, "evidence_coverage_boundary", "LOW_RES_PRESCREEN_ONLY") if vis_res is not None else ""
-        high_res_exact = vis_boundary in {"NATIVE_1BIT_FULL_RES_EXACT", "HIGH_RES_RENDER_PIXEL_EXACT"}
+        high_res_exact = vis_boundary in {
+            "NATIVE_1BIT_FULL_RES_EXACT",
+            "NATIVE_XOBJECT_FULL_RES_EXACT",
+            "HIGH_RES_RENDER_PIXEL_EXACT",
+        }
         has_any_critical_diff = bool(
             (old_prof is not None and old_prof.has_critical_numeric_or_core_diff)
             or (new_prof is not None and new_prof.has_critical_numeric_or_core_diff)
@@ -902,7 +931,8 @@ def build_document_execution_plan(
             and vis_res is not None
             and vis_res.exact_page_pixel_match
             and not vis_res.ai_escalation_needed
-            and (high_res_exact or not has_any_critical_diff)
+            and high_res_exact
+            and not has_any_critical_diff
             and not has_any_complex_table
             and (old_prof is None or not old_prof.has_cmap_anomaly)
             and (new_prof is None or not new_prof.has_cmap_anomaly)
@@ -948,9 +978,40 @@ def build_document_execution_plan(
                 if not new_prof.is_clean_native:
                     new_needed = True
 
+            # GATE-V31-02: Hidden-text / visual-vs-native conflict guard!
+            # Only when NEITHER side would otherwise be verified (`not old_needed and not new_needed`,
+            # i.e. BOTH sides looked `is_clean_native` in text extraction), if L1-B visual prescreen
+            # detected visible pixel differences or uncovered non-overlap zones AND deterministic `diffs[]`
+            # reported ZERO differences on this page pair, escalate instead of silently skipping!
+            page_has_det_diff = any(
+                isinstance(d, dict)
+                and (
+                    (al.old_page is not None and d.get("oldPage") is not None and int(d["oldPage"]) == int(al.old_page))
+                    or (al.new_page is not None and d.get("newPage") is not None and int(d["newPage"]) == int(al.new_page))
+                )
+                for d in (result_json.get("diffs") or [])
+            )
+            unexplained_visual_conflict = bool(
+                (not old_needed and not new_needed)
+                and vis_res is not None
+                and vis_res.ai_escalation_needed
+                and (vis_res.merged_diff_bboxes_pdf or vis_res.uncovered_regions_pdf)
+                and not page_has_det_diff
+            )
+            if unexplained_visual_conflict:
+                if new_prof is not None:
+                    new_needed = True
+                if old_prof is not None:
+                    old_needed = True
+
             if old_needed and new_needed and old_prof is not None and new_prof is not None:
-                sides_plan.append(("old", al.old_page, al.new_page, old_prof, False, "双侧均存在证据不确定性或关键差异，保留双侧核验"))  # type: ignore[arg-type]
-                sides_plan.append(("new", al.new_page, al.old_page, new_prof, False, "双侧均存在证据不确定性或关键差异，保留双侧核验"))  # type: ignore[arg-type]
+                dual_reason = (
+                    "L1-B 视觉预筛检出可见像素差异但原生文本层未报告差异（疑似隐藏文本或图文冲突），强制升级双侧视觉核验"
+                    if unexplained_visual_conflict
+                    else "双侧均存在证据不确定性或关键差异，保留双侧核验"
+                )
+                sides_plan.append(("old", al.old_page, al.new_page, old_prof, False, dual_reason))  # type: ignore[arg-type]
+                sides_plan.append(("new", al.new_page, al.old_page, new_prof, False, dual_reason))  # type: ignore[arg-type]
             elif old_needed and old_prof is not None and al.old_page is not None:
                 reason = (
                     "目标文档已具备完整原生确定性证据，仅对基准文档缺失/困难侧补充辅助推理（确定性核验仍覆盖双侧）"
@@ -1077,6 +1138,7 @@ def build_document_execution_plan(
                 or not perf_opt_enabled
                 or not eff_single_side
                 or not s_prof.has_explicit_native_evidence
+                or (route_src == "VISUAL_PRESCREEN_DIFF" and vis_res is not None and vis_res.ai_escalation_needed)
             ) and ideal_tier in {
                 VerificationTier.L1_DETERMINISTIC_ENGINE,
                 VerificationTier.L2_LOCAL_OCR,

@@ -94,9 +94,11 @@ from app.services.document_ai.roi_renderer import (
 )
 from app.services.document_ai.router_v2 import (
     AlignedPagePair,
+    BUSINESS_TO_INTERNAL_TIER_MAP,
     CostEstimate,
     DocumentExecutionPlan,
     ExecutionUnit,
+    INTERNAL_TO_BUSINESS_TIER_MAP,
     VerificationTier,
     build_document_execution_plan,
     extract_page_alignments,
@@ -129,6 +131,7 @@ __all__ = [
     "AiAuxiliaryEvidenceStatus",
     "AlignedPagePair",
     "AuxiliaryEvidenceRecord",
+    "BUSINESS_TO_INTERNAL_TIER_MAP",
     "CacheTier",
     "CoordinateMapResult",
     "CoordinateTransformChain",
@@ -154,6 +157,7 @@ __all__ = [
     "FusedEvidenceAssessment",
     "GlobalTelemetryRegistry",
     "INSURANCE_CRITICAL_FIELD_RULES",
+    "INTERNAL_TO_BUSINESS_TIER_MAP",
     "ImageMaskComparisonResult",
     "JobTelemetrySummary",
     "L0PreflightReport",

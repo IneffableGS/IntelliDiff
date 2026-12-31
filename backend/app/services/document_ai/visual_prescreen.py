@@ -321,18 +321,19 @@ def _extract_diff_boxes_pdf(
     *,
     page_w_pt: float,
     page_h_pt: float,
-    pixel_threshold: int = 12,
-    high_contrast_threshold: int = 28,
-    min_area_px: int = 16,
-    min_micro_ink_px: int = 2,
+    pixel_threshold: int = 8,
+    high_contrast_threshold: int = 20,
+    min_area_px: int = 6,
+    min_micro_ink_px: int = 1,
 ) -> tuple[float, list[tuple[float, float, float, float]]]:
     """Extract visual diff bounding boxes with dual-channel sensitivity (subtle color + micro-ink decimal/sign).
 
-    Hard safety invariant (AUD-V31-03):
-    - Subtle channel (`diff_max >= pixel_threshold=12`): catches color, shading, and transparency changes.
-    - High-contrast micro-ink channel (`diff_max >= high_contrast_threshold=28`, `min_micro_ink_px=2`):
-      catches single decimal points (`.`), commas (`,`), minus signs (`-`), and 1-stroke digit edits
-      even at 150 DPI without ever being silently dropped by larger area thresholds!
+    Hard safety invariant (AUD-V31-03 + GATE-V31-02):
+    - Subtle channel (`diff_max >= pixel_threshold=8`, `min_area_px=6`): catches low-contrast tiny text,
+      colored thin lines, shading, and transparency changes.
+    - High-contrast micro-ink channel (`diff_max >= high_contrast_threshold=20`, `min_micro_ink_px=1`):
+      catches even 1-pixel decimal points (`.`), commas (`,`), minus signs (`-`), and hairline digit edits
+      without ever being silently dropped by morphological dilation or area thresholds.
     """
     if rgb_a.shape != rgb_b.shape:
         rgb_b = cv2.resize(rgb_b, (rgb_a.shape[1], rgb_a.shape[0]), interpolation=cv2.INTER_AREA)
@@ -628,6 +629,7 @@ def prescreen_page_pair_visual(
     max_pixels: int = 4_000_000,
     allow_safe_direct_xobject: bool = True,
     allow_imagemask_fast_path: bool = True,
+    confirm_low_res_match_dpi: int = 240,
 ) -> VisualPrescreenPageResult:
     """Run L1-B deterministic visual pre-screening across a baseline/target PDF page pair.
 
@@ -726,8 +728,40 @@ def prescreen_page_pair_visual(
     page_w = ext_old.width_pt
     page_h = ext_old.height_pt
 
-    # Exact rendered pixel hash match (bit-exact at rendered DPI; explicitly tags resolution boundary!)
+    # Exact rendered pixel hash match (GATE-V31-02: NEVER trust <200 DPI rendered match alone!)
     if ext_old.pixel_sha256 == ext_new.pixel_sha256 and abs(ext_old.width_pt - ext_new.width_pt) <= 1.0 and abs(ext_old.height_pt - ext_new.height_pt) <= 1.0:
+        is_native_xobj = (
+            ext_old.extraction_mode == "SAFE_DIRECT_XOBJECT"
+            and ext_new.extraction_mode == "SAFE_DIRECT_XOBJECT"
+        )
+        # If matched only at low rendered DPI (<200), auto-upgrade to confirmation DPI (default 240 DPI)
+        # so sub-pixel decimal dots or hairline strokes that vanished at 150 DPI are caught immediately!
+        if (
+            not is_native_xobj
+            and ext_old.dpi < 200
+            and confirm_low_res_match_dpi >= 200
+        ):
+            ext_old_hi = extract_or_render_page_visual(
+                old_pdf,
+                old_page_no,
+                dpi=confirm_low_res_match_dpi,
+                max_pixels=max(max_pixels, 6_000_000),
+                allow_safe_direct_xobject=False,
+            )
+            ext_new_hi = extract_or_render_page_visual(
+                new_pdf,
+                new_page_no,
+                dpi=confirm_low_res_match_dpi,
+                max_pixels=max(max_pixels, 6_000_000),
+                allow_safe_direct_xobject=False,
+            )
+            ext_old, ext_new = ext_old_hi, ext_new_hi
+
+    if ext_old.pixel_sha256 == ext_new.pixel_sha256 and abs(ext_old.width_pt - ext_new.width_pt) <= 1.0 and abs(ext_old.height_pt - ext_new.height_pt) <= 1.0:
+        is_native_xobj = (
+            ext_old.extraction_mode == "SAFE_DIRECT_XOBJECT"
+            and ext_new.extraction_mode == "SAFE_DIRECT_XOBJECT"
+        )
         reg_identity = SafeRegistrationResult(
             applied=False,
             pre_registration_diff_ratio=0.0,
@@ -743,11 +777,15 @@ def prescreen_page_pair_visual(
             position_shift_detected=False,
             registration_note=f"可见页面在 {ext_old.dpi} DPI 下像素 SHA-256 完全一致，零像素差异",
         )
-        cov_boundary = (
-            "HIGH_RES_RENDER_PIXEL_EXACT"
-            if ext_old.dpi >= 200
-            else "LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY"
-        )
+        if is_native_xobj:
+            cov_boundary = "NATIVE_XOBJECT_FULL_RES_EXACT"
+            low_res_only = False
+        elif ext_old.dpi >= 200:
+            cov_boundary = "HIGH_RES_RENDER_PIXEL_EXACT"
+            low_res_only = False
+        else:
+            cov_boundary = "LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY"
+            low_res_only = True
         return VisualPrescreenPageResult(
             old_page_no=old_page_no,
             new_page_no=new_page_no,
@@ -763,9 +801,11 @@ def prescreen_page_pair_visual(
             merged_diff_bboxes_pdf=[],
             visual_coverage_ratio=1.0,
             uncovered_regions_pdf=[],
-            ai_escalation_needed=False,
+            ai_escalation_needed=low_res_only,
             ai_escalation_reason=(
-                f"可见页面在 {ext_old.dpi} DPI 下像素 SHA-256 完全一致，零像素差异（证据边界：{cov_boundary}）"
+                f"仅在低分辨率（{ext_old.dpi} DPI < 200 DPI）下像素一致，证据不足以独立短接，需高分辨或下游复核（证据边界：{cov_boundary}）"
+                if low_res_only
+                else f"可见页面在 {ext_old.dpi} DPI 下像素 SHA-256 完全一致，零像素差异（证据边界：{cov_boundary}）"
             ),
             comparison_mode="VISIBLE_RGB_RENDER",
             evidence_coverage_boundary=cov_boundary,
@@ -815,7 +855,7 @@ def prescreen_page_pair_visual(
             tile_max_diff = int(cv2.absdiff(ta, tb).max())
             if dh_dist >= 2:
                 dhash_candidates += 1
-            if tile_max_diff >= 12:
+            if tile_max_diff >= 8:
                 changed_tile_boxes.append((x0 * sx, y0 * sy, x1 * sx, y1 * sy))
 
     # Merge exact pixel-diff boxes (from post-registration) + fallback to changed tiles if residual ink exists
