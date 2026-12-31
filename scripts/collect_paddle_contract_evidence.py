@@ -260,6 +260,7 @@ def probe_http_contract(
     sample_image: str = "",
     inference_route: str = "/ocr",
     inference_timeout: float = 60.0,
+    probe_use_layout_false: bool = False,
 ) -> dict[str, Any]:
     parsed = urlsplit(base_url.strip().rstrip("/"))
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -340,6 +341,16 @@ def probe_http_contract(
         except Exception as exc:  # noqa: BLE001
             out["endpoints"][ep] = {"error": f"{type(exc).__name__}: {exc}"}
 
+    if probe_use_layout_false:
+        if not with_sample_inference:
+            raise ValueError(
+                "--probe-use-layout-false 属于真实推理探测，严禁混入零推理只读取证流程；必须同时显式传入 --with-sample-inference --sample-image 与 --inference-route /layout-parsing"
+            )
+        if inference_route.strip() != "/layout-parsing":
+            raise ValueError(
+                f"--probe-use-layout-false 仅适用于 --inference-route /layout-parsing，当前为 {inference_route!r}（Fail-Closed）"
+            )
+
     if with_sample_inference:
         if not sample_image or not Path(sample_image).is_file():
             raise ValueError("--with-sample-inference 需要提供有效的 --sample-image 脱敏样本文件")
@@ -356,6 +367,8 @@ def probe_http_contract(
             req_payload["useTextlineOrientation"] = False
         else:
             req_payload["returnMarkdownImages"] = False
+            if probe_use_layout_false:
+                req_payload["useLayoutDetection"] = False
 
         body_bytes = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
         post_headers = dict(headers)
@@ -421,6 +434,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample-image", default="", help="Path to sanitized non-sensitive sample PNG/PDF")
     parser.add_argument("--inference-route", default="/ocr", help="Inference endpoint path (/ocr or /layout-parsing)")
     parser.add_argument("--inference-timeout", type=float, default=60.0, help="Timeout for opt-in sample inference")
+    parser.add_argument(
+        "--probe-use-layout-false",
+        action="store_true",
+        help="Opt-in T1 contract check: include useLayoutDetection=false on /layout-parsing sample call",
+    )
     parser.add_argument("--out", default="", help="Optional path to write JSON evidence report (mode 0600 on POSIX)")
     return parser
 
@@ -453,6 +471,7 @@ def main(argv: list[str] | None = None) -> int:
                 sample_image=args.sample_image,
                 inference_route=args.inference_route,
                 inference_timeout=args.inference_timeout,
+                probe_use_layout_false=args.probe_use_layout_false,
             )
         except ValueError as exc:
             print(f"BLOCKED: {exc}", file=sys.stderr)

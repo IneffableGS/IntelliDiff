@@ -18,6 +18,7 @@ Resolves all Phase 2-Final P0/P1 invariants:
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import os
 import secrets
@@ -33,6 +34,17 @@ from app.services.document_ai.budget_telemetry import (
     JobTelemetrySummary,
     UnitStageTelemetry,
 )
+from app.services.document_ai.evidence_fusion import fuse_deterministic_and_ai_evidence
+from app.services.document_ai.persistent_cache import CacheTier, TieredArtifactKey
+from app.services.document_ai.profiler import (
+    PROFILE_SCHEMA_VERSION,
+    DocumentProfile,
+    DocumentProfileStore,
+    TemplateMatchResult,
+    _sha256_file,
+    match_document_to_profile,
+    profile_pdf_document,
+)
 from app.services.document_ai.protocol import (
     DocumentAIMode,
     DocumentAIRequest,
@@ -47,7 +59,13 @@ from app.services.document_ai.roi_renderer import (
 )
 from app.services.document_ai.router_v2 import (
     build_document_execution_plan,
+    extract_page_alignments,
     make_deterministic_unit_id,
+)
+from app.services.document_ai.visual_prescreen import (
+    SafeRegistrationResult,
+    VisualPrescreenPageResult,
+    prescreen_page_pair_visual,
 )
 from app.services.document_ai.service import (
     DocumentAIService,
@@ -718,6 +736,215 @@ def _build_legacy_units_from_target_pages(
     return units
 
 
+def _rehydrate_visual_prescreen(d: dict[str, Any]) -> VisualPrescreenPageResult:
+    reg_d = d.get("registration") if isinstance(d.get("registration"), dict) else {}
+    def _to_boxes(raw: Any) -> list[tuple[float, float, float, float]]:
+        out: list[tuple[float, float, float, float]] = []
+        for b in raw or []:
+            if isinstance(b, (list, tuple)) and len(b) == 4:
+                out.append((float(b[0]), float(b[1]), float(b[2]), float(b[3])))
+        return out
+
+    ov = reg_d.get("validOverlapRectPdf") or [0.0, 0.0, 595.0, 842.0]
+    sh_px = reg_d.get("originalShiftPx") or [0.0, 0.0]
+    sh_pt = reg_d.get("originalShiftPt") or [0.0, 0.0]
+    reg = SafeRegistrationResult(
+        applied=bool(reg_d.get("applied", False)),
+        pre_registration_diff_ratio=float(reg_d.get("preRegistrationDiffRatio") or 0.0),
+        post_registration_diff_ratio=float(reg_d.get("postRegistrationDiffRatio") or 0.0),
+        pre_registration_diff_boxes_pdf=_to_boxes(reg_d.get("preRegistrationDiffBoxesPdf")),
+        post_registration_diff_boxes_pdf=_to_boxes(reg_d.get("postRegistrationDiffBoxesPdf")),
+        transform_matrix_2x3=list(reg_d.get("transformMatrix2x3") or [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        registration_confidence=float(reg_d.get("registrationConfidence") or 0.0),
+        original_shift_px=(float(sh_px[0]), float(sh_px[1])),
+        original_shift_pt=(float(sh_pt[0]), float(sh_pt[1])),
+        valid_overlap_rect_pdf=(float(ov[0]), float(ov[1]), float(ov[2]), float(ov[3])),
+        non_overlap_regions_pdf=_to_boxes(reg_d.get("nonOverlapRegionsPdf")),
+        position_shift_detected=bool(reg_d.get("positionShiftDetected", False)),
+        registration_note=str(reg_d.get("registrationNote") or ""),
+    )
+    return VisualPrescreenPageResult(
+        old_page_no=int(d.get("oldPageNo") or 1),
+        new_page_no=int(d.get("newPageNo") or 1),
+        dpi=int(d.get("dpi") or 150),
+        old_extract_meta=dict(d.get("oldExtract") or {}),
+        new_extract_meta=dict(d.get("newExtract") or {}),
+        exact_page_pixel_match=bool(d.get("exactPagePixelMatch", False)),
+        total_tiles=int(d.get("totalTiles") or 48),
+        exact_identical_tiles=int(d.get("exactIdenticalTiles") or 0),
+        dhash_candidate_tiles=int(d.get("dhashCandidateTiles") or 0),
+        changed_tiles_bboxes_pdf=_to_boxes(d.get("changedTilesBboxesPdf")),
+        registration=reg,
+        merged_diff_bboxes_pdf=_to_boxes(d.get("mergedDiffBboxesPdf")),
+        visual_coverage_ratio=float(d.get("visualCoverageRatio") or 1.0),
+        uncovered_regions_pdf=_to_boxes(d.get("uncoveredRegionsPdf")),
+        ai_escalation_needed=bool(d.get("aiEscalationNeeded", True)),
+        ai_escalation_reason=str(d.get("aiEscalationReason") or ""),
+        comparison_mode=str(d.get("comparisonMode") or "VISIBLE_RGB_RENDER"),
+        evidence_coverage_boundary=str(d.get("evidenceCoverageBoundary") or "LOW_RES_PRESCREEN_ONLY"),
+        min_tile_ssim=float(d["minTileSsim"]) if d.get("minTileSsim") is not None else None,
+        imagemask_detail=d.get("imagemaskDetail") if isinstance(d.get("imagemaskDetail"), dict) else None,
+        elapsed_ms=float(d.get("elapsedMs") or 0.0),
+    )
+
+
+def _run_live_prescreen_and_template_prior(
+    *,
+    svc: DocumentAIService,
+    task_id: str,
+    result_json: dict[str, Any],
+    pdf_compare_dir: Path,
+    cache_ns: str,
+    requested_pages: list[int] | None,
+) -> tuple[
+    str,
+    str,
+    dict[int, VisualPrescreenPageResult],
+    dict[str, Any] | None,
+    DocumentProfile | None,
+    TemplateMatchResult | None,
+    dict[str, Any] | None,
+]:
+    """AUD-V31-01: Wire L1-B visual prescreen (incl. 600 DPI ImageMask), C0/C1 cache & approved template prior into live trigger path."""
+    cfg = svc.config
+    task_dir = Path(pdf_compare_dir) / task_id
+    old_pdf = task_dir / "old.pdf"
+    new_pdf = task_dir / "new.pdf"
+    if not (cfg.perf_opt_enabled and old_pdf.is_file() and new_pdf.is_file()):
+        return "", "", {}, None, None, None, None
+
+    try:
+        old_sha = _sha256_file(old_pdf)
+        new_sha = _sha256_file(new_pdf)
+    except OSError:
+        return "", "", {}, None, None, None, None
+
+    vis_by_page: dict[int, VisualPrescreenPageResult] = {}
+    vis_summary: dict[str, Any] | None = None
+    c1_hits = 0
+    imagemask_fast_pages = 0
+    short_circuit_pages = 0
+
+    if cfg.visual_prescreen_enabled:
+        alignments = extract_page_alignments(result_json)
+        req_set = {int(p) for p in requested_pages} if requested_pages else None
+        limit = max(2, int(cfg.max_pages_per_task) * 2)
+        checked = 0
+        for al in alignments:
+            if al.old_page is None or al.new_page is None:
+                continue
+            if req_set is not None and al.old_page not in req_set and al.new_page not in req_set:
+                continue
+            if checked >= limit:
+                break
+            checked += 1
+            pair_digest = hashlib.sha256(
+                f"{old_sha}:{new_sha}:{al.old_page}:{al.new_page}:{cfg.base_dpi}".encode("utf-8")
+            ).hexdigest()
+            c1_key = TieredArtifactKey(
+                tier=CacheTier.C1_PAGE_EXTRACT,
+                content_sha256=pair_digest,
+                version_fingerprint="vis-prescreen-v3.1",
+                namespace=cache_ns,
+            )
+            vp: VisualPrescreenPageResult | None = None
+            if cfg.cache_enabled:
+                lk = svc._cache.get_artifact(c1_key)
+                if lk.hit and isinstance(lk.payload, dict):
+                    try:
+                        vp = _rehydrate_visual_prescreen(lk.payload)
+                        c1_hits += 1
+                    except Exception:
+                        vp = None
+            if vp is None:
+                try:
+                    vp = prescreen_page_pair_visual(
+                        old_pdf,
+                        new_pdf,
+                        old_page_no=al.old_page,
+                        new_page_no=al.new_page,
+                        dpi=cfg.base_dpi,
+                        max_pixels=cfg.max_image_pixels,
+                    )
+                    if cfg.cache_enabled:
+                        svc._cache.put_artifact(c1_key, payload=vp.to_dict(), is_complete_and_valid=True)
+                except Exception:
+                    logger.debug("L1-B visual prescreen skipped for %s P%s<->P%s", task_id, al.old_page, al.new_page, exc_info=True)
+                    continue
+            vis_by_page[al.new_page] = vp
+            if vp.comparison_mode.startswith("NATIVE_1BIT_"):
+                imagemask_fast_pages += 1
+            if vp.exact_page_pixel_match and not vp.ai_escalation_needed:
+                short_circuit_pages += 1
+
+        if vis_by_page:
+            vis_summary = {
+                "pagesScreened": len(vis_by_page),
+                "exactMatchShortCircuits": short_circuit_pages,
+                "imagemaskFastPages": imagemask_fast_pages,
+                "diffPagesDetected": sum(1 for v in vis_by_page.values() if v.merged_diff_bboxes_pdf),
+                "c1CacheHits": c1_hits,
+            }
+
+    best_tpl: DocumentProfile | None = None
+    best_match: TemplateMatchResult | None = None
+    tpl_summary: dict[str, Any] | None = None
+
+    if cfg.profile_prior_enabled:
+        try:
+            prof_dir = Path(pdf_compare_dir).parent / "document_ai" / "profiles"
+            if prof_dir.is_dir():
+                store = DocumentProfileStore(prof_dir)
+                approved_items = [
+                    it for it in store.list_profiles()
+                    if str(it.get("reviewStatus") or "").upper() == "APPROVED"
+                ]
+                if approved_items:
+                    c0_key = TieredArtifactKey(
+                        tier=CacheTier.C0_DOC_PROFILE,
+                        content_sha256=new_sha,
+                        version_fingerprint=PROFILE_SCHEMA_VERSION,
+                        namespace=cache_ns,
+                    )
+                    live_prof: DocumentProfile | None = None
+                    c0_hit = False
+                    if cfg.cache_enabled:
+                        lk0 = svc._cache.get_artifact(c0_key)
+                        if lk0.hit and isinstance(lk0.payload, dict):
+                            live_prof = DocumentProfile.from_dict(lk0.payload)
+                            c0_hit = True
+                    if live_prof is None:
+                        live_prof = profile_pdf_document(new_pdf, render_dpi=120)
+                        if cfg.cache_enabled:
+                            svc._cache.put_artifact(c0_key, payload=live_prof.to_dict(), is_complete_and_valid=True)
+
+                    for item in approved_items[:8]:
+                        tid = str(item.get("templateId") or "")
+                        tver = str(item.get("templateVersion") or "1.0.0")
+                        raw_d = store.load_dict(tid, tver)
+                        if not raw_d:
+                            continue
+                        cand_tpl = DocumentProfile.from_dict(raw_d)
+                        m_res = match_document_to_profile(live_prof, cand_tpl)
+                        if best_match is None or m_res.match_score > best_match.match_score:
+                            best_tpl = cand_tpl
+                            best_match = m_res
+                    if best_match is not None:
+                        tpl_summary = {
+                            "templateId": best_match.template_id,
+                            "templateVersion": best_match.template_version,
+                            "matchStatus": best_match.match_status,
+                            "matchScore": round(best_match.match_score, 4),
+                            "fallbackToDynamic": best_match.fallback_to_dynamic,
+                            "c0CacheHit": c0_hit,
+                            "documentDriftFlags": list(best_match.document_drift_flags),
+                        }
+        except Exception:
+            logger.debug("Template profile prior lookup skipped for %s", task_id, exc_info=True)
+
+    return old_sha, new_sha, vis_by_page, vis_summary, best_tpl, best_match, tpl_summary
+
+
 def execute_claimed_document_ai_job(
     session_factory: Callable[[], Any],
     *,
@@ -979,10 +1206,17 @@ def execute_claimed_document_ai_job(
                         base_dpi=cfg.base_dpi,
                         adaptive_dpi=bool(cfg.perf_opt_enabled and cfg.adaptive_dpi_enabled),
                         has_small_font_or_dense_digits=bool(unit.get("hasSmallFontOrDenseDigits", False)),
+                        fine_numeric_boost=bool(
+                            cfg.perf_opt_enabled
+                            and cfg.adaptive_dpi_enabled
+                            and unit.get("hasSmallFontOrDenseDigits", False)
+                            and scope == "single_line"
+                        ),
                         is_table=bool(unit.get("preserveTableContext", False)),
                         is_low_quality_scan=("scan" in reason.lower() or "ocr" in reason.lower()),
                         max_pixels=cfg.max_image_pixels,
                         max_payload_bytes=cfg.max_payload_bytes,
+                        allow_safe_direct_xobject=bool(cfg.perf_opt_enabled),
                     )
                     img_bytes = rendered_region.image_bytes
                     u_tel.pdf_render_ms = rendered_region.render_ms
@@ -1187,10 +1421,61 @@ def execute_claimed_document_ai_job(
         svc.telemetry.record_job_summary(job_telemetry)
         telemetry_dict = job_telemetry.to_dict()
 
+        # Section 9.2 explicit 5-timeout governance taxonomy
+        timeout_taxonomy = {
+            "queueTimeoutSeconds": round(cfg.queue_timeout_seconds, 2),
+            "connectTimeoutSeconds": round(cfg.connect_timeout_seconds, 2),
+            "requestReadTimeoutSeconds": round(unit_inf_timeout, 2),
+            "serverExecutionCeilingSeconds": round(
+                max(cfg.vl_diagnostic_timeout_seconds if diagnostic_long_run else unit_inf_timeout, unit_inf_timeout),
+                2,
+            ),
+            "e2eTaskDeadlineSeconds": round(task_wall_budget_sec, 2),
+        }
+
         if fault_hook:
             fault_hook("before_final_db_commit")
 
         with session_factory() as sess:
+            # Build read-only deterministic evidence fusion overlay (Section 10.3: tri-dimensional verdict separation)
+            row_snap = sess.get(model_cls, task_id) if model_cls is not None else (
+                sess.load_for_update(task_id) if hasattr(sess, "load_for_update") else None
+            )
+            det_res_snap = (
+                row_snap.result_json
+                if (row_snap is not None and isinstance(getattr(row_snap, "result_json", None), dict))
+                else {}
+            )
+            fusion_overlay = fuse_deterministic_and_ai_evidence(
+                deterministic_result=det_res_snap,
+                ai_unit_results=collected,
+                visual_prescreen_results=list(plan_meta.get("visualPrescreenResults") or []),
+                manual_review_units=list(plan_meta.get("manualReviewUnits") or []),
+                doc_sha256_old=str(plan_meta.get("docSha256Old") or ""),
+                doc_sha256_new=str(plan_meta.get("docSha256New") or ""),
+            ).to_dict()
+
+            # AUD-V31-01: Persist ONLY complete, non-degraded read-only fusion evidence into C4 cache
+            if (
+                cfg.cache_enabled
+                and final_job_status == "COMPLETED"
+                and plan_meta.get("docSha256Old")
+                and plan_meta.get("docSha256New")
+            ):
+                c4_digest = hashlib.sha256(
+                    f"{plan_meta['docSha256Old']}:{plan_meta['docSha256New']}:{cfg.config_hash}".encode("utf-8")
+                ).hexdigest()
+                svc._cache.put_artifact(
+                    TieredArtifactKey(
+                        tier=CacheTier.C4_COMPARE_EVIDENCE,
+                        content_sha256=c4_digest,
+                        version_fingerprint="evidence-fusion-v1.0",
+                        namespace=namespace,
+                    ),
+                    payload=fusion_overlay,
+                    is_complete_and_valid=True,
+                )
+
             _applied, final_section = atomic_merge_document_ai_section(
                 sess,
                 task_id,
@@ -1208,6 +1493,9 @@ def execute_claimed_document_ai_job(
                     "advisoryNotes": advisory_notes,
                     "results": collected,
                     "telemetry": telemetry_dict,
+                    "evidenceFusion": fusion_overlay,
+                    "visualPrescreenSummary": plan_meta.get("visualPrescreenSummary"),
+                    "templateMatchSummary": plan_meta.get("templateMatchSummary"),
                     "job": {
                         **((prev or {}).get("job") or {}),
                         "jobId": job_id,
@@ -1225,6 +1513,7 @@ def execute_claimed_document_ai_job(
                         "pendingUnits": max(0, total_units - (ok_count + degraded_count)),
                         "budgetExhausted": budget_stopped_count > 0,
                         "heartbeatRenewCount": hb.renew_count,
+                        "timeoutTaxonomy": timeout_taxonomy,
                         "leaseExpiresAt": None,
                         "updatedAt": _utc_now_iso(),
                         "finishedAt": _utc_now_iso(),
@@ -1382,6 +1671,24 @@ def trigger_task_document_ai(
         cache_ns = f"task:{task_id.strip().lower()}:{doc_type_ns}"
     effective_strategy = "full_page" if (not cfg.perf_opt_enabled or not cfg.roi_enabled) else (strategy or "auto")
 
+    # AUD-V31-01: Run real L1-B visual prescreen (incl. 600 DPI ImageMask), C0/C1 cache & approved template prior
+    (
+        old_sha,
+        new_sha,
+        vis_by_page,
+        vis_summary,
+        tpl_profile,
+        tpl_match,
+        tpl_summary,
+    ) = _run_live_prescreen_and_template_prior(
+        svc=svc,
+        task_id=task_id,
+        result_json=res_peek,
+        pdf_compare_dir=pdf_compare_dir,
+        cache_ns=cache_ns,
+        requested_pages=pages,
+    )
+
     exec_plan = build_document_execution_plan(
         task_id=task_id,
         result_json=res_peek,
@@ -1399,8 +1706,25 @@ def trigger_task_document_ai(
         vl_allowed_in_sync=cfg.vl_allowed_in_sync,
         perf_opt_enabled=cfg.perf_opt_enabled,
         historical_latency_by_key=svc.telemetry.get_historical_samples(),
+        template_profile=tpl_profile,
+        template_match=tpl_match,
+        visual_prescreen_by_page=vis_by_page if vis_by_page else None,
     )
     plan_ms = (time.monotonic() - t_plan0) * 1000.0
+
+    # Persist planned ROI coordinates into C2_REGION_ROI unified cache when present
+    if cfg.cache_enabled and old_sha and new_sha and exec_plan.roi_plans:
+        c2_digest = hashlib.sha256(f"{old_sha}:{new_sha}:{effective_strategy}:{cfg.profile.value}".encode("utf-8")).hexdigest()
+        svc._cache.put_artifact(
+            TieredArtifactKey(
+                tier=CacheTier.C2_REGION_ROI,
+                content_sha256=c2_digest,
+                version_fingerprint=PREPROCESSING_VERSION,
+                namespace=cache_ns,
+            ),
+            payload={"roiPlans": [rp.to_dict() for rp in exec_plan.roi_plans]},
+            is_complete_and_valid=True,
+        )
 
     if not exec_plan.units:
         # Check if manual-review units were emitted due to profile mismatch/budget
@@ -1410,11 +1734,26 @@ def trigger_task_document_ai(
                 "status": "manual_review_recommended",
                 "message": exec_plan.manual_review_units[0].decision_reason,
                 "plan": exec_plan.to_dict(),
+                "visualPrescreenSummary": vis_summary,
+                "templateMatchSummary": tpl_summary,
+            }
+        if vis_summary and int(vis_summary.get("exactMatchShortCircuits") or 0) > 0:
+            return {
+                "accepted": False,
+                "status": "no_difficult_pages",
+                "message": (
+                    f"L1-B 确定性视觉预筛确认 {vis_summary['exactMatchShortCircuits']} 页像素完全一致，"
+                    "无需发起外部模型调用"
+                ),
+                "visualPrescreenSummary": vis_summary,
+                "templateMatchSummary": tpl_summary,
             }
         return {
             "accepted": False,
             "status": "no_difficult_pages",
             "message": "当前任务无符合条件的困难页或低置信度区域，无需调用外部 Document AI",
+            "visualPrescreenSummary": vis_summary,
+            "templateMatchSummary": tpl_summary,
         }
 
     compact_units: list[dict[str, Any]] = []
@@ -1446,6 +1785,17 @@ def trigger_task_document_ai(
     job_id = f"DAJ-{secrets.token_hex(5).upper()}"
     requested_pages = [int(p["pageNumber"]) for p in cleaned_pages]
     max_active = max(1, cfg.queue_maxsize + cfg.max_concurrency)
+    compact_manual_units = [
+        {
+            "unitId": mu.unit_id,
+            "side": mu.side,
+            "pageNo": mu.page_no,
+            "tier": mu.tier.value,
+            "decisionReason": mu.decision_reason,
+        }
+        for mu in exec_plan.manual_review_units
+    ]
+    compact_vis_results = [v.to_dict() for v in vis_by_page.values()] if vis_by_page else []
     plan_summary = {
         "candidateGenerationMs": round(plan_ms * 0.5, 2),
         "routingMs": round(plan_ms * 0.5, 2),
@@ -1456,6 +1806,12 @@ def trigger_task_document_ai(
         "roiCalls": exec_plan.roi_calls,
         "fullPageCalls": exec_plan.full_page_calls,
         "manualReviewCount": len(exec_plan.manual_review_units),
+        "manualReviewUnits": compact_manual_units,
+        "docSha256Old": old_sha,
+        "docSha256New": new_sha,
+        "visualPrescreenResults": compact_vis_results,
+        "visualPrescreenSummary": vis_summary,
+        "templateMatchSummary": tpl_summary,
         "budgetTruncated": exec_plan.budget_truncated,
         "budgetNote": exec_plan.budget_note,
     }

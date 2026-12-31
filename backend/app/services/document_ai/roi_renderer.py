@@ -18,9 +18,11 @@ from __future__ import annotations
 import copy
 import time
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.services.document_ai.coordinate_chain import CoordinateTransformChain
 from app.services.document_ai.protocol import DocumentAIProfile, PageParseEvidence, TableBlock, TextBlock
 from app.services.document_ai.strategy.insurance_domain import (
     HIGH_RISK_INSURANCE_FIELDS,
@@ -33,6 +35,32 @@ RENDER_POLICY_VERSION = "adaptive-dpi-png-v2"
 # Standard A4 size fallback in PDF points (used only for planning when PDF page dims not yet opened).
 DEFAULT_PAGE_WIDTH_PT = 595.28
 DEFAULT_PAGE_HEIGHT_PT = 841.89
+
+
+class RoiLevel(str, Enum):
+    """Five-level semantic ROI granularity (Phase 2, Section 6.1)."""
+
+    R1_CHAR_NUM = "R1_CHAR_NUM"  # Complete character group, number, monetary amount, decimal/unit
+    R2_LINE_FIELD = "R2_LINE_FIELD"  # Complete text line & business KV field (label + value + unit)
+    R3_PARAGRAPH_ROW = "R3_PARAGRAPH_ROW"  # Paragraph, table row/col, or cell group
+    R4_FULL_TABLE_BLOCK = "R4_FULL_TABLE_BLOCK"  # Complete table or semantic structural block
+    R5_FULL_PAGE_CROSS = "R5_FULL_PAGE_CROSS"  # Full page & cross-page context
+
+
+def classify_roi_level(candidate: "RoiCandidate") -> RoiLevel:
+    if candidate.bbox_pdf is None or candidate.cannot_safely_crop or candidate.coverage_scope == "full_page":
+        return RoiLevel.R5_FULL_PAGE_CROSS
+    if candidate.preserve_table_context or candidate.kind == "complex_table" or candidate.coverage_scope == "table_region":
+        return RoiLevel.R4_FULL_TABLE_BLOCK
+    x0, y0, x1, y1 = candidate.bbox_pdf
+    w, h = max(0.0, x1 - x0), max(0.0, y1 - y0)
+    if candidate.preserve_kv_context or candidate.kind in {"numeric_diff", "core_field"} or candidate.coverage_scope == "expanded_context":
+        return RoiLevel.R2_LINE_FIELD
+    if candidate.coverage_scope == "single_line" and h <= 30.0 and w <= 180.0:
+        return RoiLevel.R1_CHAR_NUM
+    if h <= 36.0:
+        return RoiLevel.R2_LINE_FIELD
+    return RoiLevel.R3_PARAGRAPH_ROW
 
 
 @dataclass(frozen=True)
@@ -50,6 +78,16 @@ class RoiCandidate:
     has_small_font_or_dense_digits: bool = False
     diff_ids: tuple[str, ...] = ()
     semantic_tags: tuple[str, ...] = ()
+    roi_level: str = ""  # R1_CHAR_NUM .. R5_FULL_PAGE_CROSS (auto-inferred if empty)
+
+    @property
+    def resolved_roi_level(self) -> RoiLevel:
+        if self.roi_level:
+            try:
+                return RoiLevel(self.roi_level)
+            except ValueError:
+                pass
+        return classify_roi_level(self)
 
     @property
     def area_pt2(self) -> float:
@@ -67,6 +105,7 @@ class RoiCandidate:
             "priority": self.priority,
             "reasons": list(self.reasons),
             "coverageScope": self.coverage_scope,
+            "roiLevel": self.resolved_roi_level.value,
             "preserveKvContext": self.preserve_kv_context,
             "preserveTableContext": self.preserve_table_context,
             "cannotSafelyCrop": self.cannot_safely_crop,
@@ -115,13 +154,44 @@ class RenderedRegion:
     render_ms: float
     preprocessing_version: str = PREPROCESSING_VERSION
     render_policy_version: str = RENDER_POLICY_VERSION
+    extraction_mode: str = "RENDERED_VISIBLE_PAGE"  # RENDERED_VISIBLE_PAGE | SAFE_DIRECT_XOBJECT
+    pad_left_px: float = 0.0
+    pad_top_px: float = 0.0
+    pad_right_px: float = 0.0
+    pad_bottom_px: float = 0.0
+    affine_2x3: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+    xobject_ctm: tuple[float, float, float, float, float, float] | None = None
+    non_linear_transform_applied: bool = False
+    non_linear_reason: str = ""
+
+    @property
+    def coordinate_chain(self) -> CoordinateTransformChain:
+        return CoordinateTransformChain(
+            page_rect=self.page_rect,
+            cropbox_rect=self.cropbox_rect,
+            mediabox_rect=self.mediabox_rect,
+            rotation=self.rotation,
+            pdf_crop_rect=self.pdf_crop_rect,
+            scale_x=self.scale_x,
+            scale_y=self.scale_y,
+            pad_left_px=self.pad_left_px,
+            pad_top_px=self.pad_top_px,
+            pad_right_px=self.pad_right_px,
+            pad_bottom_px=self.pad_bottom_px,
+            affine_2x3=self.affine_2x3,
+            xobject_ctm=self.xobject_ctm,
+            non_linear_transform_applied=self.non_linear_transform_applied,
+            non_linear_reason=self.non_linear_reason,
+        )
 
     def to_metadata_dict(self) -> dict[str, Any]:
+        chain = self.coordinate_chain
         return {
             "widthPx": self.width_px,
             "heightPx": self.height_px,
             "dpi": self.dpi,
             "dpiReason": self.dpi_reason,
+            "extractionMode": self.extraction_mode,
             "coordinateSpace": "pdf_points_top_left_v1",
             "pdfCropRect": [round(v, 2) for v in self.pdf_crop_rect],
             "pageRect": [round(v, 2) for v in self.page_rect],
@@ -138,6 +208,9 @@ class RenderedRegion:
             "renderMs": round(self.render_ms, 2),
             "preprocessingVersion": self.preprocessing_version,
             "renderPolicyVersion": self.render_policy_version,
+            "mappingReversible": chain.is_reversible,
+            "mappingStatus": chain.mapping_status,
+            "coordinateChain": chain.to_dict(),
         }
 
 
@@ -279,13 +352,23 @@ def _boxes_should_merge(
     b: tuple[float, float, float, float],
     *,
     gap_pt: float = 18.0,
+    same_line_horiz_gap_pt: float = 64.0,
 ) -> bool:
-    return not (
+    if not (
         a[2] + gap_pt < b[0]
         or b[2] + gap_pt < a[0]
         or a[3] + gap_pt < b[1]
         or b[3] + gap_pt < a[1]
-    )
+    ):
+        return True
+    # Merge adjacent diffs on the SAME horizontal text line band so one line never splits into 2 model calls
+    y_overlap = min(a[3], b[3]) - max(a[1], b[1])
+    min_h = max(1.0, min(a[3] - a[1], b[3] - b[1]))
+    if y_overlap >= 0.40 * min_h:
+        h_gap = max(b[0] - a[2], a[0] - b[2], 0.0)
+        if h_gap <= same_line_horiz_gap_pt:
+            return True
+    return False
 
 
 def merge_roi_candidates(
@@ -805,31 +888,38 @@ def choose_adaptive_dpi(
     min_dpi: int = 150,
     max_dpi: int = 220,
     max_image_pixels: int = 4_000_000,
+    fine_numeric_boost: bool = False,
 ) -> AdaptiveDpiDecision:
     """Content-aware DPI selection protecting decimal points, digits, signs, units & table lines.
 
     Never drops below `min_dpi` (default 150) unless strictly required by `max_image_pixels`.
+    When `fine_numeric_boost=True` on compact local numeric ROIs, elevates to 300-360 DPI
+    strictly gated by `max_image_pixels`.
     """
+    eff_max_dpi = max(max_dpi, 360) if (fine_numeric_boost and not is_full_page) else max_dpi
     target_dpi = max(min_dpi, int(base_dpi))
     reason = "standard_baseline_150dpi"
 
     if not is_full_page:
         # Local ROIs have much smaller pixel footprint: elevate clarity for critical digits/tables/scans!
-        if has_small_font_or_dense_digits and is_table:
-            target_dpi = min(max_dpi, max(target_dpi, 200))
+        if fine_numeric_boost and has_small_font_or_dense_digits and (width_pt * height_pt) <= 85_000.0:
+            target_dpi = min(eff_max_dpi, max(target_dpi, 320))
+            reason = "roi_fine_numeric_decimal_320dpi"
+        elif has_small_font_or_dense_digits and is_table:
+            target_dpi = min(eff_max_dpi, max(target_dpi, 200))
             reason = "roi_table_dense_digits_200dpi"
         elif has_small_font_or_dense_digits:
-            target_dpi = min(max_dpi, max(target_dpi, 200))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 200))
             reason = "roi_critical_numeric_clarity_200dpi"
         elif is_low_quality_scan:
-            target_dpi = min(max_dpi, max(target_dpi, 180))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 180))
             reason = "roi_degraded_scan_180dpi"
         else:
-            target_dpi = min(max_dpi, max(target_dpi, 165))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 165))
             reason = "roi_standard_clarity_165dpi"
     else:
         if is_low_quality_scan or (has_small_font_or_dense_digits and is_table):
-            target_dpi = min(max_dpi, max(target_dpi, 165))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 165))
             reason = "full_page_high_detail_165dpi"
 
     scale = float(target_dpi) / 72.0
@@ -860,15 +950,23 @@ def render_pdf_region_png(
     base_dpi: int = 150,
     adaptive_dpi: bool = True,
     has_small_font_or_dense_digits: bool = False,
+    fine_numeric_boost: bool = False,
     is_table: bool = False,
     is_low_quality_scan: bool = False,
     max_pixels: int = 4_000_000,
     max_payload_bytes: int = 8 * 1024 * 1024,
+    pad_px: int = 0,
+    allow_safe_direct_xobject: bool = False,
+    affine_2x3: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
+    non_linear_transform_applied: bool = False,
+    non_linear_reason: str = "",
 ) -> RenderedRegion:
     """Render a full PDF page or exact PDF-coordinate ROI clip to lossless PNG.
 
     Properly accounts for CropBox, MediaBox, page rotation, coordinate clamping,
-    pixel budgets, and payload size caps.
+    safe direct XObject crop extraction (when proven visible-equivalent), optional
+    padding, fine numeric 300-360 DPI boost (strictly gated by pixel budgets),
+    payload size caps, and complete 7-stage inverse coordinate chain metadata.
     """
     import pymupdf
 
@@ -905,49 +1003,162 @@ def render_pdf_region_png(
 
         clip_w_pt = max(1.0, clip_tuple[2] - clip_tuple[0])
         clip_h_pt = max(1.0, clip_tuple[3] - clip_tuple[1])
+        pad_i = max(0, min(64, int(pad_px)))
 
-        if adaptive_dpi:
-            dpi_dec = choose_adaptive_dpi(
-                width_pt=clip_w_pt,
-                height_pt=clip_h_pt,
-                is_full_page=is_full_page,
-                has_small_font_or_dense_digits=has_small_font_or_dense_digits,
-                is_table=is_table,
-                is_low_quality_scan=is_low_quality_scan,
-                base_dpi=base_dpi,
-                max_image_pixels=max_pixels,
+        # Auto-enable fine numeric 320 DPI clarity boost ONLY on compact single-line R1 numeric ROIs
+        # (regular expanded_context KV ROIs stay at crisp 200 DPI to prevent pixel bloat)
+        eff_fine_boost = bool(
+            fine_numeric_boost
+            or (
+                adaptive_dpi
+                and not is_full_page
+                and has_small_font_or_dense_digits
+                and not is_table
+                and coverage_scope == "single_line"
+                and clip_h_pt <= 48.0
+                and (clip_w_pt * clip_h_pt) <= 22_000.0
             )
-            dpi = dpi_dec.dpi
-            dpi_reason = dpi_dec.reason
-        else:
-            scale_raw = max(0.5, float(base_dpi) / 72.0)
-            est = (clip_w_pt * scale_raw) * (clip_h_pt * scale_raw)
-            if est > max_pixels and est > 0:
-                shrink = (float(max_pixels) / float(est)) ** 0.5
-                dpi = max(72, int(base_dpi * shrink * 0.96))
-                dpi_reason = "fixed_dpi_capped_by_pixels"
-            else:
-                dpi = int(base_dpi)
-                dpi_reason = f"fixed_{dpi}dpi"
+        )
 
-        # Render lossless PNG; if payload exceeds max_payload_bytes, step down DPI conservatively
+        extraction_mode = "RENDERED_VISIBLE_PAGE"
+        xobj_ctm: tuple[float, float, float, float, float, float] | None = None
         png_bytes = b""
         width_px = 0
         height_px = 0
-        cur_dpi = dpi
-        for _attempt in range(4):
-            scale = max(0.4, float(cur_dpi) / 72.0)
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip_rect, alpha=False)
-            png_bytes = pix.tobytes("png")
-            width_px = int(pix.width)
-            height_px = int(pix.height)
-            if len(png_bytes) <= max_payload_bytes and (width_px * height_px) <= max_pixels:
-                break
-            cur_dpi = max(72, int(cur_dpi * 0.8))
-            dpi_reason = f"{dpi_reason}_payload_capped"
+        cur_dpi = int(base_dpi)
+        dpi_reason = f"fixed_{cur_dpi}dpi"
+        raw_crop_w_px = 0
+        raw_crop_h_px = 0
 
-        scale_x = float(width_px) / clip_w_pt
-        scale_y = float(height_px) / clip_h_pt
+        # Optional safe direct XObject extraction (ONLY when proven visible-equivalent: 1 full-page unmasked/unrotated/unoverlapped image)
+        if allow_safe_direct_xobject and rotation == 0:
+            try:
+                from app.services.document_ai.profiler import _analyze_page_xobjects
+                import cv2
+                import numpy as np
+
+                t_flags = getattr(pymupdf, "TEXT_PRESERVE_WHITESPACE", 2)
+                tdict = page.get_text("dict", flags=t_flags) or {}
+                tboxes = [
+                    tuple(float(v) for v in blk["bbox"])
+                    for blk in (tdict.get("blocks") or [])
+                    if int(blk.get("type", 0)) == 0 and blk.get("bbox") and len(blk["bbox"]) == 4
+                ]
+                dboxes = [
+                    (float(d["rect"].x0), float(d["rect"].y0), float(d["rect"].x1), float(d["rect"].y1))
+                    for d in (page.get_drawings() or [])
+                    if d.get("rect") is not None
+                ]
+                xobjs, _ = _analyze_page_xobjects(doc, page, text_bboxes=tboxes, drawing_bboxes=dboxes)
+                if (
+                    len(xobjs) == 1
+                    and not tboxes
+                    and not dboxes
+                    and xobjs[0].safe_direct_extract
+                    and xobjs[0].page_coverage_ratio >= 0.96
+                    and xobjs[0].xref > 0
+                ):
+                    xo = xobjs[0]
+                    raw_info = doc.extract_image(xo.xref)
+                    raw_bytes = raw_info.get("image") if isinstance(raw_info, dict) else None
+                    if raw_bytes:
+                        dec = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if dec is not None and dec.size > 0:
+                            ih, iw = dec.shape[:2]
+                            sx_im = float(iw) / max(1.0, p_rect.width)
+                            sy_im = float(ih) / max(1.0, p_rect.height)
+                            cx0_px = max(0, min(iw - 1, int(round((clip_tuple[0] - page_tuple[0]) * sx_im))))
+                            cy0_px = max(0, min(ih - 1, int(round((clip_tuple[1] - page_tuple[1]) * sy_im))))
+                            cx1_px = max(cx0_px + 1, min(iw, int(round((clip_tuple[2] - page_tuple[0]) * sx_im))))
+                            cy1_px = max(cy0_px + 1, min(ih, int(round((clip_tuple[3] - page_tuple[1]) * sy_im))))
+                            crop_bgr = dec[cy0_px:cy1_px, cx0_px:cx1_px]
+                            if (crop_bgr.shape[0] * crop_bgr.shape[1]) > max_pixels:
+                                shrink = (float(max_pixels) / float(crop_bgr.shape[0] * crop_bgr.shape[1])) ** 0.5
+                                nw = max(16, int(crop_bgr.shape[1] * shrink))
+                                nh = max(16, int(crop_bgr.shape[0] * shrink))
+                                crop_bgr = cv2.resize(crop_bgr, (nw, nh), interpolation=cv2.INTER_AREA)
+                            raw_crop_h_px, raw_crop_w_px = crop_bgr.shape[:2]
+                            if pad_i > 0:
+                                crop_bgr = cv2.copyMakeBorder(
+                                    crop_bgr, pad_i, pad_i, pad_i, pad_i, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+                                )
+                            ok_enc, enc_buf = cv2.imencode(".png", crop_bgr)
+                            if ok_enc and len(enc_buf) <= max_payload_bytes:
+                                png_bytes = enc_buf.tobytes()
+                                height_px, width_px = crop_bgr.shape[:2]
+                                cur_dpi = max(72, int(round((raw_crop_w_px / clip_w_pt) * 72.0)))
+                                dpi_reason = f"safe_direct_xobject_{cur_dpi}dpi"
+                                extraction_mode = "SAFE_DIRECT_XOBJECT"
+                                xobj_ctm = (p_rect.width, 0.0, 0.0, p_rect.height, page_tuple[0], page_tuple[1])
+            except Exception:
+                png_bytes = b""
+
+        if not png_bytes:
+            if adaptive_dpi:
+                dpi_dec = choose_adaptive_dpi(
+                    width_pt=clip_w_pt,
+                    height_pt=clip_h_pt,
+                    is_full_page=is_full_page,
+                    has_small_font_or_dense_digits=has_small_font_or_dense_digits,
+                    is_table=is_table,
+                    is_low_quality_scan=is_low_quality_scan,
+                    base_dpi=base_dpi,
+                    max_image_pixels=max_pixels,
+                    fine_numeric_boost=eff_fine_boost,
+                )
+                dpi = dpi_dec.dpi
+                dpi_reason = dpi_dec.reason
+            else:
+                scale_raw = max(0.5, float(base_dpi) / 72.0)
+                est = (clip_w_pt * scale_raw) * (clip_h_pt * scale_raw)
+                if est > max_pixels and est > 0:
+                    shrink = (float(max_pixels) / float(est)) ** 0.5
+                    dpi = max(72, int(base_dpi * shrink * 0.96))
+                    dpi_reason = "fixed_dpi_capped_by_pixels"
+                else:
+                    dpi = int(base_dpi)
+                    dpi_reason = f"fixed_{dpi}dpi"
+
+            # Render lossless PNG; if payload exceeds max_payload_bytes, step down DPI conservatively
+            cur_dpi = dpi
+            for _attempt in range(4):
+                scale = max(0.4, float(cur_dpi) / 72.0)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip_rect, alpha=False)
+                raw_crop_w_px = int(pix.width)
+                raw_crop_h_px = int(pix.height)
+                if pad_i > 0:
+                    import cv2
+                    import numpy as np
+
+                    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    if pix.n == 1:
+                        arr = np.repeat(arr, 3, axis=2)
+                    elif pix.n == 4:
+                        arr = arr[:, :, :3]
+                    padded = cv2.copyMakeBorder(
+                        cv2.cvtColor(arr, cv2.COLOR_RGB2BGR),
+                        pad_i,
+                        pad_i,
+                        pad_i,
+                        pad_i,
+                        cv2.BORDER_CONSTANT,
+                        value=(255, 255, 255),
+                    )
+                    ok_e, buf = cv2.imencode(".png", padded)
+                    assert ok_e
+                    png_bytes = buf.tobytes()
+                    height_px, width_px = padded.shape[:2]
+                else:
+                    png_bytes = pix.tobytes("png")
+                    width_px = raw_crop_w_px
+                    height_px = raw_crop_h_px
+                if len(png_bytes) <= max_payload_bytes and (width_px * height_px) <= max_pixels:
+                    break
+                cur_dpi = max(72, int(cur_dpi * 0.8))
+                dpi_reason = f"{dpi_reason}_payload_capped"
+
+        scale_x = float(raw_crop_w_px or width_px) / clip_w_pt
+        scale_y = float(raw_crop_h_px or height_px) / clip_h_pt
         pixel_count = width_px * height_px
         full_scale = float(base_dpi) / 72.0
         full_page_est = max(1, int(round((p_rect.width * full_scale) * (p_rect.height * full_scale))))
@@ -974,6 +1185,15 @@ def render_pdf_region_png(
             full_page_pixel_estimate=full_page_est,
             pixel_reduction_ratio=reduction,
             render_ms=render_ms,
+            extraction_mode=extraction_mode,
+            pad_left_px=float(pad_i),
+            pad_top_px=float(pad_i),
+            pad_right_px=float(pad_i),
+            pad_bottom_px=float(pad_i),
+            affine_2x3=affine_2x3,
+            xobject_ctm=xobj_ctm,
+            non_linear_transform_applied=non_linear_transform_applied,
+            non_linear_reason=non_linear_reason,
         )
     finally:
         doc.close()
@@ -986,31 +1206,180 @@ def map_pixel_bbox_to_pdf(
     """Inverse-map a `[x0, y0, x1, y1]` pixel bbox in the cropped image back to PDF page coordinates."""
     if not pixel_bbox or len(pixel_bbox) != 4:
         return None
-    if region.scale_x <= 0 or region.scale_y <= 0:
-        return None
-    cx0, cy0, cx1, cy1 = region.pdf_crop_rect
-    px0, py0, px1, py1 = float(pixel_bbox[0]), float(pixel_bbox[1]), float(pixel_bbox[2]), float(pixel_bbox[3])
-    mx0 = max(cx0, min(cx1, cx0 + px0 / region.scale_x))
-    my0 = max(cy0, min(cy1, cy0 + py0 / region.scale_y))
-    mx1 = max(cx0, min(cx1, cx0 + px1 / region.scale_x))
-    my1 = max(cy0, min(cy1, cy0 + py1 / region.scale_y))
-    return [round(mx0, 2), round(my0, 2), round(mx1, 2), round(my1, 2)]
+    res = region.coordinate_chain.map_model_bbox_to_pdf(pixel_bbox)
+    return res.visual_pdf_bbox if res.ok else None
 
 
 def map_pixel_polygon_to_pdf(
     polygon: list[list[float]] | None,
     region: RenderedRegion,
 ) -> list[list[float]] | None:
-    if not polygon or region.scale_x <= 0 or region.scale_y <= 0:
+    if not polygon:
         return None
-    cx0, cy0, cx1, cy1 = region.pdf_crop_rect
-    mapped: list[list[float]] = []
-    for pt in polygon:
-        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
-            mx = max(cx0, min(cx1, cx0 + float(pt[0]) / region.scale_x))
-            my = max(cy0, min(cy1, cy0 + float(pt[1]) / region.scale_y))
-            mapped.append([round(mx, 2), round(my, 2)])
-    return mapped or None
+    res = region.coordinate_chain.map_model_polygon_to_pdf(polygon)
+    return res.visual_pdf_polygon if res.ok else None
+
+
+def extract_roi_candidates_from_visual_diff(
+    visual_diff_boxes_pdf: list[tuple[float, float, float, float]],
+    *,
+    side: str,
+    page_no: int,
+    page_profile_regions: list[dict[str, Any]] | None = None,
+    page_rect: tuple[float, float, float, float] | None = None,
+) -> list[RoiCandidate]:
+    """Build semantic 5-level ROI candidates from L1-B visual prescreen diff bboxes.
+
+    Snaps visual diff boxes to intersecting semantic regions from a Reference PageProfile
+    (e.g., full table header/row/column boundary or key business KV field) so amounts,
+    decimal points, units, negative signs, %, or headers are NEVER truncated.
+    """
+    candidates: list[RoiCandidate] = []
+    regions = page_profile_regions or []
+
+    for idx, dbox in enumerate(visual_diff_boxes_pdf):
+        if len(dbox) != 4 or dbox[2] <= dbox[0] or dbox[3] <= dbox[1]:
+            continue
+        snapped = (float(dbox[0]), float(dbox[1]), float(dbox[2]), float(dbox[3]))
+        preserve_table = False
+        preserve_kv = True
+        cannot_crop = False
+        kind = "scanned_image"
+        prio = 86
+        tags: list[str] = ["visual_prescreen_diff"]
+        reasons: list[str] = [f"visual_diff_roi_{idx + 1}"]
+
+        for reg in regions:
+            rbb = _parse_bbox(reg.get("bboxPdf"))
+            if rbb is None:
+                continue
+            ix0 = max(snapped[0], rbb[0])
+            iy0 = max(snapped[1], rbb[1])
+            ix1 = min(snapped[2], rbb[2])
+            iy1 = min(snapped[3], rbb[3])
+            if ix1 <= ix0 or iy1 <= iy0:
+                continue
+            rtype = str(reg.get("regionType") or "")
+            if rtype == "cross_page_table":
+                cannot_crop = True
+                preserve_table = True
+                kind = "complex_table"
+                prio = 96
+                tags.append("cross_page_table")
+                reasons.append("snapped_cross_page_table_full_page")
+                break
+            if rtype in {"simple_table", "complex_table", "merged_cell_table"}:
+                snapped = (
+                    min(snapped[0], rbb[0]),
+                    min(snapped[1], rbb[1]),
+                    max(snapped[2], rbb[2]),
+                    max(snapped[3], rbb[3]),
+                )
+                preserve_table = True
+                kind = "complex_table"
+                prio = 94
+                tags.append(rtype)
+                reasons.append(f"snapped_to_{rtype}")
+            elif rtype == "key_business_field":
+                snapped = (
+                    min(snapped[0], rbb[0]),
+                    min(snapped[1], rbb[1]),
+                    max(snapped[2], rbb[2]),
+                    max(snapped[3], rbb[3]),
+                )
+                preserve_kv = True
+                kind = "core_field"
+                prio = 92
+                tags.append("key_business_field")
+                reasons.append("snapped_to_key_business_field")
+
+        cand = RoiCandidate(
+            side=side,
+            page_no=page_no,
+            bbox_pdf=None if cannot_crop else snapped,
+            kind=kind,
+            priority=prio,
+            reasons=tuple(dict.fromkeys(reasons)),
+            coverage_scope="full_page" if cannot_crop else ("table_region" if preserve_table else "expanded_context"),
+            preserve_kv_context=preserve_kv,
+            preserve_table_context=preserve_table,
+            cannot_safely_crop=cannot_crop,
+            has_small_font_or_dense_digits=True,
+            semantic_tags=tuple(dict.fromkeys(tags)),
+        )
+        candidates.append(expand_roi_with_context(cand, page_rect=page_rect))
+    return candidates
+
+
+def build_comparable_roi_pair(
+    old_candidates: list[RoiCandidate],
+    new_candidates: list[RoiCandidate],
+    *,
+    position_shift_pt: tuple[float, float] = (0.0, 0.0),
+) -> tuple[list[RoiCandidate], list[RoiCandidate]]:
+    """Ensure baseline & target maintain comparable semantic ROI scope without erasing real position shift.
+
+    When target shifted by `(dx, dy)`, never copies baseline's unshifted bbox verbatim onto target;
+    translates counterpart fallback ONLY by the measured rigid shift and preserves original boxes.
+    """
+    if old_candidates and new_candidates:
+        return list(old_candidates), list(new_candidates)
+    dx, dy = float(position_shift_pt[0]), float(position_shift_pt[1])
+    if old_candidates and not new_candidates:
+        mirrored: list[RoiCandidate] = []
+        for c in old_candidates:
+            shifted_bb = (
+                (max(0.0, c.bbox_pdf[0] + dx), max(0.0, c.bbox_pdf[1] + dy), max(8.0, c.bbox_pdf[2] + dx), max(8.0, c.bbox_pdf[3] + dy))
+                if c.bbox_pdf is not None
+                else None
+            )
+            mirrored.append(
+                RoiCandidate(
+                    side="new",
+                    page_no=c.page_no,
+                    bbox_pdf=shifted_bb,
+                    kind=c.kind,
+                    priority=c.priority,
+                    reasons=c.reasons + ("counterpart_semantic_scope_shifted",),
+                    coverage_scope=c.coverage_scope,
+                    preserve_kv_context=c.preserve_kv_context,
+                    preserve_table_context=c.preserve_table_context,
+                    cannot_safely_crop=c.cannot_safely_crop,
+                    has_small_font_or_dense_digits=c.has_small_font_or_dense_digits,
+                    diff_ids=c.diff_ids,
+                    semantic_tags=c.semantic_tags,
+                    roi_level=c.resolved_roi_level.value,
+                )
+            )
+        return list(old_candidates), mirrored
+    if new_candidates and not old_candidates:
+        mirrored = []
+        for c in new_candidates:
+            shifted_bb = (
+                (max(0.0, c.bbox_pdf[0] - dx), max(0.0, c.bbox_pdf[1] - dy), max(8.0, c.bbox_pdf[2] - dx), max(8.0, c.bbox_pdf[3] - dy))
+                if c.bbox_pdf is not None
+                else None
+            )
+            mirrored.append(
+                RoiCandidate(
+                    side="old",
+                    page_no=c.page_no,
+                    bbox_pdf=shifted_bb,
+                    kind=c.kind,
+                    priority=c.priority,
+                    reasons=c.reasons + ("counterpart_semantic_scope_shifted",),
+                    coverage_scope=c.coverage_scope,
+                    preserve_kv_context=c.preserve_kv_context,
+                    preserve_table_context=c.preserve_table_context,
+                    cannot_safely_crop=c.cannot_safely_crop,
+                    has_small_font_or_dense_digits=c.has_small_font_or_dense_digits,
+                    diff_ids=c.diff_ids,
+                    semantic_tags=c.semantic_tags,
+                    roi_level=c.resolved_roi_level.value,
+                )
+            )
+        return mirrored, list(new_candidates)
+    return [], []
 
 
 def map_region_evidence_to_pdf_coords(

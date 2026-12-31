@@ -162,6 +162,15 @@ export interface DocumentAICacheSnapshot {
   corruptionRecoveries?: number;
   estimatedSavedMs?: number;
   hitRatePct: number;
+  tieredL2Entries?: number;
+  tierStats?: Record<
+    string,
+    {
+      hits: number;
+      misses: number;
+      l2Entries: number;
+    }
+  >;
 }
 
 export interface DocumentAISingleFlightSnapshot {
@@ -355,7 +364,94 @@ export interface DocumentAIResultItem {
     fullPagePixelEstimate: number;
     pixelReductionRatio: number;
     renderMs: number;
+    mappingReversible?: boolean;
+    mappingStatus?: string;
   };
+}
+
+export interface DocumentProfileRegion {
+  regionId: string;
+  pageNo: number;
+  bboxPdf: number[];
+  regionType: string;
+  textHealthScore: number;
+  imageQualityScore: number;
+  structuralComplexity: string;
+  businessRiskLevel: string;
+  recommendedRoute: string;
+  fallbackRoute: string;
+  routeReasons: string[];
+  routeConfidence: number;
+  generationBasis?: string;
+}
+
+export interface DocumentProfilePageSummary {
+  pageNo: number;
+  widthPt: number;
+  heightPt: number;
+  rotation: number;
+  pageCategory: string;
+  publicSectionTags: string[];
+  textLayerHealth: {
+    score: number;
+    grade: string;
+    charCount: number;
+    digitCharCount?: number;
+  };
+  tableSummary: {
+    tableCount: number;
+    mergedCellTableCount?: number;
+    crossPageContinuationCue?: boolean;
+  };
+  visualSignals: {
+    redSealCount: number;
+    occludedTextDetected?: boolean;
+    occludedTextCount?: number;
+    blueRedactionMaskCount: number;
+    textUnderBlueMaskCount: number;
+  };
+  recommendedPageRoute: string;
+  routeDistribution: Record<string, number>;
+  regions: DocumentProfileRegion[];
+}
+
+export interface DocumentProfileSummary {
+  templateId: string;
+  templateVersion: string;
+  baselineRole: string;
+  productType: string;
+  documentSha256: string;
+  pageCount: number;
+  documentTextHealthScore: number;
+  pageCategoryDistribution?: Record<string, number>;
+  routeDistribution: Record<string, number>;
+  highRiskPages?: number[];
+  redactionMaskPages?: number[];
+  reviewStatus: string;
+  generatedAt: string;
+  pages?: DocumentProfilePageSummary[];
+}
+
+export interface DocumentAIEvidenceFusion {
+  schemaVersion: string;
+  hasActualDifference: boolean;
+  verificationCoverageComplete: boolean;
+  aiAuxiliaryEvidenceStatus: string;
+  recommendedAdvisoryState: string;
+  l1DiffCount: number;
+  visualDiffCount: number;
+  unverifiedRegionCount: number;
+  conflictCount: number;
+  conflicts: Array<{
+    conflictType: string;
+    pageNo?: number;
+    unitId?: string;
+    rationale: string;
+  }>;
+  keyFieldChecks: Array<Record<string, unknown>>;
+  l1DiffOverriddenByAi: boolean;
+  authoritativeVerdictMutated: boolean;
+  rationale: string;
 }
 
 export interface DocumentAIJobTelemetry {
@@ -430,5 +526,22 @@ export interface DocumentAIOverlayPayload {
   advisoryNotes?: string[];
   results: DocumentAIResultItem[];
   telemetry?: DocumentAIJobTelemetry;
+  evidenceFusion?: DocumentAIEvidenceFusion;
+  visualPrescreenSummary?: {
+    pagesScreened: number;
+    exactMatchShortCircuits: number;
+    imagemaskFastPages: number;
+    diffPagesDetected: number;
+    c1CacheHits: number;
+  } | null;
+  templateMatchSummary?: {
+    templateId: string;
+    templateVersion: string;
+    matchStatus: string;
+    matchScore: number;
+    fallbackToDynamic: boolean;
+    c0CacheHit: boolean;
+    documentDriftFlags: string[];
+  } | null;
   job?: DocumentAIJobState;
 }

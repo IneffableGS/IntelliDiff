@@ -10,7 +10,9 @@ from __future__ import annotations
 import math
 import time
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Callable
+
+from app.services.compare_platform.cancellation import check_cancelled
 
 from app.services.compare_engines.base_native import (
     NativeCompareEnginePlugin,
@@ -68,8 +70,8 @@ class StructuredDataCompareEnginePlugin(NativeCompareEnginePlugin):
             displayName="结构化数据专业对比引擎 (JSON / XML / YAML / CSV)",
             formatFamilies=("structured_data",),
             resourceProfile=ResourceProfile.LIGHT_INLINE.value,
-            supportsAsync=False,
-            supportsCancel=False,
+            supportsAsync=True,
+            supportsCancel=True,
             supportsReview=True,
             supportsVisualOverlay=False,
             supportsCoreFieldMatrix=False,
@@ -147,8 +149,10 @@ class StructuredDataCompareEnginePlugin(NativeCompareEnginePlugin):
         target_bytes: bytes,
         options: dict[str, Any] | None = None,
         task_id: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> ComparisonResult:
         t0 = time.perf_counter()
+        check_cancelled(cancel_check, stage="init")
         opts = self.validate_options(options)
 
         if len(baseline_bytes) > MAX_TEXT_BYTES or len(target_bytes) > MAX_TEXT_BYTES:
@@ -172,6 +176,8 @@ class StructuredDataCompareEnginePlugin(NativeCompareEnginePlugin):
                     details={"baselineSubformat": sub_a, "targetSubformat": sub_b},
                 )
             subformat = sub_a
+
+        check_cancelled(cancel_check, stage=f"subformat:{subformat}")
 
         if subformat == "json":
             sub_res = compare_json_bytes(
@@ -210,6 +216,7 @@ class StructuredDataCompareEnginePlugin(NativeCompareEnginePlugin):
             )
             mime = "text/csv"
 
+        check_cancelled(cancel_check, stage="assemble")
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
         return build_unified_result(

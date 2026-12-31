@@ -146,14 +146,19 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("GET", "/api/v1/governance/legal-holds", roles=AUDITOR_PLUS, scopes=frozenset({"audit:read"})),
     _p("POST", "/api/v1/governance/legal-holds", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/governance/legal-holds/{hold_id}/release", roles=ADMIN_ONLY),
-    # 2.3c Document AI (PaddleOCR-VL-1.8 / PP-OCRv5) Governance & Task Trigger Routes (9)
+    # 2.3c Document AI (PaddleOCR-VL-1.8 / PP-OCRv5 & Reference Document Profiler) Routes (14)
     _p("GET", "/api/v1/document-ai/status", roles=AUDITOR_PLUS, scopes=frozenset({"health:read"})),
     _p("GET", "/api/v1/document-ai/observability", roles=AUDITOR_PLUS, scopes=frozenset({"health:read", "audit:read"})),
     _p("POST", "/api/v1/document-ai/health-check", roles=ADMIN_ONLY, scopes=frozenset({"health:read"})),
     _p("POST", "/api/v1/document-ai/circuit-breaker/reset", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/document-ai/remote-busy/ack-idle", roles=ADMIN_ONLY),
     _p("POST", "/api/v1/document-ai/cache/clear", roles=ADMIN_ONLY),
+    _p("GET", "/api/v1/document-ai/profiles", roles=AUDITOR_PLUS, scopes=frozenset({"report:read", "audit:read"})),
+    _p("GET", "/api/v1/document-ai/profiles/{template_id}", roles=AUDITOR_PLUS, scopes=frozenset({"report:read", "audit:read"})),
+    _p("POST", "/api/v1/document-ai/profiles/from-task/{task_id}", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
+    _p("PATCH", "/api/v1/document-ai/profiles/{template_id}/review", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     _p("GET", "/api/v1/document-ai/tasks/{task_id}", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
+    _p("GET", "/api/v1/document-ai/tasks/{task_id}/profile", roles=ALL_ROLES, scopes=frozenset({"report:read", "compare:run"})),
     _p("POST", "/api/v1/document-ai/tasks/{task_id}/run", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     _p("POST", "/api/v1/document-ai/tasks/{task_id}/cancel", roles=REVIEWER_PLUS, scopes=frozenset({"compare:run"})),
     # 2.4 PDF Legacy & Multi-Channel Compare Tasks (20 + 2 E0 evidence pagination endpoints)

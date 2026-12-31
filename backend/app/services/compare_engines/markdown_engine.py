@@ -17,7 +17,9 @@ import difflib
 import html
 import re
 import time
-from typing import Any
+from typing import Any, Callable
+
+from app.services.compare_platform.cancellation import check_cancelled
 
 from app.services.compare_engines.base_native import (
     NativeCompareEnginePlugin,
@@ -427,8 +429,8 @@ class MarkdownCompareEnginePlugin(NativeCompareEnginePlugin):
             displayName="Markdown 文档专业对比引擎 (源码 / AST 结构 / 安全渲染)",
             formatFamilies=("markdown",),
             resourceProfile=ResourceProfile.LIGHT_INLINE.value,
-            supportsAsync=False,
-            supportsCancel=False,
+            supportsAsync=True,
+            supportsCancel=True,
             supportsReview=True,
             supportsVisualOverlay=False,
             supportsCoreFieldMatrix=False,
@@ -469,17 +471,22 @@ class MarkdownCompareEnginePlugin(NativeCompareEnginePlugin):
         target_bytes: bytes,
         options: dict[str, Any] | None = None,
         task_id: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> ComparisonResult:
         t0 = time.perf_counter()
+        check_cancelled(cancel_check, stage="init")
         opts = self.validate_options(options)
         mode = opts["compareMode"]
 
         dec_a = decode_text_bytes(baseline_bytes)
         dec_b = decode_text_bytes(target_bytes)
+        check_cancelled(cancel_check, stage="decode")
 
         source_diff = compute_line_diff(dec_a.text, dec_b.text, detect_moves=True)
+        check_cancelled(cancel_check, stage="source_diff")
         ast_a = parse_markdown_ast(dec_a.text, block_external_images=opts["blockExternalImages"])
         ast_b = parse_markdown_ast(dec_b.text, block_external_images=opts["blockExternalImages"])
+        check_cancelled(cancel_check, stage="ast_parse")
 
         differences: list[UnifiedDifference] = []
         structural_nodes: list[dict[str, Any]] = []

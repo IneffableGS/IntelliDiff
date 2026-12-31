@@ -271,6 +271,11 @@ class DocumentAIConfig:
     single_flight_wait_timeout_seconds: float = 240.0
     verified_optional_params: tuple[str, ...] = ()
     allow_skip_layout_on_single_element: bool = False
+    # V3.1 live-chain toggles (gated under perf_opt_enabled; independently toggleable for Shadow/rollback)
+    visual_prescreen_enabled: bool = True
+    profile_prior_enabled: bool = True
+    model_weight_fingerprint: str = ""
+    layout_model_fingerprint: str = ""
 
     contract_verified: bool = False
     contract_verified_profile: str = ""
@@ -430,6 +435,10 @@ class DocumentAIConfig:
             "singleFlightWaitTimeoutSeconds": self.single_flight_wait_timeout_seconds,
             "verifiedOptionalParams": list(self.verified_optional_params),
             "allowSkipLayoutOnSingleElement": self.allow_skip_layout_on_single_element,
+            "visualPrescreenEnabled": self.visual_prescreen_enabled,
+            "profilePriorEnabled": self.profile_prior_enabled,
+            "modelWeightFingerprint": self.model_weight_fingerprint,
+            "layoutModelFingerprint": self.layout_model_fingerprint,
             "configHash": self.config_hash,
             "contractVerification": {
                 "verified": c_ok,
@@ -566,6 +575,14 @@ class DocumentAIConfig:
             allow_skip_layout_on_single_element=_parse_bool(
                 src.get("DOCUMENT_AI_ALLOW_SKIP_LAYOUT_ON_SINGLE_ELEMENT"), default=False
             ),
+            visual_prescreen_enabled=_parse_bool(
+                src.get("DOCUMENT_AI_VISUAL_PRESCREEN_ENABLED"), default=True
+            ),
+            profile_prior_enabled=_parse_bool(
+                src.get("DOCUMENT_AI_PROFILE_PRIOR_ENABLED"), default=True
+            ),
+            model_weight_fingerprint=str(src.get("DOCUMENT_AI_MODEL_WEIGHT_FINGERPRINT") or "").strip(),
+            layout_model_fingerprint=str(src.get("DOCUMENT_AI_LAYOUT_MODEL_FINGERPRINT") or "").strip(),
             contract_verified=_parse_bool(src.get("DOCUMENT_AI_CONTRACT_VERIFIED"), default=False),
             contract_verified_profile=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_PROFILE") or "").strip(),
             contract_verified_model_version=str(src.get("DOCUMENT_AI_CONTRACT_VERIFIED_MODEL_VERSION") or "").strip(),

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from app.services.document_ai.api_capabilities import (
+    API_CAPABILITIES_VERSION,
     build_validated_request_params,
     compute_semantic_params_hash,
     get_capability_matrix_snapshot,
@@ -34,6 +35,7 @@ from app.services.document_ai.persistent_cache import (
     NORMALIZER_PROTOCOL_VERSION,
     EvidenceCacheKey,
     PersistentEvidenceCache,
+    compute_normalized_pixel_fingerprint,
 )
 from app.services.document_ai.protocol import (
     DEGRADED_STATUSES,
@@ -417,6 +419,10 @@ class DocumentAIService:
             return _make_degraded(DocumentAIStatus.INPUT_REJECTED, str(exc))
 
         sem_hash = compute_semantic_params_hash(profile=request.profile, params=validated_params)
+        norm_pix_sha, input_dims, color_space = compute_normalized_pixel_fingerprint(request.image_bytes)
+        extra_ctx_hash = hashlib.sha256(
+            f"ep={request.expected_pages}|scope={request.coverage_scope}|mime={request.mime_type}".encode("utf-8")
+        ).hexdigest()[:16]
         cache_key = EvidenceCacheKey(
             input_sha256=content_sha,
             provider=self._provider.provider_name,
@@ -429,6 +435,16 @@ class DocumentAIService:
             render_policy_version=request.render_policy_version,
             normalizer_version=NORMALIZER_PROTOCOL_VERSION,
             namespace=request.namespace or "default",
+            normalized_pixel_sha256=norm_pix_sha,
+            input_dimensions=input_dims,
+            color_space=color_space,
+            model_weight_fingerprint=self._config.model_weight_fingerprint or self._config.model_version,
+            layout_model_fingerprint=self._config.layout_model_fingerprint or (
+                f"layout:{API_CAPABILITIES_VERSION}" if request.profile == DocumentAIProfile.VL else "none"
+            ),
+            pipeline_fingerprint=f"paddlex-v2:{self._provider.provider_name}:{request.profile.value}:{API_CAPABILITIES_VERSION}",
+            output_schema_version=NORMALIZER_PROTOCOL_VERSION,
+            extra_context_hash=extra_ctx_hash,
         )
 
         stage_timings: dict[str, float] = {

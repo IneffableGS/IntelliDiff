@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowRight,
+  Ban,
   Check,
   ChevronDown,
   ChevronUp,
@@ -31,12 +32,14 @@ import type {
   UnifiedTaskSummaryItem,
 } from '../types/unifiedCompare';
 import {
+  cancelCompareTask,
   createCompareTask,
   detectCompareFiles,
   getCompareTask,
   listCompareTasks,
   reviewCompareDiff,
 } from '../utils/compareApi';
+import { StopCompareButton } from './StopCompareButton';
 import {
   buildPastedFile,
   getTemplatesForFormat,
@@ -493,6 +496,9 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   const [detection, setDetection] = useState<FormatDetectResponse | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [running, setRunning] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [cancelledNotice, setCancelledNotice] = useState<string | null>(null);
   const [runStartedAtIso, setRunStartedAtIso] = useState<string | null>(null);
   const liveRunNowMs = useLiveNow(running, 1000);
   const liveRunElapsedLabel = useMemo(() => {
@@ -530,7 +536,34 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
   const targetInputRef = useRef<HTMLInputElement | null>(null);
   const workspaceSectionRef = useRef<HTMLElement | null>(null);
   const compareSeqRef = useRef(0);
+  const activeTaskIdRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const cancelRequestedForSeqRef = useRef<number | null>(null);
   const prevInitialFormatRef = useRef<FormatFamily | 'auto'>(initialFormat);
+
+  const clearActivePoll = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
+
+  // Best-effort backend cancel if user navigates away mid-run
+  useEffect(() => {
+    return () => {
+      clearActivePoll();
+      const tid = activeTaskIdRef.current;
+      if (tid) {
+        activeTaskIdRef.current = null;
+        void cancelCompareTask(tid).catch(() => undefined);
+      }
+    };
+  }, [clearActivePoll]);
 
   const updatePref = useCallback(
     <K extends keyof CompareWorkbenchPrefs>(key: K, value: CompareWorkbenchPrefs[K]) => {
@@ -565,6 +598,16 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
     }
     if (changed) {
       compareSeqRef.current += 1;
+      clearActivePoll();
+      if (activeTaskIdRef.current) {
+        const orphanId = activeTaskIdRef.current;
+        activeTaskIdRef.current = null;
+        void cancelCompareTask(orphanId).catch(() => undefined);
+      }
+      setActiveTaskId(null);
+      setRunning(false);
+      setCancelling(false);
+      setCancelledNotice(null);
       setBaselineFile(null);
       setTargetFile(null);
       setBaselineText('');
@@ -576,7 +619,7 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
       setInspectorOpen(false);
       setJsonExpanded(false);
     }
-  }, [initialFormat]);
+  }, [initialFormat, clearActivePoll]);
 
   useEffect(() => {
     onResultChange?.(result);
@@ -646,25 +689,83 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
 
   const handleLoadHistoricalTask = useCallback(async (taskId: string) => {
     const seq = ++compareSeqRef.current;
+    clearActivePoll();
+    activeTaskIdRef.current = null;
+    setActiveTaskId(null);
+    setCancelling(false);
+    setCancelledNotice(null);
     setRunning(true);
     setRunStartedAtIso(new Date().toISOString());
     setErrorMsg(null);
     try {
       const loaded = await getCompareTask(taskId);
       if (seq !== compareSeqRef.current) return;
+      if (loaded.status === 'cancelled') {
+        setResult(null);
+        setSelectedDiff(null);
+        setUploadExpanded(true);
+        setShowRecent(false);
+        setCancelledNotice(
+          `历史对比任务 ${loaded.taskId} 已处于「已取消」终态，未生成有效比对结果。`
+        );
+        return;
+      }
+      if (loaded.status === 'queued' || loaded.status === 'running') {
+        activeTaskIdRef.current = loaded.taskId;
+        setActiveTaskId(loaded.taskId);
+        if (loaded.createdAt) setRunStartedAtIso(loaded.createdAt);
+        setShowRecent(false);
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        const pollHistorical = async (attempt: number) => {
+          if (seq !== compareSeqRef.current) return;
+          try {
+            const current = await getCompareTask(loaded.taskId, controller.signal);
+            if (seq !== compareSeqRef.current) return;
+            if (current.status === 'queued' || current.status === 'running') {
+              pollTimerRef.current = window.setTimeout(
+                () => void pollHistorical(attempt + 1),
+                attempt < 5 ? 450 : 900
+              );
+              return;
+            }
+            activeTaskIdRef.current = null;
+            setActiveTaskId(null);
+            setRunning(false);
+            if (current.status === 'cancelled') {
+              setCancelledNotice(`比对任务 ${current.taskId} 已停止（状态：已取消）。`);
+              return;
+            }
+            if (current.status === 'failed') {
+              setErrorMsg(current.errorMessage || current.statement || '比对任务执行失败');
+              return;
+            }
+            setResult(current);
+            setSelectedDiff(current.differences[0] ?? null);
+            setUploadExpanded(false);
+          } catch (err) {
+            if (seq !== compareSeqRef.current) return;
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            activeTaskIdRef.current = null;
+            setActiveTaskId(null);
+            setRunning(false);
+            setErrorMsg(err instanceof Error ? err.message : '轮询任务状态失败');
+          }
+        };
+        pollTimerRef.current = window.setTimeout(() => void pollHistorical(0), 400);
+        return;
+      }
       setResult(loaded);
       setSelectedDiff(loaded.differences[0] ?? null);
       setUploadExpanded(false);
       setShowRecent(false);
+      setRunning(false);
     } catch (err) {
       if (seq !== compareSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : '加载历史对比任务失败');
-    } finally {
-      if (seq === compareSeqRef.current) {
-        setRunning(false);
-      }
+      setRunning(false);
     }
-  }, []);
+  }, [clearActivePoll]);
 
   // Restore task when navigated from Task Center
   useEffect(() => {
@@ -721,6 +822,82 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
     [prefs]
   );
 
+  const handleStopCompare = useCallback(async () => {
+    if (!running || cancelling) return;
+    const seq = compareSeqRef.current;
+    cancelRequestedForSeqRef.current = seq;
+    setCancelling(true);
+    setErrorMsg(null);
+
+    const taskId = activeTaskIdRef.current;
+    if (!taskId) {
+      // Submission request is still in-flight before taskId returned: abort HTTP and fence late return
+      clearActivePoll();
+      compareSeqRef.current += 1;
+      setRunning(false);
+      setCancelling(false);
+      setCancelledNotice('已停止正在提交的对比任务；如后端已受理，将自动补发取消信号。');
+      return;
+    }
+
+    clearActivePoll();
+    try {
+      const resp = await cancelCompareTask(taskId);
+      if (seq !== compareSeqRef.current) return;
+      activeTaskIdRef.current = null;
+      setActiveTaskId(null);
+      setRunning(false);
+      setCancelling(false);
+      const serverTask = resp.task;
+      if (serverTask && serverTask.status === 'succeeded') {
+        // Task finished milliseconds before cancel arrived — report honest completed state
+        setResult(serverTask);
+        setSelectedDiff(serverTask.differences[0] ?? null);
+        setUploadExpanded(false);
+        setCancelledNotice(null);
+        return;
+      }
+      setCancelledNotice(
+        `比对任务 ${taskId} 已停止（状态：已取消），后端计算资源已释放，未写入最终比对结论。`
+      );
+    } catch (err) {
+      if (seq !== compareSeqRef.current) return;
+      setCancelling(false);
+      setErrorMsg(err instanceof Error ? err.message : '停止对比任务失败，请重试');
+      // Resume polling so UI stays consistent with backend state if cancel was rejected (e.g. 403/network)
+      const resumeController = new AbortController();
+      abortControllerRef.current = resumeController;
+      const resumePoll = async () => {
+        if (seq !== compareSeqRef.current || !activeTaskIdRef.current) return;
+        try {
+          const cur = await getCompareTask(taskId, resumeController.signal);
+          if (seq !== compareSeqRef.current) return;
+          if (cur.status === 'queued' || cur.status === 'running') {
+            pollTimerRef.current = window.setTimeout(() => void resumePoll(), 800);
+            return;
+          }
+          activeTaskIdRef.current = null;
+          setActiveTaskId(null);
+          setRunning(false);
+          if (cur.status === 'succeeded') {
+            setResult(cur);
+            setSelectedDiff(cur.differences[0] ?? null);
+            setUploadExpanded(false);
+          } else if (cur.status === 'cancelled') {
+            setCancelledNotice(`比对任务 ${taskId} 已停止（状态：已取消）。`);
+          } else {
+            setErrorMsg(cur.errorMessage || cur.statement || '比对任务执行失败');
+          }
+        } catch {
+          if (seq === compareSeqRef.current) {
+            setRunning(false);
+          }
+        }
+      };
+      pollTimerRef.current = window.setTimeout(() => void resumePoll(), 500);
+    }
+  }, [running, cancelling, clearActivePoll]);
+
   const runCompareWithFiles = useCallback(
     async (
       base: File,
@@ -729,31 +906,111 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
       optsFormat: FormatFamily | 'auto'
     ) => {
       const seq = ++compareSeqRef.current;
+      cancelRequestedForSeqRef.current = null;
+      clearActivePoll();
+      activeTaskIdRef.current = null;
+      setActiveTaskId(null);
+      setCancelling(false);
+      setCancelledNotice(null);
       setRunning(true);
-    setRunStartedAtIso(new Date().toISOString());
+      setRunStartedAtIso(new Date().toISOString());
       setErrorMsg(null);
       setSelectedDiff(null);
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       try {
-        const res = await createCompareTask({
+        const created = await createCompareTask({
           baselineFile: base,
           targetFile: targ,
           formatOverride: override,
           options: buildOptionsPayload(optsFormat),
+          async: true,
+          signal: controller.signal,
         });
-        if (seq !== compareSeqRef.current) return;
-        setResult(res);
-        setSelectedDiff(res.differences[0] ?? null);
+
+        // If user clicked Stop while POST was in-flight, cancel the newly created backend task immediately
+        if (seq !== compareSeqRef.current || cancelRequestedForSeqRef.current === seq) {
+          if (created.taskId && (created.status === 'queued' || created.status === 'running')) {
+            void cancelCompareTask(created.taskId).catch(() => undefined);
+          }
+          return;
+        }
+
+        if (created.createdAt) {
+          setRunStartedAtIso(created.createdAt);
+        }
+
+        if (created.status === 'queued' || created.status === 'running') {
+          activeTaskIdRef.current = created.taskId;
+          setActiveTaskId(created.taskId);
+
+          const pollStatus = async (attempt: number) => {
+            if (seq !== compareSeqRef.current || cancelRequestedForSeqRef.current === seq) return;
+            try {
+              const current = await getCompareTask(created.taskId, controller.signal);
+              if (seq !== compareSeqRef.current || cancelRequestedForSeqRef.current === seq) return;
+              if (current.status === 'queued' || current.status === 'running') {
+                pollTimerRef.current = window.setTimeout(
+                  () => void pollStatus(attempt + 1),
+                  attempt < 6 ? 350 : 800
+                );
+                return;
+              }
+              activeTaskIdRef.current = null;
+              setActiveTaskId(null);
+              setRunning(false);
+              if (current.status === 'cancelled') {
+                setCancelledNotice(
+                  `比对任务 ${current.taskId} 已停止（状态：已取消），未写入最终比对结论。`
+                );
+                return;
+              }
+              if (current.status === 'failed') {
+                setErrorMsg(current.errorMessage || current.statement || '执行比对失败');
+                return;
+              }
+              setResult(current);
+              setSelectedDiff(current.differences[0] ?? null);
+              setUploadExpanded(false);
+            } catch (err) {
+              if (seq !== compareSeqRef.current || cancelRequestedForSeqRef.current === seq) return;
+              if (err instanceof DOMException && err.name === 'AbortError') return;
+              activeTaskIdRef.current = null;
+              setActiveTaskId(null);
+              setRunning(false);
+              setErrorMsg(err instanceof Error ? err.message : '获取比对任务状态失败');
+            }
+          };
+
+          pollTimerRef.current = window.setTimeout(() => void pollStatus(0), 220);
+          return;
+        }
+
+        // Already settled synchronously
+        setRunning(false);
+        if (created.status === 'cancelled') {
+          setCancelledNotice(`比对任务 ${created.taskId} 已停止（状态：已取消）。`);
+          return;
+        }
+        if (created.status === 'failed') {
+          setErrorMsg(created.errorMessage || created.statement || '执行比对失败');
+          return;
+        }
+        setResult(created);
+        setSelectedDiff(created.differences[0] ?? null);
         setUploadExpanded(false);
       } catch (err) {
-        if (seq !== compareSeqRef.current) return;
+        if (seq !== compareSeqRef.current || cancelRequestedForSeqRef.current === seq) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        activeTaskIdRef.current = null;
+        setActiveTaskId(null);
+        setRunning(false);
         setErrorMsg(err instanceof Error ? err.message : '执行比对失败');
-      } finally {
-        if (seq === compareSeqRef.current) {
-          setRunning(false);
-        }
       }
     },
-    [buildOptionsPayload]
+    [buildOptionsPayload, clearActivePoll]
   );
 
   const handleRunCompare = useCallback(async () => {
@@ -836,6 +1093,16 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
 
   const handleReset = () => {
     compareSeqRef.current += 1;
+    clearActivePoll();
+    if (activeTaskIdRef.current) {
+      const tid = activeTaskIdRef.current;
+      activeTaskIdRef.current = null;
+      void cancelCompareTask(tid).catch(() => undefined);
+    }
+    setActiveTaskId(null);
+    setRunning(false);
+    setCancelling(false);
+    setCancelledNotice(null);
     setBaselineFile(null);
     setTargetFile(null);
     setBaselineText('');
@@ -1258,20 +1525,32 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
                 <ChevronDown className="w-3.5 h-3.5" />
                 <span>更换文件</span>
               </button>
-              {canRun && (
-                <button
-                  type="button"
-                  disabled={running}
-                  onClick={() => void handleRunCompare()}
-                  className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
-                >
-                  {running ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
+              {running ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="wb-badge wb-badge-brand inline-flex items-center gap-1 wb-mono wb-num">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>
+                      比对中{liveRunElapsedLabel ? ` ${liveRunElapsedLabel}` : '…'}
+                    </span>
+                  </span>
+                  <StopCompareButton
+                    onStop={() => void handleStopCompare()}
+                    cancelling={cancelling}
+                    size="sm"
+                  />
+                </div>
+              ) : (
+                canRun && (
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => void handleRunCompare()}
+                    className="wb-btn-secondary h-8 px-2.5 text-[12px] inline-flex items-center gap-1.5"
+                  >
                     <RefreshCw className="w-3.5 h-3.5" />
-                  )}
-                  <span>重跑</span>
-                </button>
+                    <span>重跑</span>
+                  </button>
+                )
               )}
             </div>
           </section>
@@ -1793,31 +2072,70 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               ) : (
-                <button
-                  type="button"
-                  disabled={!canRun}
-                  onClick={() => void handleRunCompare()}
-                  title="快捷键：Ctrl+Enter"
-                  className="wb-btn-primary h-9 px-4 text-[13px] inline-flex items-center gap-1.5"
-                >
-                  {running ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : result ? (
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5" />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!canRun}
+                    onClick={() => void handleRunCompare()}
+                    title="快捷键：Ctrl+Enter"
+                    className="wb-btn-primary h-9 px-4 text-[13px] inline-flex items-center gap-1.5"
+                  >
+                    {running ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : result ? (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {running
+                        ? `比对执行中…${liveRunElapsedLabel ? ` ${liveRunElapsedLabel}` : ''}`
+                        : result
+                          ? '重新比对'
+                          : '开始比对'}
+                    </span>
+                  </button>
+                  {running && (
+                    <StopCompareButton
+                      onStop={() => void handleStopCompare()}
+                      cancelling={cancelling}
+                      size="md"
+                    />
                   )}
-                  <span>
-                    {running
-                      ? `比对执行中…${liveRunElapsedLabel ? ` ${liveRunElapsedLabel}` : ''}`
-                      : result
-                        ? '重新比对'
-                        : '开始比对'}
-                  </span>
-                </button>
+                </div>
               )}
             </div>
           </div>
+
+          {running && activeTaskId && (
+            <div className="px-3.5 py-2 bg-brand-50/55 border border-brand-200 text-ink-700 text-[12px] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 className="w-3.5 h-3.5 text-brand-600 animate-spin shrink-0" />
+                <span className="truncate">
+                  后台比对任务 <span className="wb-mono font-medium text-ink-900">{activeTaskId}</span> 正在执行，可随时点击「停止对比」终止任务并释放资源。
+                </span>
+              </div>
+              {liveRunElapsedLabel && (
+                <span className="wb-mono wb-num text-ink-500 shrink-0">{liveRunElapsedLabel}</span>
+              )}
+            </div>
+          )}
+
+          {cancelledNotice && !running && (
+            <div className="px-3.5 py-2.5 bg-surface-1 border border-border-strong text-ink-700 text-[12.5px] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Ban className="w-4 h-4 text-ink-500 shrink-0" />
+                <span>{cancelledNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelledNotice(null)}
+                className="text-[12px] text-ink-500 hover:text-ink-900 shrink-0"
+              >
+                关闭提示
+              </button>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="px-3.5 py-2.5 bg-danger-soft/70 border border-danger-line text-danger text-[12.5px] flex items-center gap-2">

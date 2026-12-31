@@ -28,19 +28,23 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from app.services.document_ai.profiler import DocumentProfile, TemplateMatchResult
 from app.services.document_ai.protocol import DocumentAIMode, DocumentAIProfile
 from app.services.document_ai.roi_renderer import (
     DEFAULT_PAGE_HEIGHT_PT,
     DEFAULT_PAGE_WIDTH_PT,
     RoiCandidate,
     RoiPlan,
+    build_comparable_roi_pair,
     extract_roi_candidates_from_result,
+    extract_roi_candidates_from_visual_diff,
     plan_page_rois,
 )
 from app.services.document_ai.strategy.insurance_domain import (
     INSURANCE_CRITICAL_KEYWORDS_RE,
     has_sensitive_numeric_or_clause_signal,
 )
+from app.services.document_ai.visual_prescreen import VisualPrescreenPageResult
 
 _REPLACEMENT_CHAR_RE = re.compile(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f]")
 _PUA_RE = re.compile(r"[\ue000-\uf8ff]")
@@ -53,6 +57,26 @@ class VerificationTier(str, Enum):
     L3_REMOTE_PP_OCRV5 = "L3_REMOTE_PP_OCRV5"
     L4_REMOTE_PADDLE_VL = "L4_REMOTE_PADDLE_VL"
     L5_MANUAL_REVIEW = "L5_MANUAL_REVIEW"
+
+
+# Explicit 1:1 mapping between Business Routing Tiers (L1/L2/L3/MANUAL_REVIEW in specs & profiler)
+# and Internal Technical Execution Tiers (`VerificationTier` L0-L5 in router_v2.py):
+BUSINESS_TO_INTERNAL_TIER_MAP: dict[str, tuple[str, ...]] = {
+    "L0_CACHE": (VerificationTier.L0_CACHE_REUSE.value,),
+    "L1_NATIVE_OR_VISUAL": (VerificationTier.L1_DETERMINISTIC_ENGINE.value, VerificationTier.L2_LOCAL_OCR.value),
+    "L2_OCR": (VerificationTier.L3_REMOTE_PP_OCRV5.value,),
+    "L3_VL_CANDIDATE": (VerificationTier.L4_REMOTE_PADDLE_VL.value,),
+    "MANUAL_REVIEW": (VerificationTier.L5_MANUAL_REVIEW.value,),
+}
+
+INTERNAL_TO_BUSINESS_TIER_MAP: dict[str, str] = {
+    VerificationTier.L0_CACHE_REUSE.value: "L0_CACHE",
+    VerificationTier.L1_DETERMINISTIC_ENGINE.value: "L1_DETERMINISTIC",
+    VerificationTier.L2_LOCAL_OCR.value: "L1_LOCAL_OCR",
+    VerificationTier.L3_REMOTE_PP_OCRV5.value: "L2_OCR",
+    VerificationTier.L4_REMOTE_PADDLE_VL.value: "L3_VL",
+    VerificationTier.L5_MANUAL_REVIEW.value: "MANUAL_REVIEW",
+}
 
 
 @dataclass(frozen=True)
@@ -591,6 +615,8 @@ class ExecutionUnit:
     single_side_reason: str = ""
     decision_reason: str = ""
     requires_manual_review: bool = False
+    route_source: str = "DYNAMIC_RULES"  # DYNAMIC_RULES | TEMPLATE_PRIOR_WITH_LIVE_VERIFY | VISUAL_PRESCREEN_DIFF | TEMPLATE_DRIFT_FALLBACK
+    fallback_condition: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -610,6 +636,8 @@ class ExecutionUnit:
             "singleSideReason": self.single_side_reason,
             "decisionReason": self.decision_reason,
             "requiresManualReview": self.requires_manual_review,
+            "routeSource": self.route_source,
+            "fallbackCondition": self.fallback_condition,
         }
 
 
@@ -775,14 +803,28 @@ def build_document_execution_plan(
     is_sync_interactive: bool = False,
     vl_allowed_in_sync: bool = False,
     perf_opt_enabled: bool = True,
+    single_side_enabled: bool | None = None,
     historical_latency_by_key: dict[tuple[str, str], list[float]] | None = None,
+    template_profile: DocumentProfile | None = None,
+    template_match: TemplateMatchResult | None = None,
+    visual_prescreen_by_page: dict[int, VisualPrescreenPageResult] | None = None,
 ) -> DocumentExecutionPlan:
-    """Build a complete, page-aligned, left/right-aware, ROI-optimized execution plan.
+    """Build a complete, page-aligned, left/right-aware, profile+visual-informed ROI execution plan.
 
     When `perf_opt_enabled=False`, cleanly falls back to V1 full-page dual-side selection
     while preserving all safety boundaries.
+    Template priors NEVER suppress live target text-health degradation, visual diffs, or
+    uninspected regions.
     """
     alignments = extract_page_alignments(result_json)
+    vis_map = visual_prescreen_by_page or {}
+    tpl_page_by_no = {p.page_no: p for p in template_profile.pages} if template_profile is not None else {}
+    tpl_signal_by_live = (
+        {s.live_page_no: s for s in template_match.page_signals}
+        if template_match is not None
+        else {}
+    )
+    tpl_global_fallback = bool(template_match is not None and template_match.fallback_to_dynamic)
 
     # If user explicitly requested specific pages, build alignment-aware pairs for those pages
     if requested_pages:
@@ -808,6 +850,7 @@ def build_document_execution_plan(
         candidate_pairs = list(alignments)
 
     force_full_page = (not perf_opt_enabled) or (strategy == "full_page")
+    eff_single_side = bool(perf_opt_enabled) if single_side_enabled is None else bool(single_side_enabled)
     hist = historical_latency_by_key or {}
 
     planned_units: list[ExecutionUnit] = []
@@ -835,8 +878,12 @@ def build_document_execution_plan(
         )
         if requested_pages:
             pair_score = max(pair_score, 50.0)
-        if pair_score > 0.0 or requested_pages:
-            scored_pairs.append((pair_score, al, old_prof, new_prof))
+        if pair_score > 0.0 or requested_pages or (
+            vis_map.get(al.new_page if al.new_page is not None else al.old_page) is not None
+            and getattr(vis_map.get(al.new_page if al.new_page is not None else al.old_page), "ai_escalation_needed", False)
+        ):
+            eff_score = pair_score if pair_score > 0.0 else 45.0
+            scored_pairs.append((eff_score, al, old_prof, new_prof))
 
     scored_pairs.sort(
         key=lambda item: (
@@ -857,6 +904,50 @@ def build_document_execution_plan(
         else:
             naive_dual_calls += 1
 
+        # Phase 4 / V3.1 + GATE-V31-02 Visual Prescreen Exact-Match Short-Circuit:
+        # Short-circuit ONLY when L1-B visual prescreen proved FULL/HIGH-RESOLUTION exact match
+        # (`NATIVE_1BIT_FULL_RES_EXACT`, `NATIVE_XOBJECT_FULL_RES_EXACT`, or `HIGH_RES_RENDER_PIXEL_EXACT >= 200 DPI`)
+        # AND zero AI escalation AND zero critical/complex/cmap/uninspected deterministic flags remain.
+        # NEVER short-circuit solely on `LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY`!
+        vp_key = al.new_page if al.new_page is not None else al.old_page
+        vis_res = vis_map.get(vp_key) if vp_key is not None else None
+        vis_boundary = getattr(vis_res, "evidence_coverage_boundary", "LOW_RES_PRESCREEN_ONLY") if vis_res is not None else ""
+        high_res_exact = vis_boundary in {
+            "NATIVE_1BIT_FULL_RES_EXACT",
+            "NATIVE_XOBJECT_FULL_RES_EXACT",
+            "HIGH_RES_RENDER_PIXEL_EXACT",
+        }
+        has_any_critical_diff = bool(
+            (old_prof is not None and old_prof.has_critical_numeric_or_core_diff)
+            or (new_prof is not None and new_prof.has_critical_numeric_or_core_diff)
+        )
+        has_any_complex_table = bool(
+            (old_prof is not None and old_prof.has_complex_table_or_layout)
+            or (new_prof is not None and new_prof.has_complex_table_or_layout)
+        )
+        if (
+            perf_opt_enabled
+            and not requested_pages
+            and vis_res is not None
+            and vis_res.exact_page_pixel_match
+            and not vis_res.ai_escalation_needed
+            and high_res_exact
+            and not has_any_critical_diff
+            and not has_any_complex_table
+            and (old_prof is None or not old_prof.has_cmap_anomaly)
+            and (new_prof is None or not new_prof.has_cmap_anomaly)
+            and (old_prof is None or not old_prof.has_uninspected_region)
+            and (new_prof is None or not new_prof.has_uninspected_region)
+        ):
+            reason_v = (
+                f"L1-B 确定性视觉预筛完全一致（{vis_boundary}），零像素差异且无异常未检区域，无需调用外部模型"
+            )
+            if old_prof is not None and al.old_page is not None:
+                skipped_units.append(_make_skipped_unit(task_id, "old", al.old_page, al.new_page, al.alignment_type, old_prof, reason_v))
+            if new_prof is not None and al.new_page is not None:
+                skipped_units.append(_make_skipped_unit(task_id, "new", al.new_page, al.old_page, al.alignment_type, new_prof, reason_v))
+            continue
+
         # Determine which side(s) need remote AI (P0-3)
         sides_plan: list[tuple[str, int, int | None, SideEvidenceProfile, bool, str]] = []
         if requested_side == "old" and al.old_page is not None and old_prof is not None:
@@ -864,14 +955,14 @@ def build_document_execution_plan(
         elif requested_side == "new" and al.new_page is not None and new_prof is not None:
             sides_plan.append(("new", al.new_page, al.old_page, new_prof, True, "用户显式指定仅目标文档"))
         else:
-            # Both/auto: check single-side sufficiency when perf_opt_enabled=True
+            # Both/auto: check single-side sufficiency ONLY when `eff_single_side=True`!
             old_needed = old_prof is not None and (
-                (not perf_opt_enabled)
+                (not eff_single_side)
                 or (not old_prof.is_clean_native)
                 or (bool(requested_pages) and (new_prof is None or new_prof.is_clean_native))
             )
             new_needed = new_prof is not None and (
-                (not perf_opt_enabled)
+                (not eff_single_side)
                 or (not new_prof.is_clean_native)
                 or (bool(requested_pages) and (old_prof is None or old_prof.is_clean_native))
             )
@@ -887,9 +978,40 @@ def build_document_execution_plan(
                 if not new_prof.is_clean_native:
                     new_needed = True
 
+            # GATE-V31-02: Hidden-text / visual-vs-native conflict guard!
+            # Only when NEITHER side would otherwise be verified (`not old_needed and not new_needed`,
+            # i.e. BOTH sides looked `is_clean_native` in text extraction), if L1-B visual prescreen
+            # detected visible pixel differences or uncovered non-overlap zones AND deterministic `diffs[]`
+            # reported ZERO differences on this page pair, escalate instead of silently skipping!
+            page_has_det_diff = any(
+                isinstance(d, dict)
+                and (
+                    (al.old_page is not None and d.get("oldPage") is not None and int(d["oldPage"]) == int(al.old_page))
+                    or (al.new_page is not None and d.get("newPage") is not None and int(d["newPage"]) == int(al.new_page))
+                )
+                for d in (result_json.get("diffs") or [])
+            )
+            unexplained_visual_conflict = bool(
+                (not old_needed and not new_needed)
+                and vis_res is not None
+                and vis_res.ai_escalation_needed
+                and (vis_res.merged_diff_bboxes_pdf or vis_res.uncovered_regions_pdf)
+                and not page_has_det_diff
+            )
+            if unexplained_visual_conflict:
+                if new_prof is not None:
+                    new_needed = True
+                if old_prof is not None:
+                    old_needed = True
+
             if old_needed and new_needed and old_prof is not None and new_prof is not None:
-                sides_plan.append(("old", al.old_page, al.new_page, old_prof, False, "双侧均存在证据不确定性或关键差异，保留双侧核验"))  # type: ignore[arg-type]
-                sides_plan.append(("new", al.new_page, al.old_page, new_prof, False, "双侧均存在证据不确定性或关键差异，保留双侧核验"))  # type: ignore[arg-type]
+                dual_reason = (
+                    "L1-B 视觉预筛检出可见像素差异但原生文本层未报告差异（疑似隐藏文本或图文冲突），强制升级双侧视觉核验"
+                    if unexplained_visual_conflict
+                    else "双侧均存在证据不确定性或关键差异，保留双侧核验"
+                )
+                sides_plan.append(("old", al.old_page, al.new_page, old_prof, False, dual_reason))  # type: ignore[arg-type]
+                sides_plan.append(("new", al.new_page, al.old_page, new_prof, False, dual_reason))  # type: ignore[arg-type]
             elif old_needed and old_prof is not None and al.old_page is not None:
                 reason = (
                     "目标文档已具备完整原生确定性证据，仅对基准文档缺失/困难侧补充辅助推理（确定性核验仍覆盖双侧）"
@@ -918,15 +1040,109 @@ def build_document_execution_plan(
                         _make_skipped_unit(task_id, "new", al.new_page, al.old_page, al.alignment_type, new_prof, "双侧原生确定性证据充足，L1 确定性引擎已覆盖")
                     )
 
+        # Pre-compute grounded ROI candidates per planned side so dual-side shifted pages
+        # maintain comparable semantic ROI scope via `build_comparable_roi_pair` without erasing real shift!
+        per_side_cands: dict[str, tuple[list[RoiCandidate], str, Any]] = {}
+        for s_name, pno, _cpno, s_prof, _is_single_side, _side_reason in sides_plan:
+            tpl_sig = tpl_signal_by_live.get(pno)
+            tpl_pg = (
+                tpl_page_by_no.get(tpl_sig.template_page_no)
+                if (tpl_sig is not None and tpl_sig.template_page_no is not None and not tpl_global_fallback and not tpl_sig.fallback_to_dynamic)
+                else (tpl_page_by_no.get(pno) if (template_profile is not None and template_match is None) else None)
+            )
+            route_src = "DYNAMIC_RULES"
+            if tpl_global_fallback or (tpl_sig is not None and tpl_sig.fallback_to_dynamic):
+                route_src = "TEMPLATE_DRIFT_FALLBACK"
+            elif tpl_pg is not None:
+                route_src = "TEMPLATE_PRIOR_WITH_LIVE_VERIFY"
+
+            cands = extract_roi_candidates_from_result(
+                result_json,
+                page_no=pno,
+                side=s_name,
+                page_rect=None,
+                low_ocr_conf_threshold=low_ocr_conf_threshold,
+            )
+            # Inject L1-B visual prescreen diff boxes when deterministic diffs lack anchored bboxes
+            # (scanned/image/rasterized pages) OR when native 600 DPI 1-bit ImageMask located exact diffs!
+            # Avoid duplicating ROIs when deterministic `pdf_compare` already anchored grounded diff bboxes.
+            has_grounded_det_bbox = any(c.bbox_pdf is not None for c in cands)
+            is_native_1bit_diff = bool(
+                vis_res is not None and getattr(vis_res, "comparison_mode", "").startswith("NATIVE_1BIT_")
+            )
+            if vis_res is not None and vis_res.merged_diff_bboxes_pdf and (not has_grounded_det_bbox or is_native_1bit_diff):
+                tpl_regs = [r.to_dict() for r in tpl_pg.regions] if tpl_pg is not None else None
+                vis_cands = extract_roi_candidates_from_visual_diff(
+                    vis_res.merged_diff_bboxes_pdf,
+                    side=s_name,
+                    page_no=pno,
+                    page_profile_regions=tpl_regs,
+                    page_rect=None,
+                )
+                if vis_cands:
+                    if (
+                        not vis_res.uncovered_regions_pdf
+                        and vis_res.exact_identical_tiles >= (vis_res.total_tiles * 0.5)
+                        and not s_prof.has_cmap_anomaly
+                    ):
+                        cands = [
+                            c for c in cands
+                            if not (
+                                c.bbox_pdf is None
+                                and c.kind in {"scanned_image", "core_field", "ocr_low_conf"}
+                                and "cross_page_table" not in c.semantic_tags
+                                and "cmap" not in c.semantic_tags
+                            )
+                        ]
+                    cands.extend(vis_cands)
+                    if tpl_pg is not None and any(
+                        t in c.semantic_tags for c in vis_cands for t in ("complex_table", "merged_cell_table", "cross_page_table", "key_business_field")
+                    ):
+                        route_src = "TEMPLATE_PRIOR_WITH_LIVE_VERIFY"
+                    else:
+                        route_src = "VISUAL_PRESCREEN_DIFF"
+            per_side_cands[s_name] = (cands, route_src, tpl_pg)
+
+        if "old" in per_side_cands and "new" in per_side_cands:
+            shift_pt = vis_res.registration.original_shift_pt if vis_res is not None else (0.0, 0.0)
+            old_c, new_c = build_comparable_roi_pair(
+                per_side_cands["old"][0],
+                per_side_cands["new"][0],
+                position_shift_pt=shift_pt,
+            )
+            per_side_cands["old"] = (old_c, per_side_cands["old"][1], per_side_cands["old"][2])
+            per_side_cands["new"] = (new_c, per_side_cands["new"][1], per_side_cands["new"][2])
+
         for s_name, pno, cpno, s_prof, is_single_side, side_reason in sides_plan:
-            # Resolve tier against active remote profile
+            cands, route_src, tpl_pg = per_side_cands[s_name]
+            fb_cond = "remote_unavailable_or_profile_mismatch->L5_MANUAL_REVIEW"
+
             allow_vl_for_severe = bool(s_prof.has_cmap_anomaly or s_prof.has_uninspected_region)
             ideal_tier = s_prof.ideal_tier
-            if (requested_pages or not perf_opt_enabled or not s_prof.has_explicit_native_evidence) and ideal_tier in {
+            # Template prior safely UPGRADES complex/merged/cross-page tables directly to L3 VL
+            # (whether detected via page route OR via snapped template table region on a visual diff!),
+            # without mechanical L2 first — and NEVER downgrades or skips a live degraded/diffed region!
+            snapped_complex_table = any(
+                c.preserve_table_context and any(t in c.semantic_tags for t in ("complex_table", "merged_cell_table", "cross_page_table"))
+                for c in cands
+            )
+            if (
+                (tpl_pg is not None and tpl_pg.recommended_page_route == "L3_VL_CANDIDATE")
+                or snapped_complex_table
+            ):
+                if s_prof.has_complex_table_or_layout or s_prof.is_scanned_or_low_ocr or (vis_res is not None and vis_res.ai_escalation_needed):
+                    ideal_tier = VerificationTier.L4_REMOTE_PADDLE_VL
+                    fb_cond = "if_active_profile_lightweight_degrade_to_L3_text_plus_manual_review"
+            if (
+                requested_pages
+                or not perf_opt_enabled
+                or not eff_single_side
+                or not s_prof.has_explicit_native_evidence
+                or (route_src == "VISUAL_PRESCREEN_DIFF" and vis_res is not None and vis_res.ai_escalation_needed)
+            ) and ideal_tier in {
                 VerificationTier.L1_DETERMINISTIC_ENGINE,
                 VerificationTier.L2_LOCAL_OCR,
             }:
-                # Manual request, V1 rollback, or Fail-Closed missing side metadata honors active profile
                 ideal_tier = (
                     VerificationTier.L4_REMOTE_PADDLE_VL
                     if active_profile == DocumentAIProfile.VL
@@ -942,14 +1158,6 @@ def build_document_execution_plan(
                 is_sync_interactive=is_sync_interactive,
             )
 
-            # Build ROI candidates for this `(s_name, pno)` without premature portrait A4 clamping
-            cands = extract_roi_candidates_from_result(
-                result_json,
-                page_no=pno,
-                side=s_name,
-                page_rect=None,
-                low_ocr_conf_threshold=low_ocr_conf_threshold,
-            )
             if not cands:
                 # Manual page request or page-level anomaly without bbox -> explicit full-page candidate
                 cands = [
@@ -1013,6 +1221,8 @@ def build_document_execution_plan(
                     single_side_reason=side_reason,
                     decision_reason=f"{tier_reason}；{rplan.decision_reason}",
                     requires_manual_review=needs_manual,
+                    route_source=route_src,
+                    fallback_condition=fb_cond,
                 )
                 if invoke_remote:
                     planned_units.append(unit)
@@ -1021,8 +1231,17 @@ def build_document_execution_plan(
                 else:
                     skipped_units.append(unit)
 
-    # Sort planned units by priority descending, then page order, then apply task call & cost budgets
-    planned_units.sort(key=lambda u: (-u.roi_candidate.priority, u.page_no, 0 if u.side == "old" else 1))
+    # Sort planned units by model-profile affinity first (prevents per-ROI model thrashing),
+    # then priority descending and page order, then apply task call & cost budgets.
+    planned_units.sort(
+        key=lambda u: (
+            0 if u.target_profile == active_profile else 1,
+            u.target_profile.value if u.target_profile else "",
+            -u.roi_candidate.priority,
+            u.page_no,
+            0 if u.side == "old" else 1,
+        )
+    )
 
     final_units: list[ExecutionUnit] = []
     budget_truncated = False

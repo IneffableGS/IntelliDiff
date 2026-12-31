@@ -22,7 +22,9 @@ import hashlib
 import re
 import time
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Callable
+
+from app.services.compare_platform.cancellation import check_cancelled
 
 from app.services.compare_engines.base_native import (
     NativeCompareEnginePlugin,
@@ -540,8 +542,8 @@ class CodeCompareEnginePlugin(NativeCompareEnginePlugin):
             displayName="多语言源代码专业对比引擎 (AST / 结构 / Token / 语法高亮)",
             formatFamilies=("code",),
             resourceProfile=ResourceProfile.LIGHT_INLINE.value,
-            supportsAsync=False,
-            supportsCancel=False,
+            supportsAsync=True,
+            supportsCancel=True,
             supportsReview=True,
             supportsVisualOverlay=False,
             supportsCoreFieldMatrix=False,
@@ -582,8 +584,10 @@ class CodeCompareEnginePlugin(NativeCompareEnginePlugin):
         target_bytes: bytes,
         options: dict[str, Any] | None = None,
         task_id: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> ComparisonResult:
         t0 = time.perf_counter()
+        check_cancelled(cancel_check, stage="init")
         if len(baseline_bytes) > MAX_TEXT_BYTES or len(target_bytes) > MAX_TEXT_BYTES:
             raise EngineRouteError(
                 "payload_too_large",
@@ -599,6 +603,7 @@ class CodeCompareEnginePlugin(NativeCompareEnginePlugin):
 
         dec_a = decode_text_bytes(baseline_bytes)
         dec_b = decode_text_bytes(target_bytes)
+        check_cancelled(cancel_check, stage="decode")
 
         text_a_for_diff = strip_comments_by_language(dec_a.text, language) if opts["ignoreComments"] else dec_a.text
         text_b_for_diff = strip_comments_by_language(dec_b.text, language) if opts["ignoreComments"] else dec_b.text
@@ -610,6 +615,7 @@ class CodeCompareEnginePlugin(NativeCompareEnginePlugin):
             ignore_blank_lines=opts["ignoreWhitespace"],
             detect_moves=True,
         )
+        check_cancelled(cancel_check, stage="line_diff")
         # Keep verbatim raw lines aligned for viewer when comments were stripped
         raw_line_diff = (
             compute_line_diff(dec_a.text, dec_b.text, ignore_whitespace=opts["ignoreWhitespace"], detect_moves=True)
@@ -712,6 +718,7 @@ class CodeCompareEnginePlugin(NativeCompareEnginePlugin):
         imps_b: list[str] = []
 
         if analysis_capability == "native_ast" and language == "python":
+            check_cancelled(cancel_check, stage="ast_parse")
             syms_a, imps_a, err_a = _extract_python_ast_symbols(dec_a.text)
             syms_b, imps_b, err_b = _extract_python_ast_symbols(dec_b.text)
             if err_a:

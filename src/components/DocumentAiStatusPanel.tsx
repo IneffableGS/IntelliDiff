@@ -14,7 +14,7 @@ import {
   formatDocumentAiProfileLabel as formatProfileLabel,
   resolveDocumentAiReadiness,
 } from '../utils/documentAiReadiness';
-import type { DocumentAIDiagnosticsSnapshot } from '../types/documentAi';
+import type { DocumentAIDiagnosticsSnapshot, DocumentProfileSummary } from '../types/documentAi';
 
 export interface DocumentAiStatusPanelProps {
   canAdmin?: boolean;
@@ -40,6 +40,54 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
 
   const [ackReason, setAckReason] = useState('');
   const [ackEvidence, setAckEvidence] = useState('');
+  const [profiles, setProfiles] = useState<DocumentProfileSummary[]>([]);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+
+  const fetchProfiles = useCallback(async () => {
+    try {
+      const { response, data } = await apiJson<{ data?: { items?: DocumentProfileSummary[] } }>(
+        '/api/v1/document-ai/profiles'
+      );
+      if (response.ok && Array.isArray(data?.data?.items)) {
+        setProfiles(data.data.items);
+      }
+    } catch {
+      // non-fatal for roles without profile read scope
+    }
+  }, []);
+
+  const handleApproveProfile = useCallback(
+    async (tpl: DocumentProfileSummary) => {
+      setApprovingId(`${tpl.templateId}@${tpl.templateVersion}`);
+      setError(null);
+      setNotice(null);
+      try {
+        const { response, data } = await apiJson<{ error?: { message?: string } }>(
+          `/api/v1/document-ai/profiles/${encodeURIComponent(tpl.templateId)}/review`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              templateVersion: tpl.templateVersion,
+              reviewStatus: 'APPROVED',
+              note: '管理员在系统诊断面板复核确认模板路由先验',
+            }),
+          }
+        );
+        if (response.ok) {
+          setNotice(`基准文档画像 ${tpl.templateId}@${tpl.templateVersion} 已标记为 APPROVED（仍强制实时核验目标文档）。`);
+          await fetchProfiles();
+        } else {
+          setError(data?.error?.message || `审核画像失败 (HTTP ${response.status})`);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '审核画像请求异常');
+      } finally {
+        setApprovingId(null);
+      }
+    },
+    [fetchProfiles]
+  );
 
   const fetchStatus = useCallback(async (probe = false) => {
     if (probe) setProbing(true);
@@ -150,7 +198,8 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
 
   useEffect(() => {
     void fetchStatus(false);
-  }, [fetchStatus]);
+    void fetchProfiles();
+  }, [fetchProfiles, fetchStatus]);
 
   const cfg = snapshot?.config;
   const health = snapshot?.health;
@@ -333,6 +382,11 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
           <div className="wb-meta wb-mono text-[12px]">
             L1/L2 缓存 {cache?.entries ?? 0}/{cache?.l2Entries ?? 0}（命中 {cache?.hitRatePct ?? 0}%）· 合并 {sf?.coalescedSuccess ?? 0}
           </div>
+          {cache?.tierStats && (
+            <div className="wb-meta wb-mono text-[12px]">
+              多级 C0–C4：画像 {cache.tierStats.C0_DOC_PROFILE?.l2Entries ?? 0} · 页面 {cache.tierStats.C1_PAGE_EXTRACT?.l2Entries ?? 0} · ROI {cache.tierStats.C2_REGION_ROI?.l2Entries ?? 0} · 模型 {cache.tierStats.C3_MODEL_INFERENCE?.l2Entries ?? 0} · 证据 {cache.tierStats.C4_COMPARE_EVIDENCE?.l2Entries ?? 0}
+            </div>
+          )}
           {telTotals && telTotals.plannedCalls > 0 && (
             <div className="wb-meta wb-mono text-[12px]">
               ROI 占比 {Math.round((telTotals.roiCalls / Math.max(1, telTotals.plannedCalls)) * 100)}% · 像素降 {telTotals.inputPixelReductionPct}%
@@ -340,6 +394,71 @@ export const DocumentAiStatusPanel: React.FC<DocumentAiStatusPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Reference Document Profiles Management Table (Zero-PII structural priors) */}
+      {profiles.length > 0 && (
+        <div className="wb-glass-well border border-border-subtle p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13.5px] font-semibold text-ink-900">
+              基准文档模板画像管理（仅路径先验，禁止作为业务字段常量）
+            </div>
+            <span className="wb-meta text-[12px]">共 {profiles.length} 份已归档脱敏画像</span>
+          </div>
+          <div className="overflow-x-auto border border-border-subtle bg-white">
+            <table className="w-full text-left border-collapse text-[12px]">
+              <thead>
+                <tr className="bg-surface-2 border-b border-border-subtle text-ink-600">
+                  <th className="px-2.5 py-2 font-medium">模板 ID</th>
+                  <th className="px-2.5 py-2 font-medium">角色 / 类型</th>
+                  <th className="px-2.5 py-2 font-medium">页数 / 文本健康度</th>
+                  <th className="px-2.5 py-2 font-medium">L1 / L2 / L3 区域</th>
+                  <th className="px-2.5 py-2 font-medium">审核状态</th>
+                  {canAdmin && <th className="px-2.5 py-2 font-medium text-right">操作</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {profiles.map((p) => {
+                  const key = `${p.templateId}@${p.templateVersion}`;
+                  const l1 = (p.routeDistribution?.L1_NATIVE || 0) + (p.routeDistribution?.L1_VISUAL || 0);
+                  const l2 = p.routeDistribution?.L2_OCR || 0;
+                  const l3 = p.routeDistribution?.L3_VL_CANDIDATE || 0;
+                  return (
+                    <tr key={key} className="border-b border-border-subtle last:border-b-0">
+                      <td className="px-2.5 py-1.5 wb-mono font-medium text-ink-900">{key}</td>
+                      <td className="px-2.5 py-1.5">{p.baselineRole} · {p.productType}</td>
+                      <td className="px-2.5 py-1.5 wb-num">
+                        {p.pageCount} 页 · {Math.round((p.documentTextHealthScore || 0) * 100)}%
+                      </td>
+                      <td className="px-2.5 py-1.5 wb-mono">{l1} / {l2} / {l3}</td>
+                      <td className="px-2.5 py-1.5">
+                        <span className={`wb-badge wb-mono ${p.reviewStatus === 'APPROVED' ? 'wb-badge-success' : ''}`}>
+                          {p.reviewStatus}
+                        </span>
+                      </td>
+                      {canAdmin && (
+                        <td className="px-2.5 py-1.5 text-right">
+                          {p.reviewStatus !== 'APPROVED' ? (
+                            <button
+                              type="button"
+                              disabled={approvingId === key}
+                              onClick={() => void handleApproveProfile(p)}
+                              className="wb-btn-secondary h-7 px-2 text-[12px]"
+                            >
+                              {approvingId === key ? '处理中…' : '批准先验'}
+                            </button>
+                          ) : (
+                            <span className="wb-meta text-[12px]">已批准</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Fail-Closed Remote Busy / State Integrity Alert + Audited Admin Ack Form */}
       {needsIdleAck && (
