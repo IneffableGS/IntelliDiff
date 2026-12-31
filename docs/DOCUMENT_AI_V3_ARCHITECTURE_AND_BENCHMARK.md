@@ -4,7 +4,8 @@
 > **受保护核心零侵入核验**：`backend/app/services/pdf_compare/*`（33 文件）、`backend/app/services/execution_governance.py`（1 文件）、`backend/tests/ground_truth/baseline/*`（8 文件）共计 **42 个受保护核心文件 0 字节修改**（聚合校验 SHA-256：`E40A944EF72CA9969B9B5B19E9ABD7307CA5C1B3662031DD2CE073CAB74BACEE`）。  
 > **默认安全边界**：`DOCUMENT_AI_ENABLED=false`、`DOCUMENT_AI_MODE=off`、`DOCUMENT_AI_BATCH_ALLOWED=false`、`DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false`、`DOCUMENT_AI_MAX_CONCURRENCY=1`；0 新增数据库表/DDL；0 新增第三方 Python/npm/RPM 依赖。  
 > **离线部署包状态**：**`OFFLINE_PACKAGE_BUILD = DEFERRED_BY_OWNER`**（V3.1 阶段遵循项目负责人冻结要求不重建离线包；此前基于 `8c59198` 生成的离线包仅保留为 `HISTORICAL_ARTIFACT / NOT_CURRENT_HEAD`，不得作为当前 HEAD 交付包）。  
-> **验证状态诚实声明**：本地研发代码、V3.1 独立审计 12 项缺陷修复、600 DPI `ImageMask` 精确低资源算法、28 场景合成 GT 评估、严格隔离 A–G 消融、权限安全与 42 核心零侵入全部 **`[已实现]` / `[已验证]`**；公司内网真实模型服务端契约（`API_CONTRACT_VERIFIED = BLOCKED`）、真实推理耗时、真实业务准确率与银河麒麟 V10 实机资源指标保持 **`[待真实模型测试]` / `[待内网验收 DEFERRED]`**，**`PRODUCTION_READY = NO`**。
+> **验证状态诚实声明**：本地研发代码、V3.1 独立审计 12 项缺陷修复、600 DPI `ImageMask` 精确低资源算法、28 场景合成 GT 评估、严格隔离 A–G 消融、权限安全与 42 核心零侵入全部 **`[已实现]` / `[已验证]`**；公司内网真实模型服务端契约（`API_CONTRACT_VERIFIED = BLOCKED`）、真实推理耗时、真实业务准确率与银河麒麟 V10 实机资源指标保持 **`[待真实模型测试]` / `[待内网验收 DEFERRED]`**，**`PRODUCTION_READY = NO`**。  
+> **延伸专项审查与全格式任务取消手册**：PDF 全链路 DPI 策略审查、48 页基准保单 L1/L2/L3 页面与区域映射表、11 维度 B5 严格核验能力矩阵及全格式对比任务主动停止/取消架构契约，请同时参阅 [`docs/PDF_STRICT_AUDIT_DPI_TIERED_AND_CANCEL.md`](PDF_STRICT_AUDIT_DPI_TIERED_AND_CANCEL.md)。
 
 ---
 

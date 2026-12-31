@@ -10,6 +10,14 @@
 
 ## 2026-12-31（周四）
 
+### PDF DPI 策略审查、L1/L2/L3 48 页识别路径映射、B5 严格核验能力审查与全格式对比任务主动停止/取消机制落地（`252 后端测试 + 122 前端测试全通过 · 42 核心文件零侵入 · 离线包继续冻结`）
+
+> 在 `feat/docai-v3-profiler-precision-verification`（承接 `bc1ac5d`）上完成四项专项审查与全格式真实任务取消机制全栈落地。**42 个受保护核心文件 0 字节修改**（`E40A944EF72CA9969B9B5B19E9ABD7307CA5C1B3662031DD2CE073CAB74BACEE`）、0 新增 DB 表/DDL、0 新增依赖、继续冻结离线部署包构建（`OFFLINE_PACKAGE_BUILD = DEFERRED_BY_OWNER`、`API_CONTRACT_VERIFIED = BLOCKED`、`PRODUCTION_READY = NO`）。权威技术手册沉淀于 [`docs/PDF_STRICT_AUDIT_DPI_TIERED_AND_CANCEL.md`](docs/PDF_STRICT_AUDIT_DPI_TIERED_AND_CANCEL.md) 并同步更新 [`DESIGN.md`](DESIGN.md)。
+
+- **三项专项代码与基准保单审查**：① 完整盘点核心引擎、Document AI V3.1 与前端 PDF.js 共 11 处渲染/识别 DPI（`72 / 96 / 120 / 144 / 150 / 180–200 / 216 / 240 / 320 / 600 DPI`）及降采样风险（核心 `visual.py` `96 DPI`、`graphics.py` `256 px` 缩略图）；② 输出基于零 PII 结构画像（`REF-POLICY-001`）的 48 页完整页面/区域识别路径映射表与 Mermaid 决策流程图，明确区分 `[已实现]` 与 `[默认关闭 / 待内网验证]`；③ 逐项审查 ISO B5 严格保单核验 11 个维度，定位核心引擎内 6 处“默认业务语义容错/过滤”与严格基准核验标准的策略冲突，形成分级差距清单与 `strict_b5_policy` 三阶段整改方案（严守 42 核心文件保护边界未擅自修改）。
+- **全格式统一真实任务取消机制（后端 + 前端）**：新增通用取消协调模块 [`backend/app/services/compare_platform/cancellation.py`](backend/app/services/compare_platform/cancellation.py)（`TaskCancellationToken`、`CompareTaskCancellationRegistry`、排队 `Future` 撤销、子进程树终止、有界墓碑、临时文件清理及 `enforce_cancel_permission()` 任务归属/管理员权限校验）；全部 5 套原生引擎（`text_v1`、`structured_v1`、`image_v1`、`markdown_v1`、`code_v1`）升级支持 `supportsAsync=True / supportsCancel=True` 与阶段协作取消检查点；`UnifiedCompareService` 支持全格式 `?async=true` 真实后台执行、并发槽位释放、原子终态守卫（防止迟到结果覆写 `cancelled`）与服务重启孤儿恢复（`main.py` lifespan）；修复 `pdf_compare_store.py` 取消链路并新增伴随 Document AI 取消传播（`cancel_task_document_ai` + 远端不可中断调用透明说明）、临时文件清理与关联 `CompareTaskRow` 同步；前端新增 `DESIGN.md` 统一 `StopCompareButton.tsx` 挂载至 PDF 工作台（侧栏进度头、保单准出横幅、通用概览条、历史恢复卡）与全格式工作台（`MultiFormatWorkbench.tsx` 全面切换 `?async=true` 轮询与停止）。
+- **全量验证与回归**：后端三组回归（取消 7 项专项 + 多格式平台 + RBAC/CSRF + OpenAPI 124 路由 + PDF 可靠性 + Document AI V2/V3/V3.1 + 核心 PDF/视觉/保单字段/终裁护栏）共计 **`252 passed, 0 failed`**；前端 `npm run check` **`tsc` 0 错误、`122/122` 单元测试 PASS（含 `compareCancel.test.ts` 与 `u1DesignGovernance.test.ts`）、`vite build` 通过**。
+
 ### IntelliDiff Document AI V3.1：独立可信性审计（`AUD-V31-01`~`12`）、600 DPI 1-bit `ImageMask` 精确低资源引擎、人为隐私遮盖事实修正与研发质量收敛（`PASS WITH CONDITIONS · OFFLINE_PACKAGE_BUILD=DEFERRED_BY_OWNER · API_CONTRACT_VERIFIED=BLOCKED · PRODUCTION_READY=NO`）
 
 > 在 `feat/docai-v3-profiler-precision-verification`（承接 `8c59198`）上开展零信任独立事实审计、确定性算法加固与研发质量收敛。**42 个受保护核心文件 0 字节修改**（`E40A944EF72CA9969B9B5B19E9ABD7307CA5C1B3662031DD2CE073CAB74BACEE`）、0 新增 DB 表/DDL、0 新增第三方依赖、默认全量保持关闭；**严格遵循本轮冻结要求未重建任何 Linux 离线部署包**（历史 `8c59198` 离线包原样保留并标记为 `HISTORICAL_ARTIFACT / NOT_CURRENT_HEAD`）。同步更新权威手册 [`docs/DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md`](docs/DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md)、工程知识库 `EK-AI-10`、`ROADMAP.md` 与更新日志 `RM-20261231-02`。

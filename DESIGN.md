@@ -540,6 +540,10 @@
 
 - 页脚去掉「电子保单双版比对」水印。玻璃主容器、导航、弹窗、登录卡、扇形卡、玻璃按钮和输入框恢复外阴影与顶部内高光，描边仍为无。
 
+### 2026-12-31 (Unified Stop-Compare Control)
+
+- **全格式统一「停止对比」交互控件（`StopCompareButton.tsx`）**：在 PDF 对比工作台（`RealPdfDualViewer.tsx` 侧栏实时进度头、`PolicyReleaseGateBanner.tsx`、`GenericPdfOverviewStrip.tsx`、历史运行中恢复卡片）以及全部非 PDF 多格式工作台（`MultiFormatWorkbench.tsx` 展开操作栏与收起文件条，覆盖图片/TXT/Markdown/JSON/XML/YAML/CSV/代码）复用统一的 `StopCompareButton` 组件；严格沿用 `.wb-btn-danger-ghost`（`3px` 微倒角、樱桃红 `--color-danger` `#D2042D`、`≥ 12px` 字号、`Square` 图标，停止中切 `Loader2` 禁用防连点）；任务主动停止后状态统一呈中性「已停止」徽章并提供「重新比对」恢复入口，遵循 Fail-Closed 不将未完成任务标为一致。
+
 ### 2026-11-25 (Glass chrome)
 
 - 玻璃主容器、子卡片、玻璃按钮和输入框的常态去掉描边、外阴影和顶部内高光。底色、透明度、模糊和主题色不变。输入聚焦与文件拖拽仍保留品牌色提示。
