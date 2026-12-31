@@ -98,7 +98,7 @@ V3.1 阶段对 V3 完整在线执行链开展了零信任代码级审计，确�
   - **文档级（`DocumentProfile`）**：`templateId`、`templateVersion`、`baselineRole`、`productType`、`documentSha256`、`fileSizeBytes`、`pdfVersion`、`pageCount`、`pageOrderHash`、`integrityStatus`、`pageSizeDistribution`、`rotationDistribution`、`mediaCropAnomalies`、`documentTextHealthScore`、`pageCategoryDistribution`、`routeDistribution`、`fontInventorySummary`、`xobjectInventorySummary`、`vectorInventorySummary`、`tableInventorySummary`、`highRiskPages`、`redactionMaskPages`（V3.1 兼容保留且恒为 `[]`）、`resourceDifficultyProfile`、`templateReusePotential`（显式标注 `isHeuristic=True`、`metricKind="HEURISTIC_STRUCTURAL_INDEX"` 及 `formulaWeights`）、`reviewStatus`（`DRAFT | REVIEWED | APPROVED | SUPERSEDED`）。
   - **页面级（`PageProfile`）**：几何/旋转/CropBox、内容与结构双指纹、`pageCategory`（`native_healthy | native_with_stationery_bg | raster_body_native_chrome | hybrid_mixed | scanned_image | outlined_vector | anomalous_text | blank`）、公开结构标签白名单（`publicSectionTags`）、文本健康度、字体/CMap、XObject、矢量、表格、视觉信号（红章、通用不透明矢量盖字 `occludedTextCount`、未覆盖墨迹比）。
   - **区域级（`RegionProfile`）**：覆盖 13 类区域（`native_text`、`scanned_text`、`outlined_text`、`hidden_or_anomalous_text`、`simple_table`、`complex_table`、`merged_cell_table`、`cross_page_table`、`image_or_chart`、`seal_or_stamp`、`vector_graphic`、`key_business_field`、`unknown_or_unreliable`），完整记录坐标、多边形、健康度、复杂度、业务风险、推荐路径、回退路径、路由依据、适用条件与运行时复核要求。
-- **本地样本隔离目录**：`reference-corpus/` 已纳入 `.gitignore` 与离线打包禁用清单 `FORBIDDEN_ARCHIVE_PATTERNS`，确保真实样本与敏感数据 0 入库、0 打包外泄。
+- **本地样本隔离目录**：`reference-corpus/` 已纳入 `.gitignore` 与离线打包禁用清单 `FORBIDDEN_ARCHIVE_PATTERNS`，确保真实样本与敏感数据 0 入库、0 打包外泄。需明确：`.gitignore` 与打包排除规则仅控制仓库/归档边界，**不能单独作为「敏感数据从未外传至云端服务」的充分证明**；数据不出境与防泄密依靠本地零 PII 剖析、严禁读取/还原人为遮盖下层内容及严格本地隔离执行共同保障。
 
 ---
 
@@ -152,31 +152,38 @@ V3.1 阶段对 V3 完整在线执行链开展了零信任代码级审计，确�
 
 `[已实现][已验证]` · 核心代码：[`backend/app/services/document_ai/router_v2.py`](../backend/app/services/document_ai/router_v2.py)、[`backend/app/services/document_ai/imagemask_comparator.py`](../backend/app/services/document_ai/imagemask_comparator.py)
 
-### 5.1 动态路由决策矩阵
+### 5.1 动态路由决策矩阵与业务/代码分层映射
 
-| 区域 / 页面特征 | L1-B 视觉 / ImageMask 结论 | 推荐路径 | 回退路径 | 约束与理由 |
-|---|---|---|---|---|
-| 健康原生文本 / 简单表格 / 原生数值 | 一致或 L1-A 已定位 | **L1 确定性引擎** | L2 OCR | 0 外部模型调用 |
-| 600 DPI 1-bit `ImageMask` 光栅条款页 | 可见语义等价且 Stage 0 流 SHA-256 或 Stage 1 1-bit XOR 全零一致 | **L1-B 1-bit 精确短接（0 AI，0 RGB 展开）** | 局部差异 ROI → L2 OCR | 全 600 DPI 原始分辨率逐像素精确证明，非低分辨率抽样 |
-| 600 DPI 1-bit `ImageMask` 局部像素变动 | Stage 1 1-bit XOR 精确定位微小差异 BBox（含 0.48pt 小数点） | **局部语义 ROI → L2 PP-OCRv5（`/ocr`）** | L3 VL / 人工复核 | 仅裁剪差异行上下文，不整页解析 |
-| 签章（位置/颜色/尺寸/形态） | 检出红章/矢量章 | **L1 视觉核验** | 人工复核 | 视觉色块与几何精确对比 |
-| 扫描文字 / 转曲文字 / 图片内文字 / 简单表格 | 检出局部视觉差异 ROI | **L2 PP-OCRv5（`/ocr`）** | L3 VL / 人工复核 | 仅传语义 ROI，保留标签/小数点/单位 |
-| 复杂合并单元格表 / 跨页续表 / 低清疑难扫描 | 存在结构不确定性或模板吸附命中合并表 | **L3 PaddleOCR-VL-1.8（异步）** | L2 文本 + 人工复核 | 支持直达 L3，禁止同步阻塞与普通 OCR 误升 VL |
-| 矢量遮挡 / 非线性不可逆 / 档位错配 / 超预算 / 超时 | 任何未覆盖或不确定 | **L5 人工复核（Fail-Closed）** | — | 绝不返回完整一致 |
+> **业务分层与代码内部 `VerificationTier` 枚举严格 1:1 映射**（定义于 `router_v2.py::BUSINESS_TO_INTERNAL_TIER_MAP` / `INTERNAL_TO_BUSINESS_TIER_MAP`，消除口径歧义）：
+> - `L0_CACHE` ↔ `L0_CACHE_REUSE`（内容寻址证据复用）
+> - `L1_NATIVE_OR_VISUAL` ↔ `L1_DETERMINISTIC_ENGINE` / `L2_LOCAL_OCR`（零远端模型调用）
+> - `L2_OCR` ↔ `L3_REMOTE_PP_OCRV5`（远端轻量 `/ocr`）
+> - `L3_VL_CANDIDATE` ↔ `L4_REMOTE_PADDLE_VL`（远端复杂版面 `/layout-parsing`，仅异步）
+> - `MANUAL_REVIEW` ↔ `L5_MANUAL_REVIEW`（Fail-Closed 人工复核）
 
-### 5.2 600 DPI 1-bit `ImageMask` 高精度低资源处理架构（V3.1 新增）
+| 区域 / 页面特征 | L1-B 视觉 / ImageMask 结论 | 推荐路径（业务分层） | 代码内部枚举 | 回退路径 | 约束与理由 |
+|---|---|---|---|---|---|
+| 健康原生文本 / 简单表格 / 原生数值 | 一致或 L1-A 已定位 | **L1 确定性引擎** | `L1_DETERMINISTIC_ENGINE` | L2 OCR | 0 外部模型调用 |
+| 600 DPI 1-bit `ImageMask` 光栅条款页 | 五重可见等价 + 抽样外全分条 1-bit 一致 | **L1-B 1-bit 精确短接（0 AI）** | `L1_DETERMINISTIC_ENGINE` | 局部差异 ROI → L2 OCR | 原始 600 DPI 逐像素精确证明 |
+| 600 DPI 1-bit `ImageMask` 局部像素变动 | Stage 1 1-bit XOR 定位差异 BBox（含 0.48pt 小数点） | **局部语义 ROI → L2 PP-OCRv5** | `L3_REMOTE_PP_OCRV5` | L3 VL / 人工复核 | 仅裁剪差异行上下文，不整页解析 |
+| 签章（位置/颜色/尺寸/形态） | 检出红章/矢量章 | **L1 视觉核验** | `L1_DETERMINISTIC_ENGINE` | 人工复核 | 视觉色块与几何精确对比 |
+| 扫描文字 / 转曲文字 / 图片内文字 / 简单表格 | 检出局部视觉差异 ROI | **L2 PP-OCRv5（`/ocr`）** | `L3_REMOTE_PP_OCRV5` | L3 VL / 人工复核 | 仅传语义 ROI，保留标签/小数点/单位 |
+| 复杂合并单元格表 / 跨页续表 / 低清疑难扫描 | 结构不确定或模板吸附命中合并表 | **L3 PaddleOCR-VL-1.8（异步）** | `L4_REMOTE_PADDLE_VL` | L2 文本 + 人工复核 | 支持直达 L3，受单任务预算上限约束 |
+| 矢量遮挡 / 非线性不可逆 / 档位错配 / 超预算 / 超时 | 任何未覆盖或不确定 | **人工复核（Fail-Closed）** | `L5_MANUAL_REVIEW` | — | 绝不返回完整一致 |
+
+### 5.2 600 DPI 1-bit `ImageMask` 高精度低资源处理架构（V3.1 新增 + 最终门禁加固 `GATE-V31-01`）
 
 针对真实保单中 34/48 页（70.8%）采用 `6066×4291`、600 DPI、1-bit `ImageMask` 叠加共享信笺底图与页眉页脚文本的结构，`imagemask_comparator.py` 实现严格 Fail-Closed 的五层处理管线：
 
 ```text
 对象及绘制语义指纹
-  → 可见语义等价验证（五重门禁：页面几何/CropBox/旋转 + 共享信笺背景 XObject 原始 SHA-256/CTM/ColorSpace/SMask + 矢量绘图与不透明遮挡 + 内容流填色/ExtGState/裁剪路径 + 原生文本叠加逐行核对）
+  → 可见语义等价验证（全流 q/Q 图形状态栈 + 六重门禁：页面几何/CropBox/旋转 + Form XObject/批注/透明 Group 拦截 + 图像与图层绘制 z-order 顺序一致性及背景严禁覆盖 Mask + 共享信笺背景 XObject 原始 SHA-256/CTM/ColorSpace/Decode/SMask/裁剪/ExtGState + 矢量绘图与不透明遮挡 + 全流继承填色/ExtGState/裁剪路径（含 W/W* n/f/S）与原生文本叠加逐行核对）
     ├─ 任一项无法证明等价 ──▶ FAIL-CLOSED 回退至实际可见页面 RGB 渲染（绝不伪判一致）
     └─ 全部证明等价：
-         ├─ Stage 0：零解码压缩流 SHA-256（含 Filter/DecodeParms/Decode/Width/Height/CTM）一致 ──▶ NATIVE_1BIT_STREAM_EXACT（~0.03 MB RAM）
-         └─ Stage 1：256 行分条打包 1-bit XOR（按 /Decode 极性规范化、末字节冗余位屏蔽、全程不展开 RGB/RGBA）
+         ├─ Stage 0：零解码压缩流 SHA-256（含 Filter/DecodeParms/二值 Decode/Width/Height/CTM）一致 ──▶ NATIVE_1BIT_STREAM_EXACT
+         └─ Stage 1：256 行分条打包 1-bit XOR（按 /Decode 极性规范化、末字节冗余位屏蔽、跨条带边界与不足 256 行尾条带全覆盖、全程不展开 RGB/RGBA）
                ├─ 0 差异位 ──▶ NATIVE_1BIT_BITMAP_EXACT（100% 原始 600 DPI 精确证明）
-               └─ 存在差异位 ──▶ NATIVE_1BIT_BITMAP_DIFF（精确反算 PDF 点坐标 BBox，直入局部 L2 语义 ROI）
+               └─ 存在差异位 ──▶ NATIVE_1BIT_BITMAP_DIFF（精确反算非翻转 PDF 点坐标 BBox，直入局部 L2 语义 ROI）
 ```
 
 ---
@@ -225,12 +232,12 @@ V3.1 阶段对 V3 完整在线执行链开展了零信任代码级审计，确�
 
 - **刚体平移配准上限**：基于倒置墨迹相位相关（`cv2.phaseCorrelate`）仅允许 `≤ 25 px` 的受限刚体平移（禁止透视/非刚性形变擦除真实差异）；仅当配准后差异比显著下降（`< 0.85 × pre`）才采用。
 - **7 项配准审计证据完整保留**：配准前差异比/框、配准后差异比/框、2×3 变换矩阵、配准置信度、原始像素与点偏移量、有效重叠区、非重叠未覆盖带（`nonOverlapRegionsPdf` 显式纳入未核验区域）。即使配准后残差降低，若存在有效位移或非重叠带，仍拒绝静默短接。
-- **双通道微墨迹检测（V3.1 新增）**：
-  - 常规通道：`pixel_threshold = 12`（捕捉细微字体颜色/浅灰/透明度变化），过滤面积 `≥ 12 px`；
-  - 高对比度微墨迹通道：`high_contrast_threshold = 28`、`min_micro_ink_px = 2`（在 150 DPI 下可靠捕获单个小数点 `.`、负号 `-` 或微小数字笔画改动，绝不被形态学开运算抹除）。
-- **明确的技术边界与辅助指标**：
-  - 分块 `6×8` 精确像素 SHA-256 仅能证明该渲染分辨率下的无像素差异（`evidenceCoverageBoundary = LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY`），不得在存在确定性数值差异或复杂表格不确定性时绕过核验；
-  - 只有经完整可见语义等价验证的 600 DPI `ImageMask` 路径可输出 `NATIVE_1BIT_FULL_RES_EXACT`；
+- **双通道微墨迹与低对比度检测（V3.1 + 最终门禁 `GATE-V31-02`）**：
+  - 常规通道：`pixel_threshold = 8`、`min_area_px = 6`（捕捉低对比度细小浅灰文字、彩色细线、底纹及透明度变化）；
+  - 高对比度微墨迹通道：`high_contrast_threshold = 20`、`min_micro_ink_px = 1`（即使仅 1 像素级小数点 `.`、负号 `-` 或极细笔画改动亦绝不被膨胀/面积阈值丢弃）。
+- **低分辨率零独立短接门禁与自动 240 DPI 复核（`GATE-V31-02`）**：
+  - 当 `< 200 DPI` 渲染图像像素 SHA-256 碰巧一致（可能因低 DPI 采样丢失极细小数点或笔画）且非 `SAFE_DIRECT_XOBJECT` 原图直提时，自动以 `confirm_low_res_match_dpi = 240` 执行单次高分辨率复核确认；若复核仍一致才标记 `HIGH_RES_RENDER_PIXEL_EXACT`，若未达 `≥ 200 DPI` 则保持 `LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY` 且 `ai_escalation_needed = True`，**`router_v2.py` 严禁仅凭低分辨率一致短接跳过核验**。
+  - **隐藏文本 / 图文冲突守卫**：即使两侧文本层均判定 `is_clean_native` 且 L1-A 文本比对报告 0 差异，只要 L1-B 视觉预筛检出可见像素差异或配准非重叠带，`router_v2.py` 强制升级视觉核验而不静默跳过。
   - dHash 与分块 SSIM（`_compute_tile_ssim`）均显式标记 `dhashUsedAsSoleCriterion = False`、`ssimUsedAsSoleCriterion = False`，**绝不作为关键保险字段一致性的唯一判据**。
 
 ---
@@ -364,16 +371,22 @@ backend/.venv/bin/python scripts/profile_reference_pdf.py \
 > 1. **G 组独立语义精度价值**：相对 F 组，G 组刻意将合并单元格表差异 ROI 扩展以囊括完整表头（`6.73M → 8.35M px`）并直接路由至 `L4_REMOTE_PADDLE_VL`（`2` 单元 vs F 组 `0`），证明模板先验的核心价值在于**复杂结构上下文保真与精准直达 L3**，而非盲目压减像素导致表头截断。
 > 2. **不可获得指标声明**：`visualTokens`、`outputTokens`、真实 Paddle VLM/OCR 推理耗时、真实模型机 cgroup 内存峰值与 Swap 速率在本地 `SIMULATED_MOCK` 模式下均为 `null`（不可获得），**严禁由像素降幅直接推算真实 VLM 推理加速比**。
 
-### 17.2 600 DPI `6066×4291` 1-Bit `ImageMask` 低资源专项实测（含 `4×4px = 0.48pt` 单小数点变动）
+### 17.2 600 DPI `6066×4291` 1-Bit `ImageMask` 低资源专项实测（独立子进程 OS 进程 RSS 与 Python `tracemalloc` 分别披露）
 
-| 对比路径 | 耗时 | Python 峰值内存（tracemalloc） | 避免 RGB 展开字节 | `4×4px` 小数点检出 | 证据覆盖边界 |
-|---|---:|---:|---:|:---:|---|
-| **ImageMask Stage 0（相同流零解码 SHA-256）** | **406 ms** | **0.03 MB** | 156,175,236 B | N/A（相同） | `NATIVE_1BIT_FULL_RES_EXACT` |
-| **ImageMask Stage 1（256 行分条 1-bit XOR）** | **438 ms** | **9.71 MB** | 156,175,236 B | **100%（1 精确 PDF BBox）** | `NATIVE_1BIT_FULL_RES_EXACT` |
-| 150 DPI 常规 RGB 视觉预筛基线 | 672 ms | 32.24 MB | 0 B | 检出 | `LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY` |
-| 600 DPI 整页 RGB 渲染基线 | 1,000 ms | 234.20 MB | 0 B | 检出（25 px） | 全页 600 DPI RGB |
+> **内存口径诚实声明（Section VII）**：Python `tracemalloc` 仅统计 Python 堆分配，无法观测 MuPDF (`libmupdf`) 与 OpenCV 等原生 C/C++ 扩展内存。下表在一致 600 DPI `6066×4291` 合成样本（含 `4×4px = 0.48pt` 单小数点变动）上，对 5 种路径分别执行 **3 次全新隔离 Python 子进程**，同时采集 `tracemalloc` 峰值与操作系统进程级 `PeakWorkingSetSize`（OS Peak RSS / ΔPeak RSS，中位数）：
 
-- 相对 600 DPI 全页 RGB 渲染基线：Stage 1 1-bit 打包 XOR 实现 **`2.28×` 本地提速**与 **`95.85%` 峰值内存降幅**（`9.71 MB` vs `234.20 MB`），且保留原始 600 DPI 完整像素分辨率。
+| 对比路径（每项 3 次独立子进程中位数） | 本地耗时 | Python `tracemalloc` 峰值 | 进程基线 Pre-RSS | **OS 进程 Peak RSS** | **OS ΔPeak RSS（含原生 C 扩展）** | `4×4px` 小数点检出 | 证据覆盖边界 |
+|---|---:|---:|---:|---:|---:|:---:|---|
+| **ImageMask Stage 0（相同流零解码 SHA-256）** | **391 ms** | **0.06 MB** | 93.61 MB | **147.61 MB** | **+53.97 MB** | N/A（相同） | `NATIVE_1BIT_FULL_RES_EXACT` |
+| **ImageMask Stage 1（256 行分条 1-bit XOR）** | **469 ms** | **9.74 MB** | 93.80 MB | **157.84 MB** | **+64.08 MB** | **100%（1 精确 BBox）** | `NATIVE_1BIT_FULL_RES_EXACT` |
+| **ImageMask 门禁不通过 → 150 DPI 可见渲染回退（变色）** | 1,109 ms | 32.28 MB | 93.69 MB | 293.41 MB | +199.77 MB | 回退检出（3 框） | `LOCALIZED_VISUAL_DIFF` |
+| 150 DPI 常规 RGB 视觉预筛基线 | 687 ms | 32.26 MB | 93.50 MB | 243.44 MB | +149.84 MB | 检出 | `LOCALIZED_VISUAL_DIFF` |
+| 600 DPI 整页 RGB 渲染基线 | 1,063 ms | 234.22 MB | 93.68 MB | **522.47 MB** | **+428.77 MB** | 检出（25 px） | 全页 600 DPI RGB |
+
+- **严格分层收益结论（vs 600 DPI 整页 RGB 渲染基线）**：
+  - Stage 1 1-bit 打包 XOR：本地耗时提速 **`2.27×`**（`469 ms` vs `1,063 ms`）；**Python `tracemalloc` 峰值降 `95.84%`**（`9.74 MB` vs `234.22 MB`）；**OS 进程 Peak RSS 降 `69.79%`**（`157.84 MB` vs `522.47 MB`）；**OS 增量 ΔPeak RSS（含原生 C 扩展）降 `85.05%`**（`+64.08 MB` vs `+428.77 MB`，单页净省约 `365 MB` 物理内存）。
+  - 严禁将 Python `tracemalloc` 的 `95.84%` 直接表述为服务器总体内存降幅；真实 Linux cgroup 峰值与模型机 Swap 仍为 `DEFERRED`（`null`）。
+  - 回退代价透明披露：当页面触发可见语义不等价回退（如 Mask 改用红墨绘制）时，较直接 150 DPI RGB 多耗约 `422 ms` 与 `+50 MB` OS Peak RSS，换取 100% Fail-Closed 安全保证。
 
 ### 17.3 28 场景独立合成 Ground Truth 评测（Dev / Holdout 严格隔离）
 
@@ -410,18 +423,36 @@ backend/.venv/bin/python scripts/profile_reference_pdf.py \
 4. 在脱离源码仓库的独立目录执行离线解包与 `offline-verify.sh --enforce-docai-off` 校验。
 
 ### 18.3 内网现场验收分阶段工具与命令（`T0 ~ T4`，`[待内网验收 DEFERRED]`）
-1. **T0（环境与版本取证）**：确认应用机与模型机 OS/内核/CPU/4C8G cgroup/Swap/服务版本及 `offline-verify.sh --enforce-docai-off`。
-2. **T1（真实模型接口只读契约取证）**：
-   ```bash
-   backend/.venv/bin/python scripts/collect_paddle_contract_evidence.py \
-     --base-url http://<APPROVED_MODEL_HOST>:<PORT> \
-     --probe-use-layout-false \
-     --out /tmp/paddle_contract_t1.json
-   ```
+
+> **主机职责严格分离**：`T0-Model` 与资源采样在 **Paddle 模型服务器**执行；`T0-App`、`T1`、`T2`、`T3`、`T4` 跨机调用在 **IntelliDiff 应用服务器**执行。零推理只读取证与显式授权推理探测严格分步执行。
+
+1. **T0（环境与版本取证）**：
+   - **Paddle 模型服务器**：执行 `python3 collect_paddle_contract_evidence.py --host-only --port <实测端口> --out /tmp/paddle_host_t0.json` 与 `bash profile_paddle_cpu_bottleneck.sh --out /tmp/paddle_idle_t0.txt`，核验 OS/内核/4C8G cgroup/Swap/运行档位。
+   - **IntelliDiff 应用服务器**：执行 `./deploy/offline-verify.sh http://127.0.0.1:<APP_PORT>` 核验全源 OFF 与基础接口健康。
+2. **T1（真实模型接口契约取证 — 严格区分零推理只读 vs 显式授权推理）**：
+   - **T1-A（零推理只读取证 — 在 IntelliDiff 应用服务器执行，0 次模型推理）**：
+     ```bash
+     backend/.venv/bin/python scripts/collect_paddle_contract_evidence.py \
+       --base-url http://<APPROVED_MODEL_HOST>:<PORT> \
+       --allowed-hosts <APPROVED_MODEL_HOST> \
+       --out /tmp/paddle_contract_t1a_readonly.json
+     ```
+   - **T1-B（可选·显式授权单次脱敏样本 `/layout-parsing` 参数探测 — 仅当模型机空闲且处于 `vl` 档位时由人工显式启用，脚本已强制 Fail-Closed 禁止将其混入零推理流程）**：
+     ```bash
+     backend/.venv/bin/python scripts/collect_paddle_contract_evidence.py \
+       --base-url http://<APPROVED_MODEL_HOST>:<PORT> \
+       --allowed-hosts <APPROVED_MODEL_HOST> \
+       --with-sample-inference \
+       --sample-image /path/to/sanitized_non_pii_sample.png \
+       --inference-route /layout-parsing \
+       --inference-timeout 1800 \
+       --probe-use-layout-false \
+       --out /tmp/paddle_contract_t1b_vl_probe.json
+     ```
    详见 [`docs/PADDLEOCR_VL_INTRANET_FIELD_RUNBOOK.md`](PADDLEOCR_VL_INTRANET_FIELD_RUNBOOK.md)。
-3. **T2（真实推理性能分层实测）**：执行 `scripts/verify_document_ai_intranet.py`（先 `--dry-run` 预览调用次数，分步执行 `health` → `ocr-smoke` → `vl-single` → `roi-compare` → `cache-lifecycle`），真实采集冷/热推理耗时、视觉/输出 Token、cgroup 内存峰值与 Swap 速率。详见 [`docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md`](DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md)。
-4. **T3（30–50 对脱敏保单真实业务精度双盲验证）**：在公司授权内网生成基准画像（`scripts/profile_reference_pdf.py`）并对照独立人工 GT 统计召回率、精确率、人工复核率与模板漂移检出率。
-5. **T4（Shadow 灰度验收）**：前置门禁全绿并获授权后，以 `DOCUMENT_AI_MODE=shadow`（权威裁决 100% 不变）验证端到端稳定性。
+3. **T2（真实推理性能分层实测 — 在 IntelliDiff 应用服务器执行，同步在模型机运行 `profile_paddle_cpu_bottleneck.sh`）**：执行 `scripts/verify_document_ai_intranet.py`（必须先 `--dry-run` 预览调用次数并绑定共享 `--state-file`，分步执行 `health` → `ocr-smoke` → `vl-single` → `roi-compare` → `cache-lifecycle`，遇超时或 `remoteBusyUncertain` 自动停机不盲重提），真实采集冷/热推理耗时、视觉/输出 Token、cgroup 内存峰值与 Swap 速率。详见 [`docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md`](DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md)。
+4. **T3（30–50 对脱敏保单真实业务精度双盲验证）**：在公司授权内网使用 `scripts/profile_reference_pdf.py` 生成零 PII 基准画像，并对照双人盲标人工 GT 统计召回率、精确率、人工复核率与模板漂移检出率（注：`scripts/benchmark_document_ai_v3.py` 属本地模拟研究脚本，不进入正式离线运行包）。
+5. **T4（Shadow 灰度验收）**：前置门禁全绿并获授权后，以 `DOCUMENT_AI_MODE=shadow`（权威裁决 100% 不变）验证端到端稳定性，并在隔离测试 MySQL 8.0 上运行 `scripts/verify_intranet_linux_mysql.py`。
 
 ---
 

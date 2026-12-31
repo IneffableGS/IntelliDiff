@@ -341,6 +341,16 @@ def probe_http_contract(
         except Exception as exc:  # noqa: BLE001
             out["endpoints"][ep] = {"error": f"{type(exc).__name__}: {exc}"}
 
+    if probe_use_layout_false:
+        if not with_sample_inference:
+            raise ValueError(
+                "--probe-use-layout-false 属于真实推理探测，严禁混入零推理只读取证流程；必须同时显式传入 --with-sample-inference --sample-image 与 --inference-route /layout-parsing"
+            )
+        if inference_route.strip() != "/layout-parsing":
+            raise ValueError(
+                f"--probe-use-layout-false 仅适用于 --inference-route /layout-parsing，当前为 {inference_route!r}（Fail-Closed）"
+            )
+
     if with_sample_inference:
         if not sample_image or not Path(sample_image).is_file():
             raise ValueError("--with-sample-inference 需要提供有效的 --sample-image 脱敏样本文件")

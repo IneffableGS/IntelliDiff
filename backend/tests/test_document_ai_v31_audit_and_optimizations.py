@@ -150,11 +150,20 @@ def test_aud_v31_03_visual_prescreen_catches_micro_decimal_dot_color_opacity_and
     assert vis_edge.exact_page_pixel_match is False
     assert len(vis_edge.merged_diff_bboxes_pdf) >= 1
 
-    # 4. Identical page at 150 DPI explicitly labels LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY (never final!)
-    vis_same = prescreen_page_pair_visual(p_a, p_a, old_page_no=1, new_page_no=1, dpi=150)
-    assert vis_same.exact_page_pixel_match is True
-    assert vis_same.evidence_coverage_boundary == "LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY"
-    assert vis_same.low_res_sufficient_for_final is False
+    # 4. Identical page at 150 DPI auto-confirms at 240 DPI (HIGH_RES_RENDER_PIXEL_EXACT),
+    # while with low-res confirmation disabled explicitly tags LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY & escalates!
+    vis_same_hi = prescreen_page_pair_visual(p_a, p_a, old_page_no=1, new_page_no=1, dpi=150)
+    assert vis_same_hi.exact_page_pixel_match is True
+    assert vis_same_hi.evidence_coverage_boundary == "HIGH_RES_RENDER_PIXEL_EXACT"
+    assert vis_same_hi.low_res_sufficient_for_final is False
+
+    vis_same_low = prescreen_page_pair_visual(
+        p_a, p_a, old_page_no=1, new_page_no=1, dpi=150, confirm_low_res_match_dpi=0
+    )
+    assert vis_same_low.exact_page_pixel_match is True
+    assert vis_same_low.evidence_coverage_boundary == "LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY"
+    assert vis_same_low.ai_escalation_needed is True
+    assert vis_same_low.low_res_sufficient_for_final is False
 
 
 # ---------------------------------------------------------------------------
