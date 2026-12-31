@@ -1722,9 +1722,19 @@ def match_pages(
     if suspended_dp:
         def _exact_page_sig(page: dict[str, Any], pf: dict[str, Any]) -> tuple[Any, ...]:
             norm = str(page.get("normText") or "")
+            raw_text = str(page.get("rawText") or "")
+            raw_hash = str(page.get("rawContentHash") or "")
             digs = tuple(sorted(_page_body_asset_digests(page, pf)))
             dh = str((pf.get("visual") or {}).get("dhash") or page.get("pageVisualHash") or "")
-            return (norm, digs, dh, round(float(page.get("width") or 0.0), 1), round(float(page.get("height") or 0.0), 1))
+            return (
+                norm,
+                raw_text,
+                raw_hash,
+                digs,
+                dh,
+                round(float(page.get("width") or 0.0), 1),
+                round(float(page.get("height") or 0.0), 1),
+            )
 
         rem_old_by_sig: dict[tuple[Any, ...], list[int]] = {}
         rem_new_by_sig: dict[tuple[Any, ...], list[int]] = {}
@@ -1732,13 +1742,13 @@ def match_pages(
             if _page_is_corrupt_or_unreadable(old_pages[oi]):
                 continue
             sig = _exact_page_sig(old_pages[oi], old_feats[oi])
-            if sig[0] or sig[1] or sig[2]:
+            if sig[0] or sig[2] or sig[3] or sig[4]:
                 rem_old_by_sig.setdefault(sig, []).append(oi)
         for nj in sorted(unmatched_new):
             if _page_is_corrupt_or_unreadable(new_pages[nj]):
                 continue
             sig = _exact_page_sig(new_pages[nj], new_feats[nj])
-            if sig[0] or sig[1] or sig[2]:
+            if sig[0] or sig[2] or sig[3] or sig[4]:
                 rem_new_by_sig.setdefault(sig, []).append(nj)
 
         for sig, o_grp in rem_old_by_sig.items():
