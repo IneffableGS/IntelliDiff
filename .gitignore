@@ -24,11 +24,13 @@ backend/vendor/syslibs/
 backend/vendor/paddleocr-src/
 backend/vendor/python-*.tar.gz
 
-# 手工放入的新旧合同原件不入库。
+# 手工放入的新旧合同原件及基准语料库不入库。
 oldContracts/
 old-contracts/**
 newContracts/
 new-contracts/**
+reference-corpus/
+reference-corpus/**
 
 docs/showcase/DESIGN.md
 
