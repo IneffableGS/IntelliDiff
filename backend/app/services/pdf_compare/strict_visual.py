@@ -191,6 +191,17 @@ def _extract_pre_registration_diff_boxes(
     }
 
 
+def _boxes_overlap_pdf(box_a: list[float] | None, box_b: list[float] | None, pad_pt: float = 4.0) -> bool:
+    if not box_a or not box_b or len(box_a) < 4 or len(box_b) < 4:
+        return False
+    return not (
+        float(box_a[2]) + pad_pt < float(box_b[0])
+        or float(box_b[2]) + pad_pt < float(box_a[0])
+        or float(box_a[3]) + pad_pt < float(box_b[1])
+        or float(box_b[3]) + pad_pt < float(box_a[1])
+    )
+
+
 def _check_large_embedded_images_strict(
     old_doc: pymupdf.Document,
     new_doc: pymupdf.Document,
@@ -198,8 +209,11 @@ def _check_large_embedded_images_strict(
     new_pno: int,
     old_size_pt: tuple[float, float],
     new_size_pt: tuple[float, float],
-) -> list[dict[str, Any]]:
-    """Verify large embedded images strictly via raw stream + decoded exact pixels (NEVER 128-256px thumbnails)."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Verify large embedded images strictly via raw stream + decoded exact pixels (NEVER 128-256px thumbnails).
+
+    Returns `(diffs, all_large_images_exact_verified)`.
+    """
     diffs: list[dict[str, Any]] = []
     op = old_doc[old_pno - 1]
     np_ = new_doc[new_pno - 1]
@@ -207,22 +221,26 @@ def _check_large_embedded_images_strict(
         o_imgs = op.get_images(full=True) or []
         n_imgs = np_.get_images(full=True) or []
     except Exception:
-        return diffs
+        return diffs, False
     if len(o_imgs) != len(n_imgs):
-        return diffs  # Handled by graphics channel & full visual diff
+        return diffs, False  # Handled by graphics channel & full visual diff
 
+    large_checked = 0
+    large_verified_exact = 0
     for idx_i, (oi, ni) in enumerate(zip(o_imgs, n_imgs)):
         o_xref, n_xref = int(oi[0]), int(ni[0])
         ow, oh = int(oi[2] or 0), int(oi[3] or 0)
         nw, nh = int(ni[2] or 0), int(ni[3] or 0)
         if ow * oh < 250_000 and nw * nh < 250_000:
             continue  # Handled at full res by visible render
+        large_checked += 1
         try:
             o_raw = old_doc.xref_stream_raw(o_xref)
             n_raw = new_doc.xref_stream_raw(n_xref)
         except Exception:
             continue
         if hashlib.sha256(o_raw).digest() == hashlib.sha256(n_raw).digest() and (ow, oh) == (nw, nh):
+            large_verified_exact += 1
             continue
         # Different compressed stream -> decode normalized pixels (or compare dimensions) without 128px thumbnail washing!
         if (ow, oh) != (nw, nh):
@@ -250,6 +268,7 @@ def _check_large_embedded_images_strict(
                     },
                 )
             )
+            large_verified_exact += 1
             continue
         # Exact decoded comparison via PyMuPDF Pixmap only when stream bytes differ (e.g. re-encoded PNG/JPEG)
         try:
@@ -286,12 +305,104 @@ def _check_large_embedded_images_strict(
                                 },
                             )
                         )
+                large_verified_exact += 1
             finally:
                 opix = None
                 npix = None
         except Exception:
             continue
-    return diffs
+    return diffs, (large_checked > 0 and large_verified_exact == large_checked)
+
+
+def run_tolerant_imagemask_content_safety_check(
+    old_doc_handle: pymupdf.Document,
+    new_doc_handle: pymupdf.Document,
+    old_pages: list[dict[str, Any]],
+    new_pages: list[dict[str, Any]],
+    pairs: list[dict[str, Any]],
+    *,
+    existing_visual_diffs: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Tolerant-mode 1-bit ImageMask content safety net (zero edits to `visual.py`, zero AI).
+
+    Ensures that even in tolerant mode (where 96 DPI full-page rasterization blurs sub-millimeter
+    edits like a 6×6 px decimal point inside a 600 DPI 1-bit ImageMask clause page), real business
+    content differences (decimal dots, digits, signs, single characters) are NEVER silently missed.
+    Zero overhead on native text pages (runs only on matched pairs with a `maskOnly` image).
+    """
+    old_map = {int(p["pageNumber"]): p for p in old_pages}
+    new_map = {int(p["pageNumber"]): p for p in new_pages}
+    existing_by_page: dict[tuple[int, int], list[list[float]]] = {}
+    for d in existing_visual_diffs or []:
+        op_k = int(d.get("oldPage") or 0)
+        np_k = int(d.get("newPage") or 0)
+        bb = d.get("oldBBoxPdf") or d.get("newBBoxPdf")
+        if isinstance(bb, dict) and {"x0", "y0", "x1", "y1"} <= set(bb.keys()):
+            existing_by_page.setdefault((op_k, np_k), []).append(
+                [float(bb["x0"]), float(bb["y0"]), float(bb["x1"]), float(bb["y1"])]
+            )
+
+    extra_diffs: list[dict[str, Any]] = []
+    for pair in pairs:
+        if pair.get("relation") != "one_to_one" or not pair.get("confident") or not pair.get("oldPage") or not pair.get("newPage"):
+            continue
+        o_no = int(pair["oldPage"])
+        n_no = int(pair["newPage"])
+        op_meta = old_map.get(o_no)
+        np_meta = new_map.get(n_no)
+        if not op_meta or not np_meta:
+            continue
+        o_has_mask = any(bool(im.get("maskOnly")) or bool(im.get("isImageMask")) for im in (op_meta.get("images") or []))
+        n_has_mask = any(bool(im.get("maskOnly")) or bool(im.get("isImageMask")) for im in (np_meta.get("images") or []))
+        if not (o_has_mask and n_has_mask):
+            continue
+        try:
+            im_res = compare_imagemask_open_docs(
+                old_doc_handle,
+                new_doc_handle,
+                old_page_no=o_no,
+                new_page_no=n_no,
+            )
+        except Exception:
+            continue
+        if not im_res.eligible or im_res.exact_match:
+            continue
+        old_size = (float(op_meta["width"]), float(op_meta["height"]))
+        new_size = (float(np_meta["width"]), float(np_meta["height"]))
+        native_dpi = round(float(im_res.native_resolution_dpi or 600.0), 1)
+        prev_boxes = existing_by_page.get((o_no, n_no), [])
+        for idx_b, box in enumerate(im_res.diff_bboxes_pdf or [], start=1):
+            box_list = [float(v) for v in box[:4]]
+            if any(_boxes_overlap_pdf(box_list, eb, pad_pt=8.0) for eb in prev_boxes):
+                continue
+            extra_diffs.append(
+                _make(
+                    "graphic",
+                    "high",
+                    0.99,
+                    True,
+                    o_no,
+                    n_no,
+                    f"第 {o_no} 页 1-bit 高分条款区域 #{idx_b}",
+                    f"第 {n_no} 页原始分辨率 1-bit 精确异或检出细微内容变化（防止 96 DPI 降采样漏检小数点/字符）",
+                    box_list,
+                    box_list,
+                    old_size,
+                    new_size,
+                    "tolerant-imagemask-safety",
+                    {
+                        "kind": "visual_content",
+                        "strictMode": False,
+                        "contentSafetyNet": True,
+                        "resolutionTier": "V3_IMAGEMASK_NATIVE",
+                        "imageMaskStage": im_res.comparison_mode,
+                        "changedPixelStrips": im_res.changed_pixel_strips,
+                        "effectiveDpi": native_dpi,
+                        "lowResUsedAsFinal": False,
+                    },
+                )
+            )
+    return extra_diffs
 
 
 def run_strict_deterministic_visual_chain(
@@ -306,6 +417,7 @@ def run_strict_deterministic_visual_chain(
     base_dpi: int = _STRICT_V1_BASE_DPI,
     confirm_dpi: int = _STRICT_V1_CONFIRM_DPI,
     max_page_pixels: int = _STRICT_MAX_PAGE_PIXELS,
+    structural_diffs: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, dict[str, Any]]:
     """Execute the decoupled deterministic 4-tier V0–V3 visual verification chain for strict mode.
 
@@ -330,10 +442,23 @@ def run_strict_deterministic_visual_chain(
 
     diffs: list[dict[str, Any]] = []
     visual_pages: list[dict[str, Any]] = []
+    uninspected_regions: list[dict[str, Any]] = []
     im_hits = 0
     im_fallbacks = 0
     high_dpi_escalations = 0
     total_input_pixels = 0
+    coverage_tier_counts: dict[str, int] = {}
+
+    struct_boxes_by_page: dict[tuple[int, int], list[list[float]]] = {}
+    for sd in structural_diffs or []:
+        op_k = int(sd.get("oldPage") or 0)
+        np_k = int(sd.get("newPage") or 0)
+        for key_b in ("oldBBoxPdf", "newBBoxPdf"):
+            bb = sd.get(key_b)
+            if isinstance(bb, dict) and {"x0", "y0", "x1", "y1"} <= set(bb.keys()):
+                struct_boxes_by_page.setdefault((op_k, np_k), []).append(
+                    [float(bb["x0"]), float(bb["y0"]), float(bb["x1"]), float(bb["y1"])]
+                )
 
     for pair in confident:
         o_no = int(pair["oldPage"])
@@ -389,6 +514,9 @@ def run_strict_deterministic_visual_chain(
                         },
                     )
                 )
+            coverage_tier_counts["verified_exact_1bit_native"] = (
+                coverage_tier_counts.get("verified_exact_1bit_native", 0) + 1
+            )
             visual_pages.append(
                 {
                     "oldPage": o_no,
@@ -397,6 +525,7 @@ def run_strict_deterministic_visual_chain(
                     "visualMode": "strict_imagemask_v3",
                     "nativeFastPath": True,
                     "resolutionTier": "V3_IMAGEMASK_NATIVE",
+                    "evidenceCoverageTier": "verified_exact_1bit_native",
                     "imageMaskStage": im_res.comparison_mode,
                     "ssimBefore": 1.0 if im_res.exact_match else 0.95,
                     "ssimAfter": 1.0 if im_res.exact_match else 0.95,
@@ -415,6 +544,7 @@ def run_strict_deterministic_visual_chain(
                         "downsampled": False,
                         "compressionFormat": "1bit_native_stream",
                         "evidenceResolutionTier": "V3_IMAGEMASK_NATIVE",
+                        "evidenceCoverageTier": "verified_exact_1bit_native",
                         "lowResSufficientForFinal": False,
                         "coverageComplete": True,
                         **emb_stats,
@@ -452,10 +582,64 @@ def run_strict_deterministic_visual_chain(
             tier = "V2_HIGH_DPI_CONFIRMED"
 
         # Strict large embedded-image pixel check (never trusts 128-256px thumbnails)
-        xobj_diffs = _check_large_embedded_images_strict(
+        xobj_diffs, xobj_exact_verified = _check_large_embedded_images_strict(
             old_doc_handle, new_doc_handle, o_no, n_no, old_size, new_size
         )
         diffs.extend(xobj_diffs)
+
+        # Honest full-resolution coverage tier classification (never conflate 240/300 DPI downsampled screening
+        # on >=350 DPI embedded raster content with full original-resolution exact verification!)
+        max_emb_dpi = max(float(emb_stats["maxEffectiveDpiX"]), float(emb_stats["maxEffectiveDpiY"]))
+        has_high_dpi_raster = max_emb_dpi >= 350.0
+        has_complex_overlay = bool(
+            op_meta.get("hasTransparency")
+            or np_meta.get("hasTransparency")
+            or op_meta.get("hasClipPaths")
+            or np_meta.get("hasClipPaths")
+        )
+        if xobj_exact_verified and has_high_dpi_raster and not has_complex_overlay:
+            evidence_coverage_tier = "verified_exact_xobject_pixels"
+            coverage_complete = True
+        elif has_high_dpi_raster and (final_dpi < int(round(0.85 * max_emb_dpi)) or final_ds):
+            evidence_coverage_tier = "screened_only_downsampled"
+            coverage_complete = False
+            if not diff_boxes and not xobj_diffs:
+                uninspected_regions.append(
+                    {
+                        "side": "pair",
+                        "oldPage": o_no,
+                        "newPage": n_no,
+                        "module": "visual",
+                        "reason": "high_dpi_downsampled_without_v3_exact_proof",
+                        "detail": (
+                            f"第 {o_no}/{n_no} 页包含约 {max_emb_dpi:.0f} DPI 高分图像且存在透明/裁剪或回退渲染"
+                            f"（实际渲染 {final_dpi} DPI），仅完成降采样预筛，不足以独立证明原始分辨率 100% 一致"
+                        ),
+                        "actualRenderDpi": final_dpi,
+                        "maxEffectiveImageDpi": max_emb_dpi,
+                        "blocking": False,
+                    }
+                )
+        elif final_ds:
+            evidence_coverage_tier = "screened_only_downsampled"
+            coverage_complete = False
+            if not diff_boxes and not xobj_diffs:
+                uninspected_regions.append(
+                    {
+                        "side": "pair",
+                        "oldPage": o_no,
+                        "newPage": n_no,
+                        "module": "visual",
+                        "reason": "pixel_budget_downsampled_render",
+                        "detail": f"第 {o_no}/{n_no} 页受像素预算限制降采样至 {final_dpi} DPI，未达目标分辨率全覆盖",
+                        "actualRenderDpi": final_dpi,
+                        "blocking": False,
+                    }
+                )
+        else:
+            evidence_coverage_tier = "verified_high_dpi_rendered"
+            coverage_complete = True
+        coverage_tier_counts[evidence_coverage_tier] = coverage_tier_counts.get(evidence_coverage_tier, 0) + 1
 
         heatmap_name = ""
         if heatmap_dir is not None and (diff_boxes or not only_on_diff):
@@ -471,7 +655,9 @@ def run_strict_deterministic_visual_chain(
             except Exception:
                 heatmap_name = ""
 
+        page_struct_boxes = struct_boxes_by_page.get((o_no, n_no), [])
         for idx_b, box in enumerate(diff_boxes, start=1):
+            corroborates = any(_boxes_overlap_pdf(box, sb, pad_pt=6.0) for sb in page_struct_boxes)
             diffs.append(
                 _make(
                     "graphic",
@@ -494,8 +680,10 @@ def run_strict_deterministic_visual_chain(
                         "kind": "visual_content",
                         "strictMode": True,
                         "resolutionTier": tier,
+                        "evidenceCoverageTier": evidence_coverage_tier,
                         "actualRenderDpi": final_dpi,
                         "preRegistrationDiff": True,
+                        "corroboratesStructuralDiff": corroborates,
                         "nonOverlapDiff": bool(stats.get("nonOverlapDiff")),
                         "overlapRatio": stats.get("overlapRatio"),
                         "diffPixels": stats.get("diffPixels"),
@@ -509,10 +697,11 @@ def run_strict_deterministic_visual_chain(
             {
                 "oldPage": o_no,
                 "newPage": n_no,
-                "visualStatus": "verified",
+                "visualStatus": "verified" if coverage_complete else "degraded",
                 "visualMode": "strict_deterministic_visual",
                 "nativeFastPath": False,
                 "resolutionTier": tier,
+                "evidenceCoverageTier": evidence_coverage_tier,
                 "imageMaskFallbackReason": ", ".join(im_res.fallback_reasons) if im_res is not None else "",
                 "ssimBefore": 1.0 if stats.get("exactPixelMatch") else max(0.0, round(1.0 - float(stats.get("meanAbsDiff") or 0.0) / 255.0, 4)),
                 "ssimAfter": 1.0 if stats.get("exactPixelMatch") else max(0.0, round(1.0 - float(stats.get("meanAbsDiff") or 0.0) / 255.0, 4)),
@@ -532,8 +721,9 @@ def run_strict_deterministic_visual_chain(
                     "downsampled": final_ds,
                     "compressionFormat": "lossless_memory_bgr",
                     "evidenceResolutionTier": tier,
+                    "evidenceCoverageTier": evidence_coverage_tier,
                     "lowResSufficientForFinal": False,
-                    "coverageComplete": True,
+                    "coverageComplete": coverage_complete,
                     "overlapRatio": stats.get("overlapRatio", 1.0),
                     **emb_stats,
                 },
@@ -546,10 +736,16 @@ def run_strict_deterministic_visual_chain(
         "imageMaskFallbacks": im_fallbacks,
         "highDpiEscalations": high_dpi_escalations,
         "totalInputPixels": total_input_pixels,
+        "coverageTierCounts": coverage_tier_counts,
+        "uninspectedRegions": uninspected_regions,
         "aiDependency": "none_pure_deterministic",
         "elapsedMs": round((time.monotonic() - t0) * 1000.0, 2),
     }
-    return diffs, visual_pages, "verified", telemetry
+    final_vis_state = "verified" if not uninspected_regions else "partially_verified"
+    return diffs, visual_pages, final_vis_state, telemetry
 
 
-__all__ = ["run_strict_deterministic_visual_chain"]
+__all__ = [
+    "run_strict_deterministic_visual_chain",
+    "run_tolerant_imagemask_content_safety_check",
+]

@@ -418,6 +418,35 @@ def build_page_features(page_data: dict[str, Any]) -> dict[str, Any]:
         and img_count == 0
         and drw_count == 0
     )
+    repeated_bg = {int(x) for x in (page_data.get("repeatedBgXrefs") or [])}
+    page_area = max(1.0, w * h)
+    body_digests: list[str] = []
+    bg_digests: list[str] = []
+    dominant_body_ratio = 0.0
+    has_imagemask = False
+    for img in page_data.get("images") or []:
+        bbox = img.get("bbox")
+        area_ratio = 0.0
+        if bbox and len(bbox) >= 4:
+            area_ratio = (
+                max(0.0, float(bbox[2]) - float(bbox[0]))
+                * max(0.0, float(bbox[3]) - float(bbox[1]))
+            ) / page_area
+        xref = int(img.get("xref") or 0)
+        dig = str(img.get("rawStreamSha256") or img.get("sha256") or "")
+        if xref and xref in repeated_bg:
+            if dig:
+                bg_digests.append(dig)
+            continue
+        if bool(img.get("maskOnly")) or bool(img.get("isImageMask")):
+            has_imagemask = True
+        if area_ratio >= 0.015:
+            if area_ratio > dominant_body_ratio:
+                dominant_body_ratio = area_ratio
+            if dig:
+                body_digests.append(dig)
+    chrome_only_text = bool(char_count > 0 and char_count < 48 and dominant_body_ratio >= 0.45)
+
     return {
         "text": {
             "charCount": char_count,
@@ -439,6 +468,13 @@ def build_page_features(page_data: dict[str, Any]) -> dict[str, Any]:
         "visual": {
             "dhash": str(page_data.get("pageVisualHash") or ""),
         },
+        "assets": {
+            "bodyDigests": sorted(set(body_digests)),
+            "bgDigests": sorted(set(bg_digests)),
+            "dominantBodyAreaRatio": round(dominant_body_ratio, 4),
+            "hasImageMask": has_imagemask,
+            "chromeOnlyText": chrome_only_text,
+        },
     }
 
 
@@ -455,11 +491,16 @@ def _page_visual_hash(
     session: DocumentSession | None,
     *,
     text_extractable: bool = False,
+    repeated_bg_xrefs: set[int] | None = None,
 ) -> str:
     page_area = max(1.0, page_width * page_height)
+    bg_set = repeated_bg_xrefs or set()
     if not text_extractable:
         dominant: list[tuple[float, str]] = []
         for img in images:
+            xref = int(img.get("xref") or 0)
+            if xref and xref in bg_set:
+                continue
             bbox = img.get("bbox")
             dhash = img.get("dhash") or ""
             if not bbox or len(bbox) < 4 or not dhash:
@@ -1311,6 +1352,7 @@ def extract_page(
             float(rect.height),
             session,
             text_extractable=text_extractable,
+            repeated_bg_xrefs=repeated_bg_xrefs,
         )
 
     has_transparency = any(

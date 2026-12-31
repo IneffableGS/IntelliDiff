@@ -290,10 +290,20 @@ def extract_images(
             width = cached["width"]
             height = cached["height"]
             mask_only = bool(cached.get("maskOnly"))
+            is_image_mask = bool(cached.get("isImageMask")) or mask_only
             decode_failed = bool(cached.get("decodeFailed"))
+            raw_stream_sha = str(cached.get("rawStreamSha256") or "")
+            raw_w_cached = int(cached.get("rawWidth") or width or 0)
+            raw_h_cached = int(cached.get("rawHeight") or height or 0)
         else:
             raw_w = int(info[2] or 0)
             raw_h = int(info[3] or 0)
+            raw_bpc = int(info[4] or 0) if len(info) > 4 else 0
+            raw_cs = str(info[5] or "").strip() if len(info) > 5 else ""
+            is_image_mask = bool(raw_bpc == 1 and raw_cs == "")
+            raw_w_cached = raw_w
+            raw_h_cached = raw_h
+            raw_stream_sha = ""
             mask_only = False
             decode_failed = False
             if raw_w * raw_h > _LARGE_IMAGE_PIXEL_LIMIT:
@@ -309,6 +319,7 @@ def extract_images(
                     digest = hashlib.sha256(
                         f"raw:{width}x{height}:".encode("ascii") + raw_bytes
                     ).hexdigest()
+                    raw_stream_sha = digest
                     rect0 = rects[0]
                     clip_rect = (rect0 * rot_mat) if rot_mat is not None else pymupdf.Rect(rect0)
                     clip_rect.normalize()
@@ -342,13 +353,24 @@ def extract_images(
                 try:
                     pix = pymupdf.Pixmap(doc, xref)
                     if pix.colorspace is None:
-                        # 纯图形蒙版无色彩空间，显式标记 maskOnly 交由视觉通道并计入未直接解码区域
+                        # 纯图形蒙版无色彩空间，显式标记 maskOnly 交由视觉通道并计入未直接解码区域；
+                        # 同时保留 rawStreamSha256 供页面匹配与 1-bit 资产指纹识别（零整页 RGB 展开）
                         pix = None
                         digest = ""
                         dhash = ""
                         thumb = None
                         width = height = 0
                         mask_only = True
+                        try:
+                            mask_raw = doc.xref_stream_raw(xref) or b""
+                            if mask_raw:
+                                if raw_size_cache is not None:
+                                    raw_size_cache[xref] = len(mask_raw)
+                                raw_stream_sha = hashlib.sha256(
+                                    f"raw:{raw_w}x{raw_h}:".encode("ascii") + mask_raw
+                                ).hexdigest()
+                        except Exception:
+                            raw_stream_sha = ""
                     else:
                         if pix.alpha:
                             pix = pymupdf.Pixmap(pix, 0)
@@ -357,6 +379,7 @@ def extract_images(
                         width, height = pix.width, pix.height
                         samples = pix.samples
                         digest = hashlib.sha256(f"{width}x{height}:".encode("ascii") + samples).hexdigest()
+                        raw_stream_sha = digest
                         rgb = np.frombuffer(samples, dtype=np.uint8).reshape(height, width, 3)
                         thumb = cv2.resize(rgb, (_THUMB_SIZE, _THUMB_SIZE), interpolation=cv2.INTER_AREA).copy()
                         dhash = _dhash_hex(rgb)
@@ -370,11 +393,15 @@ def extract_images(
             if image_cache is not None:
                 image_cache[xref] = {
                     "sha256": digest,
+                    "rawStreamSha256": raw_stream_sha,
+                    "rawWidth": raw_w_cached,
+                    "rawHeight": raw_h_cached,
                     "dhash": dhash,
                     "thumb": thumb,
                     "width": width,
                     "height": height,
                     "maskOnly": mask_only,
+                    "isImageMask": is_image_mask or mask_only,
                     "decodeFailed": decode_failed,
                 }
         smask_xref = int(info[1] or 0) if len(info) > 1 else 0
@@ -386,11 +413,15 @@ def extract_images(
                     "xref": xref,
                     "smask": smask_xref,
                     "sha256": digest,
+                    "rawStreamSha256": raw_stream_sha,
+                    "rawWidth": raw_w_cached,
+                    "rawHeight": raw_h_cached,
                     "dhash": dhash,
                     "thumb": thumb,
                     "width": width,
                     "height": height,
                     "maskOnly": mask_only,
+                    "isImageMask": is_image_mask or mask_only,
                     "decodeFailed": decode_failed,
                     "index": index,
                 }

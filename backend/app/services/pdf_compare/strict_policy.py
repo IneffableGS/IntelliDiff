@@ -47,12 +47,21 @@ _MULTISPACE_RE = re.compile(r"[ \t\u3000\u00a0]+")
 
 @dataclass(frozen=True)
 class StrictTolerances:
-    """Explicit technical tolerances (float/renderer precision only — never hides real business shifts)."""
+    """Explicit 3-layer tolerances:
+    - Layer 1 (`numeric_epsilon_pt`): floating-point/renderer noise floor (0.01 pt).
+    - Layer 2 (`position_pt`, `font_size_pt`): strict detection thresholds (0.25 pt / 0.05 pt)
+      so subtle real shifts & font-size tweaks are NEVER silently dropped.
+    - Layer 3 (`position_major_pt`, `font_size_major_pt`): severity grading boundaries
+      (1.0 pt / 0.25 pt) separating minor micro-shifts from major layout/typography diffs.
+    """
 
+    numeric_epsilon_pt: float = 0.01
     page_size_pt: float = 1.5
     spec_size_pt: float = 2.0
-    position_pt: float = 1.5
-    font_size_pt: float = 0.25
+    position_pt: float = 0.25
+    position_major_pt: float = 1.0
+    font_size_pt: float = 0.05
+    font_size_major_pt: float = 0.25
     color_rgb_delta: int = 8
     leading_pt: float = 1.2
     paragraph_gap_pt: float = 2.0
@@ -178,6 +187,15 @@ _PROFILE_ALIASES: dict[str, str] = {
     "product_manual": "product_manual",
     "policy_endorsement": "policy_endorsement",
 }
+
+
+def validate_document_spec_profile(raw: str | None) -> DocumentSpecProfile:
+    """Strictly validate a requested documentProfile string (raises ValueError on unknown profile IDs)."""
+    norm = str(raw or "").strip().lower()
+    if norm not in _PROFILE_ALIASES:
+        allowed = ", ".join(sorted(DOCUMENT_SPEC_PROFILES.keys()))
+        raise ValueError(f"不支持的文档规格 documentProfile：{raw!r}（允许：{allowed}）")
+    return DOCUMENT_SPEC_PROFILES[_PROFILE_ALIASES[norm]]
 
 
 def resolve_document_spec_profile(raw: str | None) -> DocumentSpecProfile:
@@ -1110,4 +1128,5 @@ __all__ = [
     "inspect_strict_typography_and_layout",
     "list_document_spec_profiles",
     "resolve_document_spec_profile",
+    "validate_document_spec_profile",
 ]
