@@ -60,6 +60,15 @@ export interface PdfCompareCoverage {
   notes: string[];
 }
 
+export interface PdfPageMatchCandidate {
+  oldPage?: number | null;
+  newPage?: number | null;
+  score?: number | null;
+  textScore?: number | null;
+  anchorScore?: number | null;
+  visualScore?: number | null;
+}
+
 export interface PdfPageMatch {
   relation: string;
   oldPages: number[];
@@ -70,6 +79,42 @@ export interface PdfPageMatch {
   confident: boolean;
   needsReview: boolean;
   reason: string;
+  mappingStatus?:
+    | 'confirmed'
+    | 'confirmed_via_fallback'
+    | 'page_added'
+    | 'page_missing'
+    | 'page_reordered'
+    | 'split_or_merge'
+    | 'ambiguous_manual_review'
+    | 'unreadable'
+    | string;
+  mappingTrack?: string;
+  fallbackAttempted?: string;
+  topCandidates?: PdfPageMatchCandidate[];
+  crossRepresentation?: boolean;
+}
+
+export interface PdfPageMappingSummary {
+  totalPairs: number;
+  confirmedCount: number;
+  fallbackConfirmedCount: number;
+  reorderedCount: number;
+  addedCount: number;
+  missingCount: number;
+  splitMergeCount: number;
+  ambiguousCount: number;
+  unreadableCount: number;
+  fallbackTracks?: Record<string, number>;
+  uncertainDetails?: Array<{
+    oldPages?: number[];
+    newPages?: number[];
+    score?: number | null;
+    mappingStatus?: string;
+    fallbackAttempted?: string;
+    reason?: string;
+    topCandidates?: PdfPageMatchCandidate[];
+  }>;
 }
 
 export type PdfDiffNoiseTier =
@@ -533,8 +578,19 @@ export interface PdfCompareTask {
     missingPages: number;
     splitMergeCandidates: number;
     diffCount: number;
+    rawDiffCount?: number;
+    eventCount?: number;
+    distinctEventCount?: number;
     highRiskCount: number;
     reviewCount: number;
+    pageMappingSummary?: PdfPageMappingSummary;
+    fastPathAudit?: {
+      fileByteIdentical?: boolean;
+      specChecked?: boolean;
+      specCompliant?: boolean;
+      integrityStatus?: string;
+      objectsStatus?: string;
+    };
     coverage: PdfCompareCoverage;
     coverageCompleteness?: CoverageCompleteness | Record<string, unknown> | string;
     logicalTables?: {
