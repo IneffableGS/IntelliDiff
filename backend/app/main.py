@@ -188,7 +188,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     recover_interrupted_compare_tasks(session)
                 from app.services.compare_platform.service import recover_interrupted_unified_compare_tasks
 
-                recover_interrupted_unified_compare_tasks(session)
+                if engine.dialect.name == "mysql":
+                    recover_interrupted_unified_compare_tasks(
+                        session,
+                        stale_seconds=max(120, int(resolved.batch_item_stale_minutes or 15) * 60),
+                    )
+                else:
+                    recover_interrupted_unified_compare_tasks(session)
                 from app.services.notification_outbox import recover_interrupted_outbox_deliveries
 
                 recover_interrupted_outbox_deliveries(session)

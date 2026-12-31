@@ -17,7 +17,8 @@ from __future__ import annotations
 import atexit
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -98,6 +99,34 @@ def _execute_native_async_task(
     """Background worker executing a native multi-format comparison with cooperative cancellation."""
     factory = sessionmaker(bind=db_engine, autoflush=False, autocommit=False)
     token = TASK_CANCELLATION_REGISTRY.register(task_id)
+    last_hb_mono = [time.monotonic()]
+
+    def _cross_process_db_cancel_probe() -> bool:
+        """Check shared DB for cross-process cancel signals and emit periodic liveness heartbeats."""
+        try:
+            with factory() as probe_sess:
+                row_status = probe_sess.execute(
+                    select(CompareTaskRow.status).where(CompareTaskRow.id == task_id)
+                ).scalar_one_or_none()
+                if row_status is None:
+                    return False
+                if str(row_status).strip().lower() == "cancelled":
+                    return True
+                now_m = time.monotonic()
+                if (now_m - last_hb_mono[0]) >= 5.0 and str(row_status).strip().lower() == "running":
+                    last_hb_mono[0] = now_m
+                    probe_sess.execute(
+                        update(CompareTaskRow)
+                        .where(CompareTaskRow.id == task_id)
+                        .where(CompareTaskRow.status == "running")
+                        .values(updated_at=_now_utc())
+                    )
+                    probe_sess.commit()
+        except Exception:
+            return False
+        return False
+
+    token.set_db_cancel_probe(_cross_process_db_cancel_probe, interval_sec=0.25)
     try:
         if token.is_cancelled():
             _finalize_native_cancelled(factory, task_id)
@@ -207,18 +236,29 @@ def _finalize_native_cancelled(factory: Any, task_id: str) -> None:
         session.commit()
 
 
-def recover_interrupted_unified_compare_tasks(session: Session) -> int:
-    """Mark native compare_tasks left queued/running across process restarts as failed."""
-    rows = list(
-        session.scalars(
-            select(CompareTaskRow)
-            .where(CompareTaskRow.source_table == "compare_tasks")
-            .where(CompareTaskRow.status.in_(("queued", "running")))
-        ).all()
+def recover_interrupted_unified_compare_tasks(
+    session: Session,
+    *,
+    stale_seconds: int | None = None,
+) -> int:
+    """Mark native compare_tasks left queued/running across process restarts as failed.
+
+    When `stale_seconds` is provided (e.g. multi-replica MySQL deployments), only recover
+    tasks whose `updated_at` heartbeat is older than `stale_seconds`, avoiding killing
+    live tasks running on sibling API replicas.
+    """
+    stmt = (
+        select(CompareTaskRow)
+        .where(CompareTaskRow.source_table == "compare_tasks")
+        .where(CompareTaskRow.status.in_(("queued", "running")))
     )
+    now = _now_utc()
+    if stale_seconds is not None and int(stale_seconds) > 0:
+        cutoff = now - timedelta(seconds=int(stale_seconds))
+        stmt = stmt.where(CompareTaskRow.updated_at < cutoff)
+    rows = list(session.scalars(stmt).all())
     if not rows:
         return 0
-    now = _now_utc()
     for row in rows:
         row.status = "failed"
         row.verdict = "INCOMPLETE"
@@ -947,6 +987,7 @@ class UnifiedCompareService:
             return self.get_task(session, task_id), {
                 "taskId": cmp_row.id,
                 "outcome": outcome,
+                "cancelState": "stopped" if prev_status == "cancelled" else "already_completed",
                 "previousStatus": prev_status,
                 "status": prev_status,
             }
@@ -982,13 +1023,22 @@ class UnifiedCompareService:
             return self.get_task(session, task_id), {
                 "taskId": cmp_row.id,
                 "outcome": "already_terminal",
+                "cancelState": "already_completed",
                 "previousStatus": prev_status,
                 "status": final_status,
             }
         outcome = "cancelled_immediately" if prev_status == "queued" else "cancelled_native"
+        local_token_present = TASK_CANCELLATION_REGISTRY.get(cmp_row.id) is not None
+        cancel_state = (
+            "stopped"
+            if (prev_status == "queued" or bool(reg_detail.get("revokedBeforeStart")))
+            else ("terminating" if local_token_present else "cancel_requested")
+        )
         return self.get_task(session, task_id), {
             "taskId": cmp_row.id,
             "outcome": outcome,
+            "cancelState": cancel_state,
+            "crossProcessSignalPersisted": True,
             "previousStatus": prev_status,
             "status": "cancelled",
             "revokedBeforeStart": bool(reg_detail.get("revokedBeforeStart", False)),

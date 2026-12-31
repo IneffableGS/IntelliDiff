@@ -195,6 +195,8 @@ def _execute_compare_job_files(
     llm_enabled: bool | None,
     out_json_path_str: str,
     progress_json_path_str: str,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> None:
     progress_path = Path(progress_json_path_str)
     progress_seq = 0
@@ -302,6 +304,8 @@ def _execute_compare_job_files(
         llm_assist_config=llm_cfg,
         llm_enabled=llm_enabled,
         progress_callback=_write_progress,
+        verification_mode=verification_mode,
+        document_profile=document_profile,
     )
     Path(out_json_path_str).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
@@ -322,6 +326,8 @@ def _compare_pdf_subprocess_entry(
     ocr_engine_preference: str = "",
     ai_gateway: Any = None,
     runtime_env: dict[str, str] | None = None,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> None:
     """One-shot isolated OS child process for interactive single-document PDF comparison."""
     from app.services.execution_governance import apply_worker_runtime_env
@@ -345,6 +351,8 @@ def _compare_pdf_subprocess_entry(
             llm_enabled=llm_enabled,
             out_json_path_str=out_json_path_str,
             progress_json_path_str=progress_json_path_str,
+            verification_mode=verification_mode,
+            document_profile=document_profile,
         )
     except BaseException as exc:  # noqa: BLE001
         try:
@@ -416,6 +424,8 @@ def _warm_compare_worker_loop(conn: Any, ai_gateway: Any = None) -> None:
                     llm_enabled=msg.get("llm_enabled"),
                     out_json_path_str=str(msg["out_json_path_str"]),
                     progress_json_path_str=str(msg["progress_json_path_str"]),
+                    verification_mode=msg.get("verification_mode"),
+                    document_profile=msg.get("document_profile"),
                 )
                 gc.collect()
                 conn.send({"ok": True, "rss_mb": _current_rss_mb()})
@@ -736,6 +746,31 @@ def _quick_estimate_pages(old_path: Path, new_path: Path) -> int:
     return pages
 
 
+def _is_cancelled_cross_process(db_engine: Any, task_id: str) -> bool:
+    """Check in-memory cancel registry first, then shared DB for cross-process cancellation."""
+    if _is_cancelled(task_id):
+        return True
+    if db_engine is None:
+        return False
+    try:
+        from sqlalchemy.orm import sessionmaker as _sm
+
+        with _sm(bind=db_engine, autoflush=False, autocommit=False)() as probe_sess:
+            row_vals = probe_sess.execute(
+                select(PdfCompareTaskRow.status, PdfCompareTaskRow.cancel_requested_at)
+                .where(PdfCompareTaskRow.id == task_id)
+            ).one_or_none()
+            if row_vals is not None:
+                st, req_at = row_vals
+                if str(st or "").strip().lower() == "cancelled" or req_at is not None:
+                    with _CANCEL_LOCK:
+                        _CANCELLED.add(task_id)
+                    return True
+    except Exception:
+        pass
+    return False
+
+
 def _run_compare_in_warm_worker(
     *,
     settings: Settings,
@@ -748,6 +783,9 @@ def _run_compare_in_warm_worker(
     document_type: str | None,
     llm_cfg: dict[str, Any] | None,
     llm_enabled: bool | None,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
+    db_engine: Any = None,
 ) -> dict[str, Any]:
     from app.services.execution_governance import (
         GLOBAL_RESOURCE_GOVERNOR,
@@ -822,6 +860,8 @@ def _run_compare_in_warm_worker(
                     "progress_json_path_str": str(progress_json_path),
                     "ocr_engine_preference": ocr_engine_pref,
                     "runtime_env": runtime_env,
+                    "verification_mode": verification_mode,
+                    "document_profile": document_profile,
                 }
             )
         except OSError:
@@ -831,6 +871,7 @@ def _run_compare_in_warm_worker(
             raise
 
         reply: dict[str, Any] | None = None
+        last_db_probe_mono = 0.0
         while True:
             if slot.conn.poll(0.25):
                 try:
@@ -838,10 +879,14 @@ def _run_compare_in_warm_worker(
                 except (EOFError, OSError):
                     reply = None
                 break
-            if _is_cancelled(task_id):
+            now_mono = time.monotonic()
+            db_cancelled = False
+            if db_engine is not None and (now_mono - last_db_probe_mono) >= 0.5:
+                last_db_probe_mono = now_mono
+                db_cancelled = _is_cancelled_cross_process(db_engine, task_id)
+            if _is_cancelled(task_id) or db_cancelled:
                 slot.kill_and_reset()
                 raise InterruptedError("任务已取消")
-            now_mono = time.monotonic()
             GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease)
             snap = _read_compare_progress_json(progress_json_path)
             if snap is not None:
@@ -935,6 +980,9 @@ def _run_compare_isolated(
     document_type: str | None,
     llm_cfg: dict[str, Any] | None,
     llm_enabled: bool | None,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
+    db_engine: Any = None,
 ) -> dict[str, Any]:
     if not _can_use_compare_subprocess(settings):
         return compare_pdf_bytes(
@@ -948,6 +996,8 @@ def _run_compare_isolated(
             include_core_checks=True,
             llm_assist_config=llm_cfg,
             llm_enabled=llm_enabled,
+            verification_mode=verification_mode,
+            document_profile=document_profile,
         )
 
     if bool(getattr(settings, "compare_worker_reuse", True)):
@@ -962,6 +1012,9 @@ def _run_compare_isolated(
             document_type=document_type,
             llm_cfg=llm_cfg,
             llm_enabled=llm_enabled,
+            verification_mode=verification_mode,
+            document_profile=document_profile,
+            db_engine=db_engine,
         )
 
     from app.services.execution_governance import (
@@ -1006,6 +1059,8 @@ def _run_compare_isolated(
             str(getattr(settings, "ocr_engine_preference", "") or "").strip(),
             model_scene.gateway_for_worker(),
             runtime_env,
+            verification_mode,
+            document_profile,
         ),
         daemon=True,
     )
@@ -1019,9 +1074,15 @@ def _run_compare_isolated(
     tracker.max_pages = est_pages
     try:
         proc.start()
+        last_db_probe_mono = 0.0
         while proc.is_alive():
             proc.join(timeout=0.25)
-            if _is_cancelled(task_id):
+            now_mono = time.monotonic()
+            db_cancelled = False
+            if db_engine is not None and (now_mono - last_db_probe_mono) >= 0.5:
+                last_db_probe_mono = now_mono
+                db_cancelled = _is_cancelled_cross_process(db_engine, task_id)
+            if _is_cancelled(task_id) or db_cancelled:
                 try:
                     terminate_process_tree(getattr(proc, "pid", None), grace_seconds=0.15)
                     proc.kill()
@@ -1029,7 +1090,6 @@ def _run_compare_isolated(
                     pass
                 proc.join(timeout=2.0)
                 raise InterruptedError("任务已取消")
-            now_mono = time.monotonic()
             GLOBAL_RESOURCE_GOVERNOR.renew_lease(lease)
             snap = _read_compare_progress_json(progress_json_path)
             if snap is not None:
@@ -1212,6 +1272,8 @@ def run_task(
     is_batch: bool = False,
     org_scope: str = "",
     operator: str = "",
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1272,6 +1334,8 @@ def run_task(
             document_type=document_type,
             llm_cfg=llm_cfg,
             llm_enabled=llm_enabled,
+            verification_mode=verification_mode,
+            document_profile=document_profile,
         )
         next_status = "succeeded"
         err_msg = ""
@@ -1462,6 +1526,8 @@ def _summary(row: PdfCompareTaskRow) -> dict:
         "diffCount": summary.get("diffCount") or 0,
         "highRiskCount": summary.get("highRiskCount") or 0,
         "reviewCount": summary.get("reviewCount") or 0,
+        "verificationMode": result.get("verificationMode") or result.get("requestedVerificationMode") or "tolerant",
+        "documentProfile": result.get("documentProfile") or result.get("requestedDocumentProfile") or "none",
     }
 
 
@@ -1538,7 +1604,7 @@ def _clear_cancelled(task_id: str) -> None:
 
 
 def _cleanup_task_temp_files(folder: Path | None) -> int:
-    if folder is None or not folder.is_dir():
+    if folder is None or not folder.is_dir() or not TASK_ID.match(folder.name):
         return 0
     cleaned = 0
     for name in ("_compare_result.tmp.json", "_compare_error.tmp.txt", "_compare_progress.tmp.json"):
@@ -1582,6 +1648,8 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
         queued_doc_type = (row.result_json or {}).get("requestedDocumentType")
         queued_llm_enabled = (row.result_json or {}).get("requestedLlmEnabled")
         queued_is_batch = bool((row.result_json or {}).get("requestedIsBatch", False))
+        queued_verification_mode = (row.result_json or {}).get("requestedVerificationMode")
+        queued_document_profile = (row.result_json or {}).get("requestedDocumentProfile")
         from app.services.workbench_settings import get_llm_assist_config
 
         llm_cfg = get_llm_assist_config(session, settings)
@@ -1612,6 +1680,9 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
             document_type=queued_doc_type,
             llm_cfg=llm_cfg,
             llm_enabled=queued_llm_enabled,
+            verification_mode=queued_verification_mode,
+            document_profile=queued_document_profile,
+            db_engine=engine,
         )
         next_status = "succeeded"
         err_msg = ""
@@ -1702,6 +1773,8 @@ def enqueue_task(
     is_batch: bool = False,
     org_scope: str = "",
     operator: str = "",
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1727,6 +1800,10 @@ def enqueue_task(
         "requestedDocumentType": document_type,
         "requestedLlmEnabled": llm_enabled,
         "requestedIsBatch": bool(is_batch),
+        "requestedVerificationMode": verification_mode,
+        "requestedDocumentProfile": document_profile,
+        "verificationMode": "strict" if str(verification_mode or "").strip().lower() == "strict" else "tolerant",
+        "documentProfile": (document_profile or "none"),
         **({"requestedOrgScope": org_scope.strip()} if org_scope and org_scope.strip() else {}),
         **({"requestedOperator": operator.strip()[:200]} if operator and operator.strip() else {}),
         "verdict": "无法判定",
@@ -1943,9 +2020,20 @@ def cancel_task_with_detail(
         if doc_ai_cancel.get("status") == "CANCEL_REQUESTED"
         else None
     )
+    cancel_state = (
+        "remote_still_running"
+        if doc_ai_cancel.get("status") == "CANCEL_REQUESTED"
+        else (
+            "already_completed"
+            if outcome == "already_terminal"
+            else ("stopped" if (outcome in {"cancelled_immediately", "already_cancelled"} or subprocess_terminated) else "cancel_requested")
+        )
+    )
     cancel_detail: dict[str, Any] = {
         "taskId": task_id,
         "outcome": outcome,
+        "cancelState": cancel_state,
+        "crossProcessSignalPersisted": True,
         "previousStatus": prev_status,
         "status": row.status,
         "revokedBeforeStart": revoked_before_start,

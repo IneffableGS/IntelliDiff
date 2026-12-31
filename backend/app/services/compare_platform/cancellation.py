@@ -29,6 +29,7 @@ from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 import threading
+import time
 from typing import Any, Callable
 
 from app.services.records import ApiError
@@ -64,14 +65,15 @@ def enforce_cancel_permission(
     task_owner: str | None,
     task_id: str,
 ) -> None:
-    """Enforce task-level cancel authorization beyond route-level RBAC.
+    """Enforce least-privilege task-level cancel authorization beyond route-level RBAC.
 
     Rules:
-    - `admin` role may cancel any task.
-    - Non-admin human users (e.g. `reviewer`) may cancel only tasks they initiated
-      (plus legacy rows created without owner provenance).
-    - Service accounts with route-level `compare:run` scope may cancel tasks they initiated
-      or legacy tasks, never another named user's task.
+    - `admin` human user may cancel any task (including legacy/unowned tasks).
+    - Non-admin human users (e.g. `reviewer`) may cancel ONLY tasks they explicitly initiated.
+    - Legacy / unowned tasks (`owner in _LEGACY_OR_SYSTEM_OWNERS`) are restricted strictly
+      to `admin` when an authenticated principal is present (Fail-Closed least privilege).
+    - Service accounts with route-level `compare:run` scope may cancel ONLY tasks they
+      explicitly initiated, never another user's or legacy/unowned tasks.
     - When RBAC middleware is explicitly disabled in isolated unit tests (`principal is None`
       and `rbac_enforced` is False), allow so legacy unit tests stay green.
     """
@@ -96,7 +98,11 @@ def enforce_cancel_permission(
     owner = str(task_owner or "").strip()
 
     if owner in _LEGACY_OR_SYSTEM_OWNERS:
-        return
+        raise ApiError(
+            403,
+            "forbidden",
+            f"无权取消历史或无归属任务 {task_id}：仅管理员可停止无发起人记录的任务",
+        )
     if actor_name and owner == actor_name:
         return
 
@@ -120,15 +126,49 @@ class TaskCancellationToken:
         self._cleanup_hooks: list[Callable[[], None]] = []
         self._temp_paths: list[Path] = []
         self._hooks_fired = False
+        self._db_cancel_probe: Callable[[], bool] | None = None
+        self._probe_interval_sec: float = 0.25
+        self._last_probe_mono: float = 0.0
         self.reason: str = ""
         self.cancelled_by: str = ""
         self.cancelled_at: str | None = None
 
+    def set_db_cancel_probe(
+        self,
+        probe: Callable[[], bool] | None,
+        *,
+        interval_sec: float = 0.25,
+    ) -> None:
+        """Attach a throttled shared-DB cancellation probe for cross-process cancel visibility."""
+        with self._lock:
+            self._db_cancel_probe = probe
+            self._probe_interval_sec = max(0.05, float(interval_sec))
+            self._last_probe_mono = 0.0
+
     def is_cancelled(self) -> bool:
-        return self._event.is_set()
+        if self._event.is_set():
+            return True
+        probe = self._db_cancel_probe
+        if probe is None:
+            return False
+        now_m = time.monotonic()
+        if (now_m - self._last_probe_mono) < self._probe_interval_sec:
+            return False
+        self._last_probe_mono = now_m
+        try:
+            if probe():
+                with self._lock:
+                    if not self._event.is_set():
+                        self._event.set()
+                        self.reason = self.reason or "cross_process_db_cancel"
+                        self.cancelled_at = self.cancelled_at or _utc_now_iso()
+                return True
+        except Exception:
+            pass
+        return False
 
     def check_cancelled(self, stage: str = "") -> None:
-        if self._event.is_set():
+        if self.is_cancelled():
             raise TaskCancelledError(
                 f"比对任务已取消（阶段：{stage}）" if stage else "比对任务已取消",
                 stage=stage,
@@ -251,6 +291,9 @@ class TaskCancellationToken:
 
 
 def _terminate_proc_best_effort(proc: Any) -> bool:
+    pid = getattr(proc, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        return False
     try:
         alive = bool(proc.is_alive())
     except Exception:
@@ -260,11 +303,13 @@ def _terminate_proc_best_effort(proc: Any) -> bool:
     try:
         from app.services.execution_governance import terminate_process_tree
 
-        terminate_process_tree(getattr(proc, "pid", None), grace_seconds=0.15)
+        terminate_process_tree(pid, grace_seconds=0.15)
     except Exception:
         pass
     try:
-        proc.kill()
+        if proc.is_alive():
+            proc.kill()
+        proc.join(timeout=1.0)
         return True
     except Exception:
         return False
