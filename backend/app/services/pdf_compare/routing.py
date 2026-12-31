@@ -25,6 +25,31 @@ class CompareMode(str, Enum):
     CORE_FIELDS_COMPARE = "CORE_FIELDS_COMPARE"
 
 
+class VerificationMode(str, Enum):
+    """Dual PDF verification strategy isolated from CompareMode execution budgets."""
+
+    TOLERANT = "tolerant"
+    STRICT = "strict"
+
+
+def normalize_verification_mode(
+    raw: str | VerificationMode | None = None,
+    *,
+    compare_mode: str | CompareMode | None = None,
+) -> VerificationMode:
+    if isinstance(raw, VerificationMode):
+        return raw
+    candidate = (raw if raw is not None else os.environ.get("PDF_VERIFICATION_MODE") or "").strip().lower()
+    if candidate in {"strict", "strict_pdf", "strict_contract", "print_quality"}:
+        return VerificationMode.STRICT
+    if candidate in {"tolerant", "default", "compatible", "legacy"}:
+        return VerificationMode.TOLERANT
+    # Also accept compare_mode="strict" if passed by callers using unified config
+    if isinstance(compare_mode, str) and compare_mode.strip().lower() == "strict":
+        return VerificationMode.STRICT
+    return VerificationMode.TOLERANT
+
+
 _CORE_POLICY_KEYWORDS_RE = re.compile(
     r"保单号|合同号|印刷号|投保单号|投保人|被保险人|险种|主险|附加险|保险金额|基本保额|"
     r"保险费|期交保费|首期保费|交费方式|交费年期|交费期间|缴费年期|保险期间|生效日|"

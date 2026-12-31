@@ -197,6 +197,11 @@ def _clauses_from_block(block_text: str, spans: list[dict[str, Any]], block_bbox
                 bool(int(span.get("flags") or 0) & 16) or "bold" in str(span.get("font") or "").lower()
                 for span in non_ws
             )
+            has_italic = any(
+                bool(int(span.get("flags") or 0) & 2)
+                or any(tok in str(span.get("font") or "").lower() for tok in ("italic", "oblique"))
+                for span in non_ws
+            )
             entry: dict[str, Any] = {
                 "text": raw,
                 "norm": norm_val,
@@ -208,6 +213,7 @@ def _clauses_from_block(block_text: str, spans: list[dict[str, Any]], block_bbox
                 "sizeMax": max(sizes) if sizes else 0,
                 "colors": colors,
                 "bold": has_bold,
+                "italic": has_italic,
             }
             if pua_mappings:
                 entry["puaMappings"] = pua_mappings
@@ -1083,6 +1089,45 @@ def _merge_wrapped_prose_blocks(
     return merged_out
 
 
+def _extract_page_boxes(page: pymupdf.Page, doc: pymupdf.Document | None) -> dict[str, Any]:
+    """Extract PDF page box hierarchy (MediaBox/CropBox + optional Trim/Bleed/ArtBox + /UserUnit)."""
+    def _rect_list(r: Any) -> list[float] | None:
+        if r is None:
+            return None
+        try:
+            return [round(float(r.x0), 2), round(float(r.y0), 2), round(float(r.x1), 2), round(float(r.y1), 2)]
+        except Exception:
+            return None
+
+    user_unit = 1.0
+    explicit_trim = False
+    explicit_bleed = False
+    explicit_art = False
+    if doc is not None:
+        try:
+            pxref = int(page.xref or 0)
+            if pxref > 0:
+                uu_type, uu_val = doc.xref_get_key(pxref, "UserUnit")
+                if uu_type not in {"null", ""} and uu_val:
+                    parsed_uu = float(uu_val)
+                    if parsed_uu > 0.0:
+                        user_unit = round(parsed_uu, 6)
+                explicit_trim = doc.xref_get_key(pxref, "TrimBox")[0] not in {"null", ""}
+                explicit_bleed = doc.xref_get_key(pxref, "BleedBox")[0] not in {"null", ""}
+                explicit_art = doc.xref_get_key(pxref, "ArtBox")[0] not in {"null", ""}
+        except Exception:
+            pass
+    return {
+        "mediabox": _rect_list(getattr(page, "mediabox", None)),
+        "cropbox": _rect_list(getattr(page, "cropbox", None)),
+        "trimbox": _rect_list(getattr(page, "trimbox", None)) if explicit_trim else None,
+        "bleedbox": _rect_list(getattr(page, "bleedbox", None)) if explicit_bleed else None,
+        "artbox": _rect_list(getattr(page, "artbox", None)) if explicit_art else None,
+        "userUnit": user_unit,
+        "effectiveRotation": int(page.rotation or 0) % 360,
+    }
+
+
 def extract_page(
     page: pymupdf.Page,
     page_number: int,
@@ -1133,6 +1178,7 @@ def extract_page(
     rect = page.rect
     page_width = round(float(rect.width), 2)
     page_height = round(float(rect.height), 2)
+    page_boxes = _extract_page_boxes(page, doc)
 
     raw_blocks = list(text_dict.get("blocks") or [])
     blocks: list[dict[str, Any]] = []
@@ -1340,6 +1386,7 @@ def extract_page(
         "width": page_width,
         "height": page_height,
         "rotation": int(page.rotation or 0),
+        "pageBoxes": page_boxes,
         "charCount": char_count,
         "imageCount": image_count,
         "drawingCount": drawing_count,
@@ -1566,6 +1613,7 @@ def extract_identical_fast(
                 "width": round(float(rect.width), 2),
                 "height": round(float(rect.height), 2),
                 "rotation": int(page.rotation or 0),
+                "pageBoxes": _extract_page_boxes(page, doc),
                 "charCount": 0 if garbled_native else char_count,
                 "imageCount": image_count,
                 "drawingCount": 0,

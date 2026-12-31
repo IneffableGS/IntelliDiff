@@ -647,6 +647,211 @@ def _compare_1bit_packed_arrays_to_pdf_boxes(
     return changed_strips, _merge_rects(boxes, gap=10.0)
 
 
+def compare_imagemask_open_docs(
+    d_old: Any,
+    d_new: Any,
+    *,
+    old_page_no: int,
+    new_page_no: int,
+    min_mask_coverage: float = 0.45,
+) -> ImageMaskComparisonResult:
+    """Compare two pages on already-open PyMuPDF documents using native 1-bit ImageMask fast path.
+
+    Zero document re-open overhead; shares 100% of visible-semantics equivalence gates with
+    `compare_imagemask_page_pair`.
+    """
+    t0 = time.monotonic()
+    o_idx, n_idx = int(old_page_no) - 1, int(new_page_no) - 1
+    if o_idx < 0 or o_idx >= d_old.page_count or n_idx < 0 or n_idx >= d_new.page_count:
+        raise ValueError(f"页码越界：old={old_page_no}/{d_old.page_count}, new={new_page_no}/{d_new.page_count}")
+    p_old = d_old.load_page(o_idx)
+    p_new = d_new.load_page(n_idx)
+
+    r_o, r_n = p_old.rect, p_new.rect
+    pw, ph = float(r_o.width), float(r_o.height)
+    page_area = max(1.0, pw * ph)
+
+    def _fallback(reasons: list[str], old_m: list[ImageMaskObjectSpec] | None = None, new_m: list[ImageMaskObjectSpec] | None = None) -> ImageMaskComparisonResult:
+        return ImageMaskComparisonResult(
+            eligible=False,
+            fallback_to_visible_render=True,
+            fallback_reasons=tuple(dict.fromkeys(reasons)),
+            comparison_mode="FALLBACK_VISIBLE_RENDER",
+            exact_match=False,
+            native_resolution_dpi=0.0,
+            masks_compared=0,
+            shared_backgrounds_reused=0,
+            changed_pixel_strips=0,
+            diff_bboxes_pdf=[],
+            native_overlay_diff_bboxes_pdf=[],
+            page_width_pt=pw,
+            page_height_pt=ph,
+            old_mask_fingerprints=[m.to_dict() for m in (old_m or [])],
+            new_mask_fingerprints=[m.to_dict() for m in (new_m or [])],
+            elapsed_ms=(time.monotonic() - t0) * 1000.0,
+            estimated_rgb_bytes_avoided=0,
+        )
+
+    # 1. Geometry, CropBox & rotation equivalence
+    geom_reasons: list[str] = []
+    if abs(r_o.width - r_n.width) > 0.5 or abs(r_o.height - r_n.height) > 0.5:
+        geom_reasons.append("page_size_mismatch")
+    if int(p_old.rotation or 0) != int(p_new.rotation or 0):
+        geom_reasons.append("page_rotation_mismatch")
+    if int(p_old.rotation or 0) != 0:
+        geom_reasons.append("non_zero_page_rotation")
+    cb_o, cb_n = p_old.cropbox, p_new.cropbox
+    if any(abs(a - b) > 0.5 for a, b in zip((cb_o.x0, cb_o.y0, cb_o.x1, cb_o.y1), (cb_n.x0, cb_n.y0, cb_n.x1, cb_n.y1))):
+        geom_reasons.append("cropbox_mismatch")
+    if geom_reasons:
+        return _fallback(geom_reasons)
+
+    old_masks, old_bgs, old_texts, old_draws, old_layer_sig, old_unsafe = _inspect_page_layers(d_old, p_old)
+    new_masks, new_bgs, new_texts, new_draws, new_layer_sig, new_unsafe = _inspect_page_layers(d_new, p_new)
+
+    reasons: list[str] = []
+    reasons.extend(f"old:{r}" for r in old_unsafe)
+    reasons.extend(f"new:{r}" for r in new_unsafe)
+
+    if not old_masks or not new_masks:
+        reasons.append("no_1bit_imagemask_on_page")
+        return _fallback(reasons, old_masks, new_masks)
+    if len(old_masks) != len(new_masks):
+        reasons.append(f"imagemask_count_mismatch:{len(old_masks)}!={len(new_masks)}")
+        return _fallback(reasons, old_masks, new_masks)
+
+    # Require at least one major 1-bit body mask (e.g. 600 DPI rasterized clauses)
+    max_cov = max(_bbox_area(m.bbox_pdf) / page_area for m in old_masks)
+    if max_cov < min_mask_coverage:
+        reasons.append(f"imagemask_coverage_below_threshold:{max_cov:.2f}")
+        return _fallback(reasons, old_masks, new_masks)
+
+    # GATE-V31-01 Case #10: Verify identical layer/image draw order (z-order) across pages
+    if old_layer_sig != new_layer_sig:
+        reasons.append("layer_or_xobject_draw_order_changed_require_visible_render")
+        return _fallback(reasons, old_masks, new_masks)
+
+    # 2. Verify non-mask background XObjects (shared stationery) are bit-exact identical
+    if len(old_bgs) != len(new_bgs):
+        reasons.append(f"background_xobject_count_mismatch:{len(old_bgs)}!={len(new_bgs)}")
+        return _fallback(reasons, old_masks, new_masks)
+    for bo, bn in zip(old_bgs, new_bgs):
+        if (
+            bo.raw_stream_sha256 != bn.raw_stream_sha256
+            or not bo.raw_stream_sha256
+            or bo.colorspace != bn.colorspace
+            or bo.bpc != bn.bpc
+            or bo.decode != bn.decode
+            or bo.filter_spec != bn.filter_spec
+            or bo.decode_parms_spec != bn.decode_parms_spec
+            or bo.paint_state_fingerprint != bn.paint_state_fingerprint
+            or bo.has_smask != bn.has_smask
+            or bo.has_clipping_before_do != bn.has_clipping_before_do
+            or bo.has_extgstate_before_do != bn.has_extgstate_before_do
+            or bo.transform != bn.transform
+            or any(abs(bo.bbox_pdf[k] - bn.bbox_pdf[k]) > 0.5 for k in range(4))
+        ):
+            reasons.append("background_xobject_changed_require_visible_render")
+            return _fallback(reasons, old_masks, new_masks)
+
+    # 3. Verify vector drawings & native text overlays (must not hide differences!)
+    if old_draws != new_draws:
+        reasons.append("vector_drawings_changed_require_visible_render")
+        return _fallback(reasons, old_masks, new_masks)
+
+    native_diff_boxes: list[tuple[float, float, float, float]] = []
+    if old_texts != new_texts:
+        # Record every differing native text span bbox explicitly (e.g., page number chrome or header diff!)
+        set_o, set_n = set(old_texts), set(new_texts)
+        for _txt, bb, _sty in (set_o - set_n) | (set_n - set_o):
+            native_diff_boxes.append(bb)
+        native_diff_boxes = _merge_rects(native_diff_boxes, gap=6.0)
+
+    # 4. Verify each 1-bit mask pair's placement, dimensions & paint semantics
+    for mo, mn in zip(old_masks, new_masks):
+        if mo.width_px != mn.width_px or mo.height_px != mn.height_px:
+            reasons.append(f"imagemask_dimensions_mismatch:{mo.width_px}x{mo.height_px}!={mn.width_px}x{mn.height_px}")
+        if any(abs(mo.bbox_pdf[k] - mn.bbox_pdf[k]) > 0.5 for k in range(4)):
+            reasons.append("imagemask_placement_bbox_shifted")
+        if mo.transform != mn.transform:
+            reasons.append("imagemask_ctm_mismatch")
+        if mo.paint_state_fingerprint != mn.paint_state_fingerprint:
+            reasons.append("imagemask_paint_color_or_state_changed")
+
+    if reasons:
+        return _fallback(reasons, old_masks, new_masks)
+
+    # 5. Execute native 1-bit comparison (Stage 0 stream fast-path -> Stage 1 packed 1-bit strip XOR)
+    all_mask_diffs: list[tuple[float, float, float, float]] = []
+    total_changed_strips = 0
+    rgb_bytes_avoided = 0
+    stream_all_identical = True
+    native_dpis: list[float] = []
+
+    for mo, mn in zip(old_masks, new_masks):
+        rgb_bytes_avoided += int(mo.width_px) * int(mo.height_px) * 3 * 2
+        bw = max(1.0, mo.bbox_pdf[2] - mo.bbox_pdf[0])
+        bh = max(1.0, mo.bbox_pdf[3] - mo.bbox_pdf[1])
+        native_dpis.append(min(mo.width_px / (bw / 72.0), mo.height_px / (bh / 72.0)))
+
+        # Stage 0: Bit-exact compressed stream + identical Filter/DecodeParms/Decode -> ZERO decompression!
+        if (
+            mo.raw_stream_sha256
+            and mo.raw_stream_sha256 == mn.raw_stream_sha256
+            and mo.filter_spec == mn.filter_spec
+            and mo.decode_parms_spec == mn.decode_parms_spec
+            and mo.decode == mn.decode
+        ):
+            continue
+
+        stream_all_identical = False
+        arr_o = _decode_1bit_packed_rows(d_old, mo)
+        arr_n = _decode_1bit_packed_rows(d_new, mn)
+        if arr_o is None or arr_n is None:
+            return _fallback(["imagemask_1bit_decode_unsupported_fallback"], old_masks, new_masks)
+
+        c_strips, m_boxes = _compare_1bit_packed_arrays_to_pdf_boxes(
+            arr_o,
+            arr_n,
+            width_px=mo.width_px,
+            height_px=mo.height_px,
+            bbox_pdf=mo.bbox_pdf,
+        )
+        total_changed_strips += c_strips
+        all_mask_diffs.extend(m_boxes)
+
+    merged_mask_diffs = _merge_rects(all_mask_diffs, gap=10.0)
+    combined_diffs = _merge_rects(merged_mask_diffs + native_diff_boxes, gap=10.0)
+    exact_page_match = (len(combined_diffs) == 0)
+
+    if exact_page_match and stream_all_identical:
+        comp_mode = "NATIVE_1BIT_STREAM_EXACT"
+    elif exact_page_match:
+        comp_mode = "NATIVE_1BIT_BITMAP_EXACT"
+    else:
+        comp_mode = "NATIVE_1BIT_BITMAP_DIFF"
+
+    return ImageMaskComparisonResult(
+        eligible=True,
+        fallback_to_visible_render=False,
+        fallback_reasons=(),
+        comparison_mode=comp_mode,
+        exact_match=exact_page_match,
+        native_resolution_dpi=min(native_dpis) if native_dpis else 0.0,
+        masks_compared=len(old_masks),
+        shared_backgrounds_reused=len(old_bgs),
+        changed_pixel_strips=total_changed_strips,
+        diff_bboxes_pdf=combined_diffs,
+        native_overlay_diff_bboxes_pdf=native_diff_boxes,
+        page_width_pt=pw,
+        page_height_pt=ph,
+        old_mask_fingerprints=[m.to_dict() for m in old_masks],
+        new_mask_fingerprints=[m.to_dict() for m in new_masks],
+        elapsed_ms=(time.monotonic() - t0) * 1000.0,
+        estimated_rgb_bytes_avoided=rgb_bytes_avoided,
+    )
+
+
 def compare_imagemask_page_pair(
     old_pdf: str | Path,
     new_pdf: str | Path,
@@ -662,198 +867,15 @@ def compare_imagemask_page_pair(
     """
     import pymupdf
 
-    t0 = time.monotonic()
     d_old = pymupdf.open(str(old_pdf))
     d_new = pymupdf.open(str(new_pdf))
     try:
-        o_idx, n_idx = int(old_page_no) - 1, int(new_page_no) - 1
-        if o_idx < 0 or o_idx >= d_old.page_count or n_idx < 0 or n_idx >= d_new.page_count:
-            raise ValueError(f"页码越界：old={old_page_no}/{d_old.page_count}, new={new_page_no}/{d_new.page_count}")
-        p_old = d_old.load_page(o_idx)
-        p_new = d_new.load_page(n_idx)
-
-        r_o, r_n = p_old.rect, p_new.rect
-        pw, ph = float(r_o.width), float(r_o.height)
-        page_area = max(1.0, pw * ph)
-
-        def _fallback(reasons: list[str], old_m: list[ImageMaskObjectSpec] | None = None, new_m: list[ImageMaskObjectSpec] | None = None) -> ImageMaskComparisonResult:
-            return ImageMaskComparisonResult(
-                eligible=False,
-                fallback_to_visible_render=True,
-                fallback_reasons=tuple(dict.fromkeys(reasons)),
-                comparison_mode="FALLBACK_VISIBLE_RENDER",
-                exact_match=False,
-                native_resolution_dpi=0.0,
-                masks_compared=0,
-                shared_backgrounds_reused=0,
-                changed_pixel_strips=0,
-                diff_bboxes_pdf=[],
-                native_overlay_diff_bboxes_pdf=[],
-                page_width_pt=pw,
-                page_height_pt=ph,
-                old_mask_fingerprints=[m.to_dict() for m in (old_m or [])],
-                new_mask_fingerprints=[m.to_dict() for m in (new_m or [])],
-                elapsed_ms=(time.monotonic() - t0) * 1000.0,
-                estimated_rgb_bytes_avoided=0,
-            )
-
-        # 1. Geometry, CropBox & rotation equivalence
-        geom_reasons: list[str] = []
-        if abs(r_o.width - r_n.width) > 0.5 or abs(r_o.height - r_n.height) > 0.5:
-            geom_reasons.append("page_size_mismatch")
-        if int(p_old.rotation or 0) != int(p_new.rotation or 0):
-            geom_reasons.append("page_rotation_mismatch")
-        if int(p_old.rotation or 0) != 0:
-            geom_reasons.append("non_zero_page_rotation")
-        cb_o, cb_n = p_old.cropbox, p_new.cropbox
-        if any(abs(a - b) > 0.5 for a, b in zip((cb_o.x0, cb_o.y0, cb_o.x1, cb_o.y1), (cb_n.x0, cb_n.y0, cb_n.x1, cb_n.y1))):
-            geom_reasons.append("cropbox_mismatch")
-        if geom_reasons:
-            return _fallback(geom_reasons)
-
-        old_masks, old_bgs, old_texts, old_draws, old_layer_sig, old_unsafe = _inspect_page_layers(d_old, p_old)
-        new_masks, new_bgs, new_texts, new_draws, new_layer_sig, new_unsafe = _inspect_page_layers(d_new, p_new)
-
-        reasons: list[str] = []
-        reasons.extend(f"old:{r}" for r in old_unsafe)
-        reasons.extend(f"new:{r}" for r in new_unsafe)
-
-        if not old_masks or not new_masks:
-            reasons.append("no_1bit_imagemask_on_page")
-            return _fallback(reasons, old_masks, new_masks)
-        if len(old_masks) != len(new_masks):
-            reasons.append(f"imagemask_count_mismatch:{len(old_masks)}!={len(new_masks)}")
-            return _fallback(reasons, old_masks, new_masks)
-
-        # Require at least one major 1-bit body mask (e.g. 600 DPI rasterized clauses)
-        max_cov = max(_bbox_area(m.bbox_pdf) / page_area for m in old_masks)
-        if max_cov < min_mask_coverage:
-            reasons.append(f"imagemask_coverage_below_threshold:{max_cov:.2f}")
-            return _fallback(reasons, old_masks, new_masks)
-
-        # GATE-V31-01 Case #10: Verify identical layer/image draw order (z-order) across pages
-        if old_layer_sig != new_layer_sig:
-            reasons.append("layer_or_xobject_draw_order_changed_require_visible_render")
-            return _fallback(reasons, old_masks, new_masks)
-
-        # 2. Verify non-mask background XObjects (shared stationery) are bit-exact identical
-        if len(old_bgs) != len(new_bgs):
-            reasons.append(f"background_xobject_count_mismatch:{len(old_bgs)}!={len(new_bgs)}")
-            return _fallback(reasons, old_masks, new_masks)
-        for bo, bn in zip(old_bgs, new_bgs):
-            if (
-                bo.raw_stream_sha256 != bn.raw_stream_sha256
-                or not bo.raw_stream_sha256
-                or bo.colorspace != bn.colorspace
-                or bo.bpc != bn.bpc
-                or bo.decode != bn.decode
-                or bo.filter_spec != bn.filter_spec
-                or bo.decode_parms_spec != bn.decode_parms_spec
-                or bo.paint_state_fingerprint != bn.paint_state_fingerprint
-                or bo.has_smask != bn.has_smask
-                or bo.has_clipping_before_do != bn.has_clipping_before_do
-                or bo.has_extgstate_before_do != bn.has_extgstate_before_do
-                or bo.transform != bn.transform
-                or any(abs(bo.bbox_pdf[k] - bn.bbox_pdf[k]) > 0.5 for k in range(4))
-            ):
-                reasons.append("background_xobject_changed_require_visible_render")
-                return _fallback(reasons, old_masks, new_masks)
-
-        # 3. Verify vector drawings & native text overlays (must not hide differences!)
-        if old_draws != new_draws:
-            reasons.append("vector_drawings_changed_require_visible_render")
-            return _fallback(reasons, old_masks, new_masks)
-
-        native_diff_boxes: list[tuple[float, float, float, float]] = []
-        if old_texts != new_texts:
-            # Record every differing native text span bbox explicitly (e.g., page number chrome or header diff!)
-            set_o, set_n = set(old_texts), set(new_texts)
-            for _txt, bb, _sty in (set_o - set_n) | (set_n - set_o):
-                native_diff_boxes.append(bb)
-            native_diff_boxes = _merge_rects(native_diff_boxes, gap=6.0)
-
-        # 4. Verify each 1-bit mask pair's placement, dimensions & paint semantics
-        for mo, mn in zip(old_masks, new_masks):
-            if mo.width_px != mn.width_px or mo.height_px != mn.height_px:
-                reasons.append(f"imagemask_dimensions_mismatch:{mo.width_px}x{mo.height_px}!={mn.width_px}x{mn.height_px}")
-            if any(abs(mo.bbox_pdf[k] - mn.bbox_pdf[k]) > 0.5 for k in range(4)):
-                reasons.append("imagemask_placement_bbox_shifted")
-            if mo.transform != mn.transform:
-                reasons.append("imagemask_ctm_mismatch")
-            if mo.paint_state_fingerprint != mn.paint_state_fingerprint:
-                reasons.append("imagemask_paint_color_or_state_changed")
-
-        if reasons:
-            return _fallback(reasons, old_masks, new_masks)
-
-        # 5. Execute native 1-bit comparison (Stage 0 stream fast-path -> Stage 1 packed 1-bit strip XOR)
-        all_mask_diffs: list[tuple[float, float, float, float]] = []
-        total_changed_strips = 0
-        rgb_bytes_avoided = 0
-        stream_all_identical = True
-        native_dpis: list[float] = []
-
-        for mo, mn in zip(old_masks, new_masks):
-            rgb_bytes_avoided += int(mo.width_px) * int(mo.height_px) * 3 * 2
-            bw = max(1.0, mo.bbox_pdf[2] - mo.bbox_pdf[0])
-            bh = max(1.0, mo.bbox_pdf[3] - mo.bbox_pdf[1])
-            native_dpis.append(min(mo.width_px / (bw / 72.0), mo.height_px / (bh / 72.0)))
-
-            # Stage 0: Bit-exact compressed stream + identical Filter/DecodeParms/Decode -> ZERO decompression!
-            if (
-                mo.raw_stream_sha256
-                and mo.raw_stream_sha256 == mn.raw_stream_sha256
-                and mo.filter_spec == mn.filter_spec
-                and mo.decode_parms_spec == mn.decode_parms_spec
-                and mo.decode == mn.decode
-            ):
-                continue
-
-            stream_all_identical = False
-            arr_o = _decode_1bit_packed_rows(d_old, mo)
-            arr_n = _decode_1bit_packed_rows(d_new, mn)
-            if arr_o is None or arr_n is None:
-                return _fallback(["imagemask_1bit_decode_unsupported_fallback"], old_masks, new_masks)
-
-            c_strips, m_boxes = _compare_1bit_packed_arrays_to_pdf_boxes(
-                arr_o,
-                arr_n,
-                width_px=mo.width_px,
-                height_px=mo.height_px,
-                bbox_pdf=mo.bbox_pdf,
-            )
-            total_changed_strips += c_strips
-            all_mask_diffs.extend(m_boxes)
-
-        merged_mask_diffs = _merge_rects(all_mask_diffs, gap=10.0)
-        combined_diffs = _merge_rects(merged_mask_diffs + native_diff_boxes, gap=10.0)
-        exact_page_match = (len(combined_diffs) == 0)
-
-        if exact_page_match and stream_all_identical:
-            comp_mode = "NATIVE_1BIT_STREAM_EXACT"
-        elif exact_page_match:
-            comp_mode = "NATIVE_1BIT_BITMAP_EXACT"
-        else:
-            comp_mode = "NATIVE_1BIT_BITMAP_DIFF"
-
-        return ImageMaskComparisonResult(
-            eligible=True,
-            fallback_to_visible_render=False,
-            fallback_reasons=(),
-            comparison_mode=comp_mode,
-            exact_match=exact_page_match,
-            native_resolution_dpi=min(native_dpis) if native_dpis else 0.0,
-            masks_compared=len(old_masks),
-            shared_backgrounds_reused=len(old_bgs),
-            changed_pixel_strips=total_changed_strips,
-            diff_bboxes_pdf=combined_diffs,
-            native_overlay_diff_bboxes_pdf=native_diff_boxes,
-            page_width_pt=pw,
-            page_height_pt=ph,
-            old_mask_fingerprints=[m.to_dict() for m in old_masks],
-            new_mask_fingerprints=[m.to_dict() for m in new_masks],
-            elapsed_ms=(time.monotonic() - t0) * 1000.0,
-            estimated_rgb_bytes_avoided=rgb_bytes_avoided,
+        return compare_imagemask_open_docs(
+            d_old,
+            d_new,
+            old_page_no=old_page_no,
+            new_page_no=new_page_no,
+            min_mask_coverage=min_mask_coverage,
         )
     finally:
         d_old.close()

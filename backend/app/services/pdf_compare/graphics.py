@@ -145,11 +145,19 @@ def _evaluate_thumb_pair(l_arr: np.ndarray, r_arr: np.ndarray, *, max_mad: float
     return _thumb_ssim(l_arr, r_arr) >= min_ssim
 
 
-def _images_perceptually_similar(left_item: dict[str, Any], right_item: dict[str, Any]) -> bool:
+def _images_perceptually_similar(
+    left_item: dict[str, Any],
+    right_item: dict[str, Any],
+    *,
+    strict_mode: bool = False,
+) -> bool:
     l_sha = left_item.get("sha256") or ""
     r_sha = right_item.get("sha256") or ""
     if l_sha and l_sha == r_sha:
         return True
+    # Strict mode NEVER trusts 128-256px thumbnail / dHash / SSIM approximation as proof of equality
+    if strict_mode:
+        return False
     # P0-4 Fail-Closed：两侧均无有效像素哈希时严禁静默判等
     if not l_sha and not r_sha:
         return False
@@ -2023,6 +2031,7 @@ def diff_graphics_with_audit(
     *,
     old_session: Any = None,
     new_session: Any = None,
+    strict_mode: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run rendering-aware graphic/vector/stamp/image diffing and return honest capability receipts."""
     old_map = {int(page["pageNumber"]): page for page in old_pages}
@@ -2055,10 +2064,10 @@ def diff_graphics_with_audit(
             new_page = new_map[pair["newPage"]]
             stamp_inspected_old.add(int(pair["oldPage"]))
             stamp_inspected_new.add(int(pair["newPage"]))
-            bands = compute_page_anchor_bands(old_page, new_page)
+            bands = None if strict_mode else compute_page_anchor_bands(old_page, new_page)
             diffs.extend(_diff_group_vector_occlusions([old_page], [new_page]))
             diffs.extend(_diff_page_drawings(old_page, new_page, anchor_bands=bands))
-            diffs.extend(_diff_page_images(old_page, new_page, anchor_bands=bands))
+            diffs.extend(_diff_page_images(old_page, new_page, anchor_bands=bands, strict_mode=strict_mode))
             checkbox_diffs, _, _ = _diff_vector_checkboxes(old_page, new_page)
             diffs.extend(checkbox_diffs)
             diffs.extend(_diff_page_stamps(old_page, new_page))
@@ -2567,6 +2576,7 @@ def _diff_page_images(
     new_page: dict[str, Any],
     *,
     anchor_bands: list[dict[str, float]] | None = None,
+    strict_mode: bool = False,
 ) -> list[dict[str, Any]]:
     raw_left = list(old_page.get("images") or [])
     raw_right = list(new_page.get("images") or [])
@@ -2636,7 +2646,7 @@ def _diff_page_images(
             if j in shifted_right:
                 continue
             r_item = right[j]
-            if not _images_perceptually_similar(l_item, r_item):
+            if not _images_perceptually_similar(l_item, r_item, strict_mode=strict_mode):
                 continue
             rb = r_item["bbox"]
             x_overlap = min(lb[2], rb[2]) - max(lb[0], rb[0])
@@ -2776,7 +2786,41 @@ def _diff_page_images(
                 )
             )
             continue
-        if _images_perceptually_similar(left_item, right_item):
+        if _images_perceptually_similar(left_item, right_item, strict_mode=strict_mode):
+            if strict_mode:
+                lb = left_item.get("bbox")
+                rb = right_item.get("bbox")
+                if lb and rb and len(lb) >= 4 and len(rb) >= 4:
+                    dx_i = abs(float(rb[0]) - float(lb[0]))
+                    dy_i = abs(float(rb[1]) - float(lb[1]))
+                    dw_i = abs((float(rb[2]) - float(rb[0])) - (float(lb[2]) - float(lb[0])))
+                    dh_i = abs((float(rb[3]) - float(rb[1])) - (float(lb[3]) - float(lb[1])))
+                    if max(dx_i, dy_i, dw_i, dh_i) > 1.5:
+                        diffs.append(
+                            _make(
+                                "layout",
+                                "medium",
+                                0.94,
+                                True,
+                                old_page["pageNumber"],
+                                new_page["pageNumber"],
+                                f"图片 {left_item.get('width')}x{left_item.get('height')}",
+                                f"严格模式图片位置/尺寸变化 dx={round(dx_i, 2)}pt dy={round(dy_i, 2)}pt dw={round(dw_i, 2)}pt dh={round(dh_i, 2)}pt",
+                                lb,
+                                rb,
+                                old_size,
+                                new_size,
+                                "pymupdf-image",
+                                {
+                                    "kind": "image_shift",
+                                    "strictMode": True,
+                                    "dx": round(float(rb[0]) - float(lb[0]), 2),
+                                    "dy": round(float(rb[1]) - float(lb[1]), 2),
+                                    "dw": round(dw_i, 2),
+                                    "dh": round(dh_i, 2),
+                                },
+                            )
+                        )
             continue
         # Large embedded image (>=45% page area: full-page cover, background paper, scan, or
         # flattened vs layered foreground): NEVER emit a full-page red SHA256 diff directly.
