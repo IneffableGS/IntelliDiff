@@ -108,14 +108,19 @@ def test_profiler_zero_pii_and_accurate_region_classification(tmp_path: Path) ->
     assert profile.page_count == 3
     assert profile.integrity_status == "VALID"
     assert profile.baseline_role == "template_profile_reference"
-    assert 1 in profile.redaction_mask_pages
+    # V3.1 Section 3.2: human blue-paint redaction is NOT a product feature; generic opaque occlusion IS detected!
+    assert profile.redaction_mask_pages == []
+    assert profile.template_reuse_potential["isHeuristic"] is True
+    assert profile.template_reuse_potential["metricKind"] == "HEURISTIC_STRUCTURAL_INDEX"
 
-    # Page 1: blue mask detected WITH textUnderBlueMaskCount > 0, plus red seal detected -> L1_VISUAL
+    # Page 1: generic opaque vector-over-text occlusion flagged as hidden_or_anomalous_text (NOT blue-mask feature!)
     p1 = profile.pages[0]
-    assert p1.visual_signals["blueRedactionMaskDetected"] is True
-    assert p1.visual_signals["textUnderBlueMaskCount"] >= 1
+    assert p1.visual_signals["blueRedactionMaskDetected"] is False
+    assert p1.visual_signals["occludedTextDetected"] is True
+    assert p1.visual_signals["occludedTextCount"] >= 1
     assert p1.visual_signals["redSealDetected"] is True
-    assert any(r.region_type == "redaction_mask_overlay" and r.recommended_route == "MANUAL_REVIEW" for r in p1.regions)
+    assert not any(r.region_type == "redaction_mask_overlay" for r in p1.regions)
+    assert any(r.region_type == "hidden_or_anomalous_text" for r in p1.regions)
     assert any(r.region_type == "seal_or_stamp" and r.recommended_route == "L1_VISUAL" for r in p1.regions)
 
     # Page 2: native table with healthy text routes to L1_NATIVE

@@ -405,6 +405,8 @@ export interface DocumentProfilePageSummary {
   };
   visualSignals: {
     redSealCount: number;
+    occludedTextDetected?: boolean;
+    occludedTextCount?: number;
     blueRedactionMaskCount: number;
     textUnderBlueMaskCount: number;
   };
@@ -525,5 +527,21 @@ export interface DocumentAIOverlayPayload {
   results: DocumentAIResultItem[];
   telemetry?: DocumentAIJobTelemetry;
   evidenceFusion?: DocumentAIEvidenceFusion;
+  visualPrescreenSummary?: {
+    pagesScreened: number;
+    exactMatchShortCircuits: number;
+    imagemaskFastPages: number;
+    diffPagesDetected: number;
+    c1CacheHits: number;
+  } | null;
+  templateMatchSummary?: {
+    templateId: string;
+    templateVersion: string;
+    matchStatus: string;
+    matchScore: number;
+    fallbackToDynamic: boolean;
+    c0CacheHit: boolean;
+    documentDriftFlags: string[];
+  } | null;
   job?: DocumentAIJobState;
 }

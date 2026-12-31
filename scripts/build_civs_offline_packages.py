@@ -369,6 +369,12 @@ def _run_release_quality_gate(src_root: pathlib.Path, *, skip_build: bool, full_
             "tests/test_document_ai_perf_v2.py",
             "tests/test_document_ai_intranet_cli.py",
             "tests/test_document_ai_audit_remediation.py",
+            "tests/test_document_ai_v3_profiler_and_prescreen.py",
+            "tests/test_document_ai_v3_roi_and_coords.py",
+            "tests/test_document_ai_v3_tiered_cache.py",
+            "tests/test_document_ai_v3_router_and_fusion.py",
+            "tests/test_document_ai_v3_acceptance_gates.py",
+            "tests/test_document_ai_v31_audit_and_optimizations.py",
             "tests/test_compare_platform_api.py",
             "tests/test_compare_engines_phase2_3.py",
             "tests/test_multi_format_accuracy_and_security.py",
@@ -512,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "dependencyDelta": {
             "newPackagesRequired": [],
-            "notes": "No new Python wheels or npm packages required for 2026-12-25 release (optional Document AI adapter layer for PaddleOCR-VL-1.8 / PP-OCRv5, default OFF with zero external calls, zero frozen pdf_compare/ changes, and intranet verification CLI). Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27 are already present in existing 99-wheel offline wheelhouse.",
+            "notes": "No new Python wheels, npm packages, or OS RPMs required for Document AI V3 / V3.1 (default OFF: DOCUMENT_AI_ENABLED=false, DOCUMENT_AI_MODE=off, DOCUMENT_AI_BATCH_ALLOWED=false, DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false, DOCUMENT_AI_MAX_CONCURRENCY=1; zero frozen pdf_compare/ changes; zero new MySQL DDL). Pillow>=10.4, cryptography>=42, alembic>=1.14, httpx>=0.27, pymupdf, numpy, opencv-python-headless, scipy are already present in existing 99-wheel offline wheelhouse.",
         },
         "databaseMigrationRequired": {
             "alembicRevisions": [
@@ -561,6 +567,11 @@ def main(argv: list[str] | None = None) -> int:
             "S3_CA_BUNDLE",
             "DATABASE_POOL_RECYCLE_SECONDS=300",
             "DATABASE_AUTO_MIGRATE=false",
+            "DOCUMENT_AI_ENABLED=false",
+            "DOCUMENT_AI_MODE=off",
+            "DOCUMENT_AI_BATCH_ALLOWED=false",
+            "DOCUMENT_AI_VL_ALLOWED_IN_SYNC=false",
+            "DOCUMENT_AI_MAX_CONCURRENCY=1",
         ],
     }
     (upg_stage / "UPGRADE_MANIFEST.json").write_bytes(

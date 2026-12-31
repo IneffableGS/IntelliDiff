@@ -84,6 +84,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
 
   const loadTaskProfile = useCallback(async () => {
     if (!taskId) return;
+    const requestedTaskId = taskId;
     setLoadingProfile(true);
     setActionErr(null);
     try {
@@ -91,7 +92,8 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
       const { response, data } = await apiJson<{
         data?: { available?: boolean; cacheHit?: boolean; profile?: DocumentProfileSummary | null };
         error?: { message?: string };
-      }>(`/api/v1/document-ai/tasks/${encodeURIComponent(taskId)}/profile?side=${targetSide}`);
+      }>(`/api/v1/document-ai/tasks/${encodeURIComponent(requestedTaskId)}/profile?side=${targetSide}`);
+      if (activeTaskIdRef.current !== requestedTaskId) return;
       if (response.ok && data?.data) {
         setTaskProfile(data.data.profile ?? null);
         setProfileCacheHit(Boolean(data.data.cacheHit));
@@ -101,14 +103,18 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
         setActionErr(data?.error?.message || `加载文档画像失败 (HTTP ${response.status})`);
       }
     } catch (err) {
+      if (activeTaskIdRef.current !== requestedTaskId) return;
       setActionErr(err instanceof Error ? err.message : '加载文档画像异常');
     } finally {
-      setLoadingProfile(false);
+      if (activeTaskIdRef.current === requestedTaskId) {
+        setLoadingProfile(false);
+      }
     }
   }, [side, taskId]);
 
   const saveAsReferenceProfile = useCallback(async () => {
     if (!taskId) return;
+    const requestedTaskId = taskId;
     setSavingProfile(true);
     setActionErr(null);
     setActionMsg(null);
@@ -117,11 +123,12 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
       const { response, data } = await apiJson<{
         data?: { profile?: DocumentProfileSummary };
         error?: { message?: string };
-      }>(`/api/v1/document-ai/profiles/from-task/${encodeURIComponent(taskId)}`, {
+      }>(`/api/v1/document-ai/profiles/from-task/${encodeURIComponent(requestedTaskId)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ side: targetSide, baselineRole: 'template_profile_reference' }),
       });
+      if (activeTaskIdRef.current !== requestedTaskId) return;
       if (response.ok && data?.data?.profile) {
         setTaskProfile(data.data.profile);
         setShowProfilePanel(true);
@@ -130,9 +137,12 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
         setActionErr(data?.error?.message || `保存文档画像失败 (HTTP ${response.status})`);
       }
     } catch (err) {
+      if (activeTaskIdRef.current !== requestedTaskId) return;
       setActionErr(err instanceof Error ? err.message : '保存文档画像异常');
     } finally {
-      setSavingProfile(false);
+      if (activeTaskIdRef.current === requestedTaskId) {
+        setSavingProfile(false);
+      }
     }
   }, [side, taskId]);
 
@@ -150,6 +160,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
   const triggerRun = useCallback(
     async (pages?: number[], resume = true) => {
       if (!taskId) return;
+      const requestedTaskId = taskId;
       setSubmitting(true);
       setActionErr(null);
       setActionMsg(null);
@@ -162,7 +173,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
             documentAi?: DocumentAIOverlayPayload;
           };
           error?: { message?: string };
-        }>(`/api/v1/document-ai/tasks/${encodeURIComponent(taskId)}/run`, {
+        }>(`/api/v1/document-ai/tasks/${encodeURIComponent(requestedTaskId)}/run`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -173,6 +184,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
             async: true,
           }),
         });
+        if (activeTaskIdRef.current !== requestedTaskId) return;
         if (response.ok && data?.data) {
           if (data.data.documentAi) {
             setOverlay(data.data.documentAi);
@@ -188,9 +200,12 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
           setActionErr(data?.error?.message || `触发辅助解析失败 (HTTP ${response.status})`);
         }
       } catch (err) {
+        if (activeTaskIdRef.current !== requestedTaskId) return;
         setActionErr(err instanceof Error ? err.message : '触发辅助解析请求异常');
       } finally {
-        setSubmitting(false);
+        if (activeTaskIdRef.current === requestedTaskId) {
+          setSubmitting(false);
+        }
       }
     },
     [onOverlayUpdated, side, taskId]
@@ -198,15 +213,17 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
 
   const handleCancel = useCallback(async () => {
     if (!taskId) return;
+    const requestedTaskId = taskId;
     setCancelling(true);
     setActionErr(null);
     try {
       const { response, data } = await apiJson<{
         data?: { cancelled?: boolean; status?: string };
         error?: { message?: string };
-      }>(`/api/v1/document-ai/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      }>(`/api/v1/document-ai/tasks/${encodeURIComponent(requestedTaskId)}/cancel`, {
         method: 'POST',
       });
+      if (activeTaskIdRef.current !== requestedTaskId) return;
       if (response.ok) {
         setActionMsg(`取消指令已受理（${data?.data?.status || 'CANCELLED'}）`);
         await fetchTaskOverlay();
@@ -214,9 +231,12 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
         setActionErr(data?.error?.message || `取消失败 (HTTP ${response.status})`);
       }
     } catch (err) {
+      if (activeTaskIdRef.current !== requestedTaskId) return;
       setActionErr(err instanceof Error ? err.message : '取消任务异常');
     } finally {
-      setCancelling(false);
+      if (activeTaskIdRef.current === requestedTaskId) {
+        setCancelling(false);
+      }
     }
   }, [fetchTaskOverlay, taskId]);
 
@@ -456,7 +476,7 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
               {currentProfilePage && (
                 <div className="space-y-1.5">
                   <div className="wb-meta">
-                    当前页 P{currentProfilePage.pageNo}（{currentProfilePage.pageCategory} · 推荐 {currentProfilePage.recommendedPageRoute} · 文本 {currentProfilePage.textLayerHealth.charCount} 字 · 表格 {currentProfilePage.tableSummary.tableCount} · 红章 {currentProfilePage.visualSignals.redSealCount} · 遮盖 {currentProfilePage.visualSignals.blueRedactionMaskCount}）
+                    当前页 P{currentProfilePage.pageNo}（{currentProfilePage.pageCategory} · 推荐 {currentProfilePage.recommendedPageRoute} · 文本 {currentProfilePage.textLayerHealth.charCount} 字 · 表格 {currentProfilePage.tableSummary.tableCount} · 红章 {currentProfilePage.visualSignals.redSealCount} · 矢量遮挡 {currentProfilePage.visualSignals.occludedTextCount ?? 0}）
                   </div>
                   {currentProfilePage.regions.length > 0 && (
                     <div className="overflow-x-auto border border-border-subtle bg-white">
@@ -487,6 +507,22 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+          )}
+
+          {(overlay?.visualPrescreenSummary || overlay?.templateMatchSummary) && (
+            <div className="flex flex-wrap items-center gap-3 text-[12px] text-ink-600 bg-surface-1 border border-border-subtle px-3 py-1.5 wb-mono">
+              {overlay.visualPrescreenSummary && (
+                <span>
+                  L1-B 视觉预筛：{overlay.visualPrescreenSummary.pagesScreened} 页 · 精确短接 {overlay.visualPrescreenSummary.exactMatchShortCircuits} 页 · 1-bit ImageMask {overlay.visualPrescreenSummary.imagemaskFastPages} 页 · 差异候选 {overlay.visualPrescreenSummary.diffPagesDetected} 页
+                  {overlay.visualPrescreenSummary.c1CacheHits > 0 ? ` · C1 命中 ${overlay.visualPrescreenSummary.c1CacheHits}` : ''}
+                </span>
+              )}
+              {overlay.templateMatchSummary && (
+                <span>
+                  模板先验：{overlay.templateMatchSummary.templateId} ({overlay.templateMatchSummary.matchStatus}, 相似度 {(overlay.templateMatchSummary.matchScore * 100).toFixed(0)}%{overlay.templateMatchSummary.fallbackToDynamic ? ' · 已回退动态路径' : ''})
+                </span>
               )}
             </div>
           )}
@@ -561,6 +597,9 @@ export const DocumentAiEvidenceDrawer: React.FC<DocumentAiEvidenceDrawerProps> =
                       {item.cacheHit ? ` · ${String(item.cacheTier || 'CACHE').toUpperCase()}` : ''}
                       {item.regionRender && !item.regionRender.isFullPage
                         ? ` · ${item.regionRender.widthPx}×${item.regionRender.heightPx} (${item.regionRender.dpi}DPI)`
+                        : ''}
+                      {item.regionRender?.pdfCropRect && !item.regionRender.isFullPage
+                        ? ` · ROI[${item.regionRender.pdfCropRect.map((n) => Math.round(n)).join(',')}]`
                         : ''}
                       {item.regionRender?.mappingReversible === false ? ' · 坐标不可逆' : ''}
                       {' · '}
