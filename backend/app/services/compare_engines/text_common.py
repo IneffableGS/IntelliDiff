@@ -17,7 +17,9 @@ import difflib
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
+
+from app.services.compare_platform.cancellation import check_cancelled
 
 MAX_TEXT_BYTES = 20 * 1024 * 1024  # 20 MiB per side
 MAX_DIFF_LINES = 25000  # Bounded line cap for responsive O(ND) diff
@@ -253,8 +255,10 @@ def compute_line_diff(
     inline_granularity: str = "word",
     detect_moves: bool = True,
     max_lines: int = MAX_DIFF_LINES,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Compute aligned line diff, hunks, intraline spans, move links, and duplicate stats."""
+    check_cancelled(cancel_check, stage="line_diff_split")
     all_a, active_a = split_source_lines(
         baseline_text,
         unicode_norm=unicode_norm,
@@ -298,6 +302,7 @@ def compute_line_diff(
     opcodes: list[tuple[str, int, int, int, int]] = []
     if prefix > 0:
         opcodes.append(("equal", 0, prefix, 0, prefix))
+    check_cancelled(cancel_check, stage="line_diff_match")
     if mid_a or mid_b:
         sm = difflib.SequenceMatcher(a=mid_a, b=mid_b, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
@@ -305,6 +310,7 @@ def compute_line_diff(
         mid_matches = sum(block.size for block in sm.get_matching_blocks())
     else:
         mid_matches = 0
+    check_cancelled(cancel_check, stage="line_diff_align")
     if suffix > 0:
         opcodes.append(("equal", len_a - suffix, len_a, len_b - suffix, len_b))
 
@@ -321,9 +327,15 @@ def compute_line_diff(
     modified_lines = 0
     unchanged_lines = 0
 
+    rows_processed = 0
     for tag, i1, i2, j1, j2 in opcodes:
+        if cancel_check is not None and (rows_processed & 255) == 0:
+            check_cancelled(cancel_check, stage="line_diff_rows")
         if tag == "equal":
             for la, lb in zip(active_a[i1:i2], active_b[j1:j2]):
+                rows_processed += 1
+                if cancel_check is not None and (rows_processed & 255) == 0:
+                    check_cancelled(cancel_check, stage="line_diff_rows")
                 unchanged_lines += 1
                 aligned_rows.append(
                     {
@@ -418,6 +430,9 @@ def compute_line_diff(
             paired = min(len(a_slice), len(b_slice))
             hunk_rows = []
             for k in range(paired):
+                rows_processed += 1
+                if cancel_check is not None and (rows_processed & 255) == 0:
+                    check_cancelled(cancel_check, stage="line_diff_replace")
                 la = a_slice[k]
                 lb = b_slice[k]
                 modified_lines += 1

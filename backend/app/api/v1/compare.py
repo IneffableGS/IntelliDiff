@@ -105,6 +105,8 @@ def create_unified_compare_task(
     compare_mode: str | None = Form(default=None, alias="compareMode"),
     document_type: str | None = Form(default=None, alias="documentType"),
     llm_enabled: str | None = Form(default=None, alias="llmEnabled"),
+    verification_mode: str | None = Form(default=None, alias="verificationMode"),
+    document_profile: str | None = Form(default=None, alias="documentProfile"),
     format_override: str | None = Form(default=None, alias="formatOverride"),
     options_json: str | None = Form(default=None, alias="optionsJson"),
     session: Session = Depends(get_session),
@@ -128,6 +130,10 @@ def create_unified_compare_task(
         options["documentType"] = document_type
     if llm_enabled is not None and str(llm_enabled).strip():
         options["llmEnabled"] = llm_enabled
+    if verification_mode is not None and str(verification_mode).strip():
+        options["verificationMode"] = verification_mode
+    if document_profile is not None and str(document_profile).strip():
+        options["documentProfile"] = document_profile
 
     operator = get_operator(request)
     guard = _get_shared_compare_guard(request)

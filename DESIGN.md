@@ -540,6 +540,10 @@
 
 - 页脚去掉「电子保单双版比对」水印。玻璃主容器、导航、弹窗、登录卡、扇形卡、玻璃按钮和输入框恢复外阴影与顶部内高光，描边仍为无。
 
+### 2026-12-31 (Dual PDF Verification Mode & Document Profile Selector)
+
+- **双核验模式与文档规范选择（`ThreeWayUploadPanel.tsx`、`RealPdfDualViewer.tsx`、`pdfCompareHelpers.ts`）**：在 PDF 上传工具条（展开态与收起文件条）新增 `GlassRadioGroup` 策略切换「容错兼容 | 严格核验」；切换至「严格核验」时动态展示 `.wb-input` 文档规范下拉（无固定纸型 / ISO B5 横版保单 250×176mm / ISO A4 竖版 / ISO A4 横版 / 产品说明书 / 保险批单），在保单核验工作区自动建议 ISO B5 横版但允许自由切换；工作台元信息栏仅对严格模式任务渲染樱桃红 `.wb-badge-danger` 策略徽章及 `.wb-badge-warning` 规格偏离计数（严禁将历史容错任务误标为严格模式），且严格模式侧栏放行全部版式位移、字体样式、矢量装饰与几何规格差异。
+
 ### 2026-12-31 (Unified Stop-Compare Control)
 
 - **全格式统一「停止对比」交互控件（`StopCompareButton.tsx`）**：在 PDF 对比工作台（`RealPdfDualViewer.tsx` 侧栏实时进度头、`PolicyReleaseGateBanner.tsx`、`GenericPdfOverviewStrip.tsx`、历史运行中恢复卡片）以及全部非 PDF 多格式工作台（`MultiFormatWorkbench.tsx` 展开操作栏与收起文件条，覆盖图片/TXT/Markdown/JSON/XML/YAML/CSV/代码）复用统一的 `StopCompareButton` 组件；严格沿用 `.wb-btn-danger-ghost`（`3px` 微倒角、樱桃红 `--color-danger` `#D2042D`、`≥ 12px` 字号、`Square` 图标，停止中切 `Loader2` 禁用防连点）；任务主动停止后状态统一呈中性「已停止」徽章并提供「重新比对」恢复入口，遵循 Fail-Closed 不将未完成任务标为一致。

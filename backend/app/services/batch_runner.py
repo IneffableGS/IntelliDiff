@@ -1411,6 +1411,8 @@ def _execute_ready_bundles_unguarded(
 def _compute_intake_fingerprint(
     storage: S3Storage,
     intake: ContractIntake,
+    *,
+    strategy_version: str = "",
 ) -> tuple[str, str]:
     if intake.old_source_kind == "S3":
         old_fp = intake.old_fingerprint or (
@@ -1429,7 +1431,12 @@ def _compute_intake_fingerprint(
         else ""
     )
     new_sig = f"S3:{intake.new_pdf_key}:{new_fp}"
-    digest = hashlib.sha256(f"{old_sig}||{new_sig}".encode("utf-8")).hexdigest()
+    payload_str = (
+        f"{old_sig}||{new_sig}||strategy:{strategy_version}"
+        if strategy_version.startswith("strict:")
+        else f"{old_sig}||{new_sig}"
+    )
+    digest = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()
     return digest, local_old_sha
 
 
@@ -1531,11 +1538,17 @@ def _oracle_verified_fingerprints(session: Session, policy_nos: list[str]) -> di
 
 
 def _oracle_pair_fingerprint(
-    object_identity: str, lookup: OraclePolicyLookupResult, url: str
+    object_identity: str,
+    lookup: OraclePolicyLookupResult,
+    url: str,
+    *,
+    strategy_version: str = "",
 ) -> str:
     if not object_identity:
         return ""
     metadata = [object_identity, lookup.policy_no, url, lookup.selected_rowid, lookup.selected_order_value]
+    if strategy_version.startswith("strict:"):
+        metadata.append(f"strategy:{strategy_version}")
     return hashlib.sha256(json.dumps(metadata, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -1571,10 +1584,18 @@ def _local_vendor_verified_fingerprints(session: Session, policy_nos: list[str])
     return latest
 
 
-def _local_vendor_pair_fingerprint(object_identity: str, file_size: int, mtime_ns: int) -> str:
+def _local_vendor_pair_fingerprint(
+    object_identity: str,
+    file_size: int,
+    mtime_ns: int,
+    *,
+    strategy_version: str = "",
+) -> str:
     if not object_identity or file_size <= 0:
         return ""
     raw = f"local_vendor|{object_identity}|{file_size}|{mtime_ns}"
+    if strategy_version.startswith("strict:"):
+        raw = f"{raw}|strategy:{strategy_version}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -1886,7 +1907,10 @@ def _run_qingcloud_local_scan(
             )
             continue
 
-        pair_fp = _local_vendor_pair_fingerprint(object_ids.get(pol, ""), vres.file_size, vres.mtime_ns)
+        job_sv = str((job.config_json or {}).get("strategyVersion") or "") if isinstance(job.config_json, dict) else ""
+        pair_fp = _local_vendor_pair_fingerprint(
+            object_ids.get(pol, ""), vres.file_size, vres.mtime_ns, strategy_version=job_sv
+        )
         if not force and pair_fp and pair_fp == latest_verified.get(pol):
             unchanged_skipped += 1
             if pol in waiting_by_policy:
@@ -2289,7 +2313,10 @@ def _run_qingcloud_oracle_scan(
             )
             continue
 
-        pair_fp = _oracle_pair_fingerprint(object_ids.get(pol, ""), res, validated_url)
+        job_sv = str((job.config_json or {}).get("strategyVersion") or "") if isinstance(job.config_json, dict) else ""
+        pair_fp = _oracle_pair_fingerprint(
+            object_ids.get(pol, ""), res, validated_url, strategy_version=job_sv
+        )
         if not force and pair_fp and pair_fp == latest_verified.get(pol):
             unchanged_skipped += 1
             if pol in waiting_by_policy:
@@ -3209,7 +3236,8 @@ def _scan_and_execute_job(
             pair_fp = ""
             local_old_sha = ""
             if not skipped:
-                pair_fp, local_old_sha = _compute_intake_fingerprint(storage, intake)
+                job_sv = str((job.config_json or {}).get("strategyVersion") or "") if isinstance(job.config_json, dict) else ""
+                pair_fp, local_old_sha = _compute_intake_fingerprint(storage, intake, strategy_version=job_sv)
                 if not force and pair_fp and latest_verified_fps.get(intake.policy_no) == pair_fp:
                     unchanged_skipped += 1
                     continue
@@ -3340,6 +3368,8 @@ def run_batch(
     business_date: str | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> BatchJobRow:
     if not storage.configured():
         raise ApiError(503, "s3_not_configured", "青云对象存储未配置，无法执行批量任务")
@@ -3488,6 +3518,16 @@ def run_batch(
             end_time=time_window.end_time if time_window is not None else "",
             sequence_no=next_seq,
         )
+        from app.services.pdf_compare.routing import normalize_verification_mode
+        from app.services.pdf_compare.strict_policy import (
+            build_strategy_fingerprint,
+            resolve_document_spec_profile,
+        )
+
+        resolved_vmode = normalize_verification_mode(verification_mode).value
+        resolved_dprof = resolve_document_spec_profile(document_profile).profile_id
+        resolved_strategy_fp = build_strategy_fingerprint(resolved_vmode, resolved_dprof)
+
         job = BatchJobRow(
             id=_new_id("BJ"),
             created_at=now,
@@ -3508,6 +3548,9 @@ def run_batch(
             exec_version=EXEC_VERSION,
             config_json={
                 "pipelineMode": pipeline_mode,
+                "verificationMode": resolved_vmode,
+                "documentProfile": resolved_dprof,
+                "strategyVersion": resolved_strategy_fp,
                 "datePrefix": date_prefix,
                 "businessDate": time_window.business_date if time_window is not None else "",
                 "startTime": time_window.start_time if time_window is not None else "",
@@ -4238,7 +4281,8 @@ def resume_batch_job(
 
                     identity = object_ids.get(item.policy_no, "") if artifact else item.qingcloud_object_identity
                     cached_path = cached_paths.get(identity, "") if artifact else item.qingcloud_local_path
-                    fingerprint = _oracle_pair_fingerprint(identity, res, validated_url)
+                    job_sv = str((job.config_json or {}).get("strategyVersion") or "") if isinstance(job.config_json, dict) else ""
+                    fingerprint = _oracle_pair_fingerprint(identity, res, validated_url, strategy_version=job_sv)
                     if fingerprint and fingerprint == latest_verified.get(item.policy_no):
                         if item.status != "SKIPPED":
                             transition_item_status(item, "PENDING")

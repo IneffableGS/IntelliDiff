@@ -197,6 +197,11 @@ def _clauses_from_block(block_text: str, spans: list[dict[str, Any]], block_bbox
                 bool(int(span.get("flags") or 0) & 16) or "bold" in str(span.get("font") or "").lower()
                 for span in non_ws
             )
+            has_italic = any(
+                bool(int(span.get("flags") or 0) & 2)
+                or any(tok in str(span.get("font") or "").lower() for tok in ("italic", "oblique"))
+                for span in non_ws
+            )
             entry: dict[str, Any] = {
                 "text": raw,
                 "norm": norm_val,
@@ -208,6 +213,7 @@ def _clauses_from_block(block_text: str, spans: list[dict[str, Any]], block_bbox
                 "sizeMax": max(sizes) if sizes else 0,
                 "colors": colors,
                 "bold": has_bold,
+                "italic": has_italic,
             }
             if pua_mappings:
                 entry["puaMappings"] = pua_mappings
@@ -412,6 +418,35 @@ def build_page_features(page_data: dict[str, Any]) -> dict[str, Any]:
         and img_count == 0
         and drw_count == 0
     )
+    repeated_bg = {int(x) for x in (page_data.get("repeatedBgXrefs") or [])}
+    page_area = max(1.0, w * h)
+    body_digests: list[str] = []
+    bg_digests: list[str] = []
+    dominant_body_ratio = 0.0
+    has_imagemask = False
+    for img in page_data.get("images") or []:
+        bbox = img.get("bbox")
+        area_ratio = 0.0
+        if bbox and len(bbox) >= 4:
+            area_ratio = (
+                max(0.0, float(bbox[2]) - float(bbox[0]))
+                * max(0.0, float(bbox[3]) - float(bbox[1]))
+            ) / page_area
+        xref = int(img.get("xref") or 0)
+        dig = str(img.get("rawStreamSha256") or img.get("sha256") or "")
+        if xref and xref in repeated_bg:
+            if dig:
+                bg_digests.append(dig)
+            continue
+        if bool(img.get("maskOnly")) or bool(img.get("isImageMask")):
+            has_imagemask = True
+        if area_ratio >= 0.015:
+            if area_ratio > dominant_body_ratio:
+                dominant_body_ratio = area_ratio
+            if dig:
+                body_digests.append(dig)
+    chrome_only_text = bool(char_count > 0 and char_count < 48 and dominant_body_ratio >= 0.45)
+
     return {
         "text": {
             "charCount": char_count,
@@ -433,6 +468,13 @@ def build_page_features(page_data: dict[str, Any]) -> dict[str, Any]:
         "visual": {
             "dhash": str(page_data.get("pageVisualHash") or ""),
         },
+        "assets": {
+            "bodyDigests": sorted(set(body_digests)),
+            "bgDigests": sorted(set(bg_digests)),
+            "dominantBodyAreaRatio": round(dominant_body_ratio, 4),
+            "hasImageMask": has_imagemask,
+            "chromeOnlyText": chrome_only_text,
+        },
     }
 
 
@@ -449,11 +491,16 @@ def _page_visual_hash(
     session: DocumentSession | None,
     *,
     text_extractable: bool = False,
+    repeated_bg_xrefs: set[int] | None = None,
 ) -> str:
     page_area = max(1.0, page_width * page_height)
+    bg_set = repeated_bg_xrefs or set()
     if not text_extractable:
         dominant: list[tuple[float, str]] = []
         for img in images:
+            xref = int(img.get("xref") or 0)
+            if xref and xref in bg_set:
+                continue
             bbox = img.get("bbox")
             dhash = img.get("dhash") or ""
             if not bbox or len(bbox) < 4 or not dhash:
@@ -1083,6 +1130,45 @@ def _merge_wrapped_prose_blocks(
     return merged_out
 
 
+def _extract_page_boxes(page: pymupdf.Page, doc: pymupdf.Document | None) -> dict[str, Any]:
+    """Extract PDF page box hierarchy (MediaBox/CropBox + optional Trim/Bleed/ArtBox + /UserUnit)."""
+    def _rect_list(r: Any) -> list[float] | None:
+        if r is None:
+            return None
+        try:
+            return [round(float(r.x0), 2), round(float(r.y0), 2), round(float(r.x1), 2), round(float(r.y1), 2)]
+        except Exception:
+            return None
+
+    user_unit = 1.0
+    explicit_trim = False
+    explicit_bleed = False
+    explicit_art = False
+    if doc is not None:
+        try:
+            pxref = int(page.xref or 0)
+            if pxref > 0:
+                uu_type, uu_val = doc.xref_get_key(pxref, "UserUnit")
+                if uu_type not in {"null", ""} and uu_val:
+                    parsed_uu = float(uu_val)
+                    if parsed_uu > 0.0:
+                        user_unit = round(parsed_uu, 6)
+                explicit_trim = doc.xref_get_key(pxref, "TrimBox")[0] not in {"null", ""}
+                explicit_bleed = doc.xref_get_key(pxref, "BleedBox")[0] not in {"null", ""}
+                explicit_art = doc.xref_get_key(pxref, "ArtBox")[0] not in {"null", ""}
+        except Exception:
+            pass
+    return {
+        "mediabox": _rect_list(getattr(page, "mediabox", None)),
+        "cropbox": _rect_list(getattr(page, "cropbox", None)),
+        "trimbox": _rect_list(getattr(page, "trimbox", None)) if explicit_trim else None,
+        "bleedbox": _rect_list(getattr(page, "bleedbox", None)) if explicit_bleed else None,
+        "artbox": _rect_list(getattr(page, "artbox", None)) if explicit_art else None,
+        "userUnit": user_unit,
+        "effectiveRotation": int(page.rotation or 0) % 360,
+    }
+
+
 def extract_page(
     page: pymupdf.Page,
     page_number: int,
@@ -1133,6 +1219,7 @@ def extract_page(
     rect = page.rect
     page_width = round(float(rect.width), 2)
     page_height = round(float(rect.height), 2)
+    page_boxes = _extract_page_boxes(page, doc)
 
     raw_blocks = list(text_dict.get("blocks") or [])
     blocks: list[dict[str, Any]] = []
@@ -1265,6 +1352,7 @@ def extract_page(
             float(rect.height),
             session,
             text_extractable=text_extractable,
+            repeated_bg_xrefs=repeated_bg_xrefs,
         )
 
     has_transparency = any(
@@ -1340,6 +1428,7 @@ def extract_page(
         "width": page_width,
         "height": page_height,
         "rotation": int(page.rotation or 0),
+        "pageBoxes": page_boxes,
         "charCount": char_count,
         "imageCount": image_count,
         "drawingCount": drawing_count,
@@ -1566,6 +1655,7 @@ def extract_identical_fast(
                 "width": round(float(rect.width), 2),
                 "height": round(float(rect.height), 2),
                 "rotation": int(page.rotation or 0),
+                "pageBoxes": _extract_page_boxes(page, doc),
                 "charCount": 0 if garbled_native else char_count,
                 "imageCount": image_count,
                 "drawingCount": 0,

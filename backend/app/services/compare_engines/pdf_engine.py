@@ -28,7 +28,8 @@ from app.services.compare_platform.registry import (
 
 PDF_ENGINE_ID = "pdf_v31"
 ALLOWED_PDF_DOCUMENT_TYPES = ("auto", "generic_doc", "policy_contract", "product_manual")
-ALLOWED_PDF_COMPARE_MODES = ("standard", "native_roi_fast", "strict_full_raster")
+ALLOWED_PDF_COMPARE_MODES = ("standard", "native_roi_fast", "strict_full_raster", "strict")
+ALLOWED_PDF_VERIFICATION_MODES = ("tolerant", "strict")
 
 
 def _resolve_pdf_engine_version() -> str:
@@ -109,10 +110,36 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
         raw_llm = opts.get("llmEnabled") if "llmEnabled" in opts else opts.get("llm_enabled")
         llm_enabled = _parse_bool_option(raw_llm)
 
+        raw_vmode = str(opts.get("verificationMode") or opts.get("verification_mode") or "").strip().lower()
+        if not raw_vmode and raw_mode == "strict":
+            raw_vmode = "strict"
+        if raw_vmode and raw_vmode not in ALLOWED_PDF_VERIFICATION_MODES:
+            raise EngineRouteError(
+                "invalid_parameters",
+                f"verificationMode 必须为 {' / '.join(ALLOWED_PDF_VERIFICATION_MODES)} 之一",
+                status_code=400,
+                details={"verificationMode": raw_vmode, "allowed": list(ALLOWED_PDF_VERIFICATION_MODES)},
+            )
+        raw_profile = str(opts.get("documentProfile") or opts.get("document_profile") or "").strip() or None
+        if raw_profile is not None:
+            from app.services.pdf_compare.strict_policy import validate_document_spec_profile
+
+            try:
+                raw_profile = validate_document_spec_profile(raw_profile).profile_id
+            except ValueError as exc:
+                raise EngineRouteError(
+                    "invalid_parameters",
+                    str(exc),
+                    status_code=400,
+                    details={"documentProfile": raw_profile},
+                ) from exc
+
         return {
             "documentType": raw_doc_type,
             "compareMode": raw_mode,
             "llmEnabled": llm_enabled,
+            "verificationMode": raw_vmode or None,
+            "documentProfile": raw_profile,
         }
 
     def execute_sync(
@@ -139,6 +166,8 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
             document_type=options.get("documentType"),
             llm_enabled=options.get("llmEnabled"),
             operator=operator,
+            verification_mode=options.get("verificationMode"),
+            document_profile=options.get("documentProfile"),
         )
 
     def execute_async(
@@ -167,6 +196,8 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
             document_type=options.get("documentType"),
             llm_enabled=options.get("llmEnabled"),
             operator=operator,
+            verification_mode=options.get("verificationMode"),
+            document_profile=options.get("documentProfile"),
         )
 
     def load_enriched_pdf_task(

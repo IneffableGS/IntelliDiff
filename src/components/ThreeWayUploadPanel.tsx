@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { UploadedPdfDoc } from '../types/contract';
-import { DocumentTypeOption } from '../types/pdfCompare';
+import {
+  DocumentTypeOption,
+  PdfDocumentProfileOption,
+  PdfVerificationMode,
+} from '../types/pdfCompare';
 import { PdfWorkspaceMode } from '../utils/pdfWorkspaceHelpers';
 import { GlassRadioGroup } from './GlassRadioGroup';
 import {
@@ -32,6 +36,10 @@ interface ThreeWayUploadPanelProps {
   workspaceMode?: PdfWorkspaceMode;
   documentType?: DocumentTypeOption;
   onChangeDocumentType?: (next: DocumentTypeOption) => void;
+  verificationMode?: PdfVerificationMode;
+  onChangeVerificationMode?: (next: PdfVerificationMode) => void;
+  documentProfile?: PdfDocumentProfileOption;
+  onChangeDocumentProfile?: (next: PdfDocumentProfileOption) => void;
   llmEnabled?: boolean;
   onToggleLlmEnabled?: (next: boolean) => void;
   forceExpanded?: boolean;
@@ -107,6 +115,10 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
   workspaceMode = 'generic-pdf',
   documentType = 'auto',
   onChangeDocumentType,
+  verificationMode = 'tolerant',
+  onChangeVerificationMode,
+  documentProfile = 'none',
+  onChangeDocumentProfile,
   llmEnabled = true,
   onToggleLlmEnabled,
   forceExpanded = false,
@@ -187,6 +199,32 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
                   <span>{isPolicyVerify ? '电子保单策略' : '产品说明书策略'}</span>
                 </span>
               )}
+              {onChangeVerificationMode && (
+                <GlassRadioGroup
+                  ariaLabel="紧凑模式核验策略切换"
+                  value={verificationMode}
+                  onChange={onChangeVerificationMode}
+                  options={[
+                    { value: 'tolerant', label: '容错兼容' },
+                    { value: 'strict', label: '严格核验' },
+                  ]}
+                />
+              )}
+              {verificationMode === 'strict' && onChangeDocumentProfile && (
+                <select
+                  aria-label="严格核验文档规范"
+                  value={documentProfile}
+                  onChange={(e) => onChangeDocumentProfile(e.target.value as PdfDocumentProfileOption)}
+                  className="wb-input h-8 px-2.5 text-[12px] text-ink-900"
+                >
+                  <option value="none">通用严格（无固定纸型）</option>
+                  <option value="insurance_policy_b5_landscape">ISO B5 横版保单 (250×176mm)</option>
+                  <option value="a4_portrait">ISO A4 竖版 (210×297mm)</option>
+                  <option value="a4_landscape">ISO A4 横版 (297×210mm)</option>
+                  <option value="product_manual">产品说明书规范</option>
+                  <option value="policy_endorsement">保险批单规范</option>
+                </select>
+              )}
               {!isGenericPdf && !lockedStrategyLabel && onChangeDocumentType && (
                 <GlassRadioGroup
                   ariaLabel="紧凑模式文档类型切换"
@@ -240,6 +278,32 @@ export const ThreeWayUploadPanel: React.FC<ThreeWayUploadPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            {onChangeVerificationMode && (
+              <GlassRadioGroup
+                ariaLabel="核验模式选择"
+                value={verificationMode}
+                onChange={onChangeVerificationMode}
+                options={[
+                  { value: 'tolerant', label: '容错兼容' },
+                  { value: 'strict', label: '严格核验' },
+                ]}
+              />
+            )}
+            {verificationMode === 'strict' && onChangeDocumentProfile && (
+              <select
+                aria-label="严格模式文档规范选择"
+                value={documentProfile}
+                onChange={(e) => onChangeDocumentProfile(e.target.value as PdfDocumentProfileOption)}
+                className="wb-input h-9 px-3 text-[12.5px] text-ink-900"
+              >
+                <option value="none">通用严格（无固定纸型）</option>
+                <option value="insurance_policy_b5_landscape">ISO B5 横版保单 (250×176mm)</option>
+                <option value="a4_portrait">ISO A4 竖版 (210×297mm)</option>
+                <option value="a4_landscape">ISO A4 横版 (297×210mm)</option>
+                <option value="product_manual">产品说明书规范</option>
+                <option value="policy_endorsement">保险批单规范</option>
+              </select>
+            )}
             {!isGenericPdf && !lockedStrategyLabel && onChangeDocumentType && (
               <GlassRadioGroup
                 ariaLabel="文档类型选择"

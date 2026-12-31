@@ -43,6 +43,12 @@ def create_compare_task(
     llm_enabled_query: str | None = Query(default=None, alias="llmEnabled"),
     llm_enabled_form: str | None = Form(default=None, alias="llmEnabled"),
     llm_enabled_snake: str | None = Form(default=None, alias="llm_enabled"),
+    verification_mode_query: str | None = Query(default=None, alias="verificationMode"),
+    verification_mode_form: str | None = Form(default=None, alias="verificationMode"),
+    verification_mode_snake: str | None = Form(default=None, alias="verification_mode"),
+    document_profile_query: str | None = Query(default=None, alias="documentProfile"),
+    document_profile_form: str | None = Form(default=None, alias="documentProfile"),
+    document_profile_snake: str | None = Form(default=None, alias="document_profile"),
     session: Session = Depends(get_session),
 ) -> JSONResponse:
     old_bytes = old_pdf.file.read()
@@ -51,6 +57,17 @@ def create_compare_task(
     if resolved_doc_type is not None and resolved_doc_type not in {"auto", "policy_contract", "product_manual", "generic_doc"}:
         raise ApiError(400, "validation_error", "documentType 必须为 auto / policy_contract / product_manual / generic_doc 之一")
     resolved_llm = _parse_optional_bool(llm_enabled_form or llm_enabled_snake or llm_enabled_query)
+    resolved_vmode = (verification_mode_form or verification_mode_snake or verification_mode_query or "").strip().lower() or None
+    if resolved_vmode is not None and resolved_vmode not in {"tolerant", "strict"}:
+        raise ApiError(400, "validation_error", "verificationMode 必须为 tolerant 或 strict")
+    resolved_profile = (document_profile_form or document_profile_snake or document_profile_query or "").strip() or None
+    if resolved_profile is not None:
+        from app.services.pdf_compare.strict_policy import validate_document_spec_profile
+
+        try:
+            resolved_profile = validate_document_spec_profile(resolved_profile).profile_id
+        except ValueError as exc:
+            raise ApiError(400, "validation_error", str(exc)) from exc
 
     from app.api.deps import get_operator
     from app.services.audit_logs import record_audit_log
@@ -78,6 +95,8 @@ def create_compare_task(
                 llm_enabled=resolved_llm,
                 org_scope=org_scope,
                 operator=operator,
+                verification_mode=resolved_vmode,
+                document_profile=resolved_profile,
             )
             record_audit_log(
                 session,
@@ -85,7 +104,12 @@ def create_compare_task(
                 action="COMPARE_TASK_CREATED",
                 target_type="pdf_compare_task",
                 target_id=str(task.get("id") or ""),
-                detail={"async": True, "documentType": resolved_doc_type or "auto"},
+                detail={
+                    "async": True,
+                    "documentType": resolved_doc_type or "auto",
+                    "verificationMode": resolved_vmode or "tolerant",
+                    "documentProfile": resolved_profile or "none",
+                },
             )
             return JSONResponse(status_code=202, content={"data": {"task": task}})
         task = run_task(
@@ -99,6 +123,8 @@ def create_compare_task(
             llm_enabled=resolved_llm,
             org_scope=org_scope,
             operator=operator,
+            verification_mode=resolved_vmode,
+            document_profile=resolved_profile,
         )
         record_audit_log(
             session,
@@ -106,7 +132,12 @@ def create_compare_task(
             action="COMPARE_TASK_CREATED",
             target_type="pdf_compare_task",
             target_id=str(task.get("id") or ""),
-            detail={"async": False, "documentType": resolved_doc_type or "auto"},
+            detail={
+                "async": False,
+                "documentType": resolved_doc_type or "auto",
+                "verificationMode": resolved_vmode or "tolerant",
+                "documentProfile": resolved_profile or "none",
+            },
         )
         return JSONResponse(status_code=201, content={"data": {"task": task}})
 

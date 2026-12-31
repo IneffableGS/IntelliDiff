@@ -5,6 +5,7 @@ import {
   DOCUMENT_TYPE_LABELS,
   filterSidebarEngineDiffs,
   formatDiffTypeLabel,
+  formatPageMappingDiagnostic,
   formatReadableDiffText,
   hasReflowOrMultiPageMatches,
   isInformationalDiff,
@@ -20,6 +21,7 @@ import {
   shouldHideSidebarDiffForDocumentType,
   shouldIncludeLocalComparisonDiffs,
   shouldShowSidebarDiffPanel,
+  summarizePageMappingBadge,
 } from './pdfCompareHelpers.ts';
 import type { PdfCompareTask } from '../types/pdfCompare.ts';
 
@@ -552,6 +554,134 @@ test('shouldHideEmptyUnanchoredDiff hides reflow-verified uncertain markers but 
     false,
   );
 });
+
+test('filterSidebarEngineDiffs hides layout/font shifts in tolerant mode but preserves all of them in strict mode', () => {
+  const mixed = [
+    {
+      diffType: 'layout' as const,
+      risk: 'medium' as const,
+      method: 'pymupdf-text-block',
+      oldPage: 1,
+      newPage: 1,
+      oldText: '保险期间：20年',
+      newText: '保险期间：20年',
+      oldBBox: { x: 10, y: 20, w: 20, h: 4 },
+      newBBox: { x: 14, y: 20, w: 20, h: 4 },
+      evidence: { kind: 'position', dx: 4.0, dy: 0.0, strictMode: true },
+    },
+    {
+      diffType: 'technical' as const,
+      risk: 'medium' as const,
+      method: 'pymupdf-text-block',
+      oldPage: 1,
+      newPage: 1,
+      oldText: '保险金额：100,000.00',
+      newText: '保险金额：100,000.00',
+      oldBBox: { x: 10, y: 30, w: 25, h: 4 },
+      newBBox: { x: 10, y: 30, w: 25, h: 4 },
+      evidence: { kind: 'font', oldSize: 10.5, newSize: 11.0, strictMode: true },
+    },
+    {
+      diffType: 'layout' as const,
+      risk: 'high' as const,
+      method: 'strict-doc-spec',
+      oldPage: null,
+      newPage: 1,
+      oldText: 'ISO B5 横版 (708.66×498.90 pt)',
+      newText: '目标文档第 1 页实际为 A4 (595.28×841.89 pt)',
+      oldBBox: null,
+      newBBox: null,
+      evidence: { kind: 'page_geometry', subKind: 'document_spec_mismatch', strictMode: true },
+    },
+  ];
+  const tolerantPlain = mixed.map((d) => ({
+    ...d,
+    evidence: { ...d.evidence, strictMode: undefined },
+  }));
+  // Tolerant mode filters pure layout shift / font / page_geometry diffs
+  assert.equal(filterSidebarEngineDiffs(tolerantPlain, 'policy_contract', 'tolerant').length, 0);
+  // Strict mode preserves ALL 3 diffs (even on product_manual!)
+  assert.equal(filterSidebarEngineDiffs(mixed, 'policy_contract', 'strict').length, 3);
+  assert.equal(filterSidebarEngineDiffs(mixed, 'product_manual', 'strict').length, 3);
+});
+
+test('P0 page mapping diagnostics distinguish confirmed-via-fallback from genuine unresolved ambiguity', () => {
+  const confirmedFallback = makeMinimalTask({
+    summary: {
+      ...makeMinimalTask().summary,
+      pageMappingSummary: {
+        totalPairs: 48,
+        confirmedCount: 45,
+        fallbackConfirmedCount: 3,
+        reorderedCount: 0,
+        addedCount: 0,
+        missingCount: 0,
+        splitMergeCount: 0,
+        ambiguousCount: 0,
+        unreadableCount: 0,
+        uncertainDetails: [],
+      },
+    },
+  });
+  const fbBadge = summarizePageMappingBadge(confirmedFallback);
+  assert.ok(fbBadge);
+  assert.equal(fbBadge.tone, 'neutral');
+  assert.match(fbBadge.label, /确定性回退确认 3 页/);
+
+  const genuineAmbiguity = makeMinimalTask({
+    summary: {
+      ...makeMinimalTask().summary,
+      pageMappingSummary: {
+        totalPairs: 10,
+        confirmedCount: 9,
+        fallbackConfirmedCount: 0,
+        reorderedCount: 0,
+        addedCount: 0,
+        missingCount: 0,
+        splitMergeCount: 0,
+        ambiguousCount: 1,
+        unreadableCount: 0,
+        uncertainDetails: [
+          {
+            oldPages: [5],
+            newPages: [5],
+            score: 0.88,
+            mappingStatus: 'ambiguous_manual_review',
+            fallbackAttempted: 'deterministic_rivals_unresolved',
+            reason: '存在高度相似竞争页',
+            topCandidates: [
+              { oldPage: 5, newPage: 5, score: 0.88 },
+              { oldPage: 5, newPage: 6, score: 0.87 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const warnBadge = summarizePageMappingBadge(genuineAmbiguity);
+  assert.ok(warnBadge);
+  assert.equal(warnBadge.tone, 'warning');
+  assert.match(warnBadge.label, /页码映射复核：1 页/);
+  assert.match(warnBadge.title, /基准 P\.5/);
+
+  const diag = formatPageMappingDiagnostic({
+    oldPage: 5,
+    newPage: 5,
+    evidence: {
+      kind: 'uncertain',
+      reason: '存在高度相似竞争页',
+      fallbackAttempted: 'imagemask_1bit_checked',
+      topCandidates: [
+        { oldPage: 5, newPage: 5, score: 0.88 },
+        { oldPage: 5, newPage: 6, score: 0.87 },
+      ],
+    },
+  });
+  assert.ok(diag);
+  assert.match(diag, /目标 P\.5\(0\.88\)/);
+  assert.match(diag, /1-bit ImageMask 确定性核验/);
+});
+
 
 
 

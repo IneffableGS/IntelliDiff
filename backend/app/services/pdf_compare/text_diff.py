@@ -109,16 +109,31 @@ def _classify_with_evidence(
     new_bbox: list[float] | None = None,
     old_page_size: tuple[float, float] | None = None,
     new_page_size: tuple[float, float] | None = None,
+    strict_mode: bool = False,
 ) -> tuple[str, str, dict[str, Any]]:
     old_norm, _ = normalize_text_with_pua(old_text, fonts=old_fonts)
     new_norm, _ = normalize_text_with_pua(new_text, fonts=new_fonts)
     spans = extract_changed_spans(old_text, new_text, old_fonts=old_fonts, new_fonts=new_fonts)
     changed_chars = sum(max(len(s["old"]), len(s["new"])) for s in spans)
 
-    # 1. Pure page-number footer / vertical margin sidebar additions/deletions/updates are never high risk.
+    # 1. Pure page-number footer / vertical margin sidebar additions/deletions/updates.
+    # In strict mode, fixed regions (header/footer/page number) MUST NOT be downgraded to low noise.
     old_footer = is_page_footer(old_norm, bbox=old_bbox, page_size=old_page_size)
     new_footer = is_page_footer(new_norm, bbox=new_bbox, page_size=new_page_size)
     if (old_footer or new_footer) and (not old_norm or old_footer) and (not new_norm or new_footer):
+        if strict_mode:
+            return (
+                "text",
+                "medium",
+                {
+                    "changedSpans": spans,
+                    "changedChars": changed_chars,
+                    "riskReason": "strict_fixed_zone_footer_change",
+                    "strictMode": True,
+                    "rawOld": old_text,
+                    "rawNew": new_text,
+                },
+            )
         return (
             "text",
             "low",
@@ -126,10 +141,27 @@ def _classify_with_evidence(
         )
 
     # 1b. Semantically identical after checkbox/currency/date/punctuation canonicalization
+    # In strict mode, retain raw display formatting difference rather than marking informational.
     sem_eq, sem_reason = are_semantically_equivalent_text(
         old_text, new_text, old_fonts=old_fonts, new_fonts=new_fonts
     )
     if sem_eq:
+        if strict_mode:
+            return (
+                "technical",
+                "medium",
+                {
+                    "kind": "formatting",
+                    "changedSpans": spans,
+                    "changedChars": changed_chars,
+                    "riskReason": sem_reason or "strict_display_format_change",
+                    "strictMode": True,
+                    "rawOld": old_text,
+                    "rawNew": new_text,
+                    "normalizedOld": old_norm,
+                    "normalizedNew": new_norm,
+                },
+            )
         return (
             "text",
             "low",
@@ -165,6 +197,19 @@ def _classify_with_evidence(
             at_boundary = span_start == 0 or prev_ch in ":;。！？；\n"
             unit_suffix = next_ch in "元万千百亿%年月日天周岁份期倍次"
             if at_boundary and not prev_ch.isdigit() and not next_ch.isdigit() and not unit_suffix:
+                if strict_mode:
+                    return (
+                        "text",
+                        "medium",
+                        {
+                            "changedSpans": spans,
+                            "changedChars": changed_chars,
+                            "riskReason": "strict_list_prefix_change",
+                            "strictMode": True,
+                            "rawOld": old_text,
+                            "rawNew": new_text,
+                        },
+                    )
                 return (
                     "text",
                     "low",
@@ -697,6 +742,7 @@ def _build_text_op_diff(
     method: str,
     *,
     from_split_merge: str = "",
+    strict_mode: bool = False,
 ) -> dict[str, Any]:
     old_text = str((left or {}).get("text") or "")
     new_text = str((right or {}).get("text") or "")
@@ -709,8 +755,13 @@ def _build_text_op_diff(
         new_bbox=(right or {}).get("bbox"),
         old_page_size=old_size,
         new_page_size=new_size,
+        strict_mode=strict_mode,
     )
     ev: dict[str, Any] = {"kind": op_kind, **cls_ev}
+    if strict_mode:
+        ev["strictMode"] = True
+        ev.setdefault("rawOld", old_text)
+        ev.setdefault("rawNew", new_text)
     left_is_ocr = bool(left and (left.get("source") == "ocr" or left.get("method") == "paddleocr"))
     right_is_ocr = bool(right and (right.get("source") == "ocr" or right.get("method") == "paddleocr"))
     if left is not None:
@@ -766,17 +817,22 @@ def diff_matched_pages(
     matched_table_pairs: list[dict[str, Any]] | None = None,
     reflow_audit_out: list[dict[str, Any]] | None = None,
     all_pairs: list[dict[str, Any]] | None = None,
+    strict_mode: bool = False,
 ) -> list[dict[str, Any]]:
     old_map = _page_by_number(old_pages)
     new_map = _page_by_number(new_pages)
     diffs: list[dict[str, Any]] = []
     method = "pymupdf-text-block"
 
-    reflow_windows = select_reflow_windows(
-        old_pages,
-        new_pages,
-        pairs,
-        matched_table_pairs=matched_table_pairs,
+    reflow_windows = (
+        []
+        if strict_mode
+        else select_reflow_windows(
+            old_pages,
+            new_pages,
+            pairs,
+            matched_table_pairs=matched_table_pairs,
+        )
     )
     old_to_new_hint: dict[int, int] = {}
     new_to_old_hint: dict[int, int] = {}
@@ -843,12 +899,21 @@ def diff_matched_pages(
             )
         if relation_name == "unreadable":
             return (
-                f"{old_lbl}（页面不可读或解析异常）" if old_lbl else "",
-                f"{new_lbl}（页面不可读或解析异常）" if new_lbl else "",
+                f"{old_lbl}（页面解析异常或内容不可读，需人工复核）" if old_lbl else "",
+                f"{new_lbl}（页面解析异常或内容不可读，需人工复核）" if new_lbl else "",
             )
+        cands = pair_item.get("topCandidates") or []
+        cand_hint = ""
+        if isinstance(cands, list) and cands:
+            parts = []
+            for c in cands[:3]:
+                if isinstance(c, dict) and c.get("newPage") is not None:
+                    parts.append(f"P.{c['newPage']}({float(c.get('score') or 0.0):.2f})")
+            if parts:
+                cand_hint = f"，候选页：{'、'.join(parts)}"
         return (
-            f"{old_lbl}（页码映射置信度不足，需人工复核）" if old_lbl else "",
-            f"{new_lbl}（页码映射置信度不足，需人工复核）" if new_lbl else "",
+            f"{old_lbl}（页码映射存在未解歧义，需人工复核{cand_hint}）" if old_lbl else "",
+            f"{new_lbl}（页码映射存在未解歧义，需人工复核{cand_hint}）" if new_lbl else "",
         )
 
     for pair_idx, pair in enumerate(pairs):
@@ -876,6 +941,11 @@ def diff_matched_pages(
                         "oldPages": pair.get("oldPages") or [],
                         "newPages": pair.get("newPages") or [],
                         "score": pair.get("score"),
+                        "mappingStatus": pair.get("mappingStatus") or ("unreadable" if relation == "unreadable" else "ambiguous_manual_review"),
+                        "mappingTrack": pair.get("mappingTrack") or "track_b_content",
+                        "fallbackAttempted": pair.get("fallbackAttempted") or "",
+                        "topCandidates": list(pair.get("topCandidates") or [])[:4],
+                        "featureScores": pair.get("featureScores") or {},
                         "reflowCovered": pair_idx in covered_pairs,
                         "reflowVerified": pair_idx in verified_pairs,
                     },
@@ -903,26 +973,72 @@ def diff_matched_pages(
                 if op == "match":
                     left = old_units[i]
                     right = new_units[j]
-                    dx, dy = _normalized_shift(left.get("bbox"), right.get("bbox"), old_size, new_size)
-                    limit = max(8.0, 0.015 * max(old_size[1], new_size[1]))
-                    if dx > limit or dy > limit:
+                    if strict_mode:
+                        from app.services.pdf_compare.strict_policy import check_raw_vs_normalized_diff
+
+                        raw_diff_found, raw_kind, raw_ev = check_raw_vs_normalized_diff(
+                            str(left.get("text") or ""),
+                            str(right.get("text") or ""),
+                        )
+                        if raw_diff_found:
+                            diffs.append(
+                                _make(
+                                    "technical",
+                                    "medium",
+                                    0.96,
+                                    True,
+                                    old_page["pageNumber"],
+                                    new_page["pageNumber"],
+                                    str(left.get("text") or ""),
+                                    str(right.get("text") or ""),
+                                    left.get("bbox"),
+                                    right.get("bbox"),
+                                    old_size,
+                                    new_size,
+                                    method,
+                                    raw_ev,
+                                )
+                            )
+                        dx, dy = _shift(left.get("bbox"), right.get("bbox"))
+                        from app.services.pdf_compare.strict_policy import DEFAULT_STRICT_TOLERANCES
+
+                        limit = DEFAULT_STRICT_TOLERANCES.position_pt
+                    else:
+                        dx, dy = _normalized_shift(left.get("bbox"), right.get("bbox"), old_size, new_size)
+                        limit = max(8.0, 0.015 * max(old_size[1], new_size[1]))
+                    if (dx >= limit - 1e-6 or dy >= limit - 1e-6) if strict_mode else (dx > limit or dy > limit):
                         left_is_ocr = bool(left.get("source") == "ocr" or left.get("method") == "paddleocr")
                         right_is_ocr = bool(right.get("source") == "ocr" or right.get("method") == "paddleocr")
+                        max_shift = max(dx, dy)
                         pos_ev: dict[str, Any] = {
                             "kind": "position",
-                            "dx": round(dx, 2),
-                            "dy": round(dy, 2),
+                            "dx": round(dx, 3),
+                            "dy": round(dy, 3),
                             "oldSource": "ocr" if left_is_ocr else "native",
                             "newSource": "ocr" if right_is_ocr else "native",
                             "note": "配准前的文字坐标。本阶段不做图像配准，位移不会被抹平。",
                         }
+                        if strict_mode:
+                            from app.services.pdf_compare.strict_policy import DEFAULT_STRICT_TOLERANCES
+
+                            major_pos_pt = DEFAULT_STRICT_TOLERANCES.position_major_pt
+                            pos_ev["strictMode"] = True
+                            pos_ev["absolutePtShift"] = True
+                            pos_ev["detectionThresholdPt"] = limit
+                            pos_ev["majorThresholdPt"] = major_pos_pt
+                            pos_ev["toleranceLayer"] = (
+                                "major_business_shift" if max_shift >= major_pos_pt else "micro_detect_shift"
+                            )
+                            pos_risk = "medium" if max_shift >= major_pos_pt else "low"
+                        else:
+                            pos_risk = "medium" if max_shift > 15 else "low"
                         if left_is_ocr or right_is_ocr:
                             pos_ev["hasOcrSource"] = True
                         diffs.append(
                             _make(
                                 "layout",
-                                "medium" if max(dx, dy) > 15 else "low",
-                                0.86,
+                                pos_risk,
+                                0.92 if strict_mode else 0.86,
                                 True,
                                 old_page["pageNumber"],
                                 new_page["pageNumber"],
@@ -947,28 +1063,71 @@ def diff_matched_pages(
                     new_min = float(right.get("sizeMin") or new_size_pt)
                     old_max = float(left.get("sizeMax") or old_size_pt)
                     new_max = float(right.get("sizeMax") or new_size_pt)
-                    size_changed = bool(
-                        old_size_pt
-                        and new_size_pt
-                        and max(abs(old_min - new_min), abs(old_max - new_max), abs(old_size_pt - new_size_pt)) >= 0.8
+                    if strict_mode:
+                        from app.services.pdf_compare.strict_policy import DEFAULT_STRICT_TOLERANCES
+
+                        size_tol = DEFAULT_STRICT_TOLERANCES.font_size_pt
+                        size_major_tol = DEFAULT_STRICT_TOLERANCES.font_size_major_pt
+                    else:
+                        size_tol = 0.8
+                        size_major_tol = 0.8
+                    size_delta = (
+                        max(abs(old_min - new_min), abs(old_max - new_max), abs(old_size_pt - new_size_pt))
+                        if (old_size_pt and new_size_pt)
+                        else 0.0
                     )
+                    size_changed = bool(old_size_pt and new_size_pt and size_delta >= size_tol - 1e-6)
                     old_colors = list(left.get("colors") or [])
                     new_colors = list(right.get("colors") or [])
                     color_changed = bool(old_colors and new_colors and old_colors != new_colors)
                     bold_changed = bool(
                         old_font_keys and new_font_keys and ("bold" in left or "bold" in right) and bool(left.get("bold")) != bool(right.get("bold"))
                     )
-                    if font_changed or size_changed or color_changed or bold_changed:
-                        style_kind = "color" if (color_changed and not font_changed and not size_changed and not bold_changed) else "font"
+                    italic_changed = bool(
+                        strict_mode and ("italic" in left or "italic" in right) and bool(left.get("italic")) != bool(right.get("italic"))
+                    )
+                    if font_changed or size_changed or color_changed or bold_changed or italic_changed:
+                        style_kind = "color" if (color_changed and not font_changed and not size_changed and not bold_changed and not italic_changed) else ("style" if (italic_changed and not font_changed and not size_changed and not color_changed and not bold_changed) else "font")
                         is_emphasis_color = color_changed and any(
                             len(c) == 7 and (int(c[1:3], 16) - max(int(c[3:5], 16), int(c[5:7], 16)) >= 60)
                             for c in old_colors + new_colors
                         )
+                        style_ev: dict[str, Any] = {
+                            "kind": style_kind,
+                            "oldFont": left.get("font") or "",
+                            "newFont": right.get("font") or "",
+                            "oldSize": old_size_pt,
+                            "newSize": new_size_pt,
+                            "sizeDeltaPt": round(size_delta, 3),
+                            "oldColors": old_colors,
+                            "newColors": new_colors,
+                            "oldBold": bool(left.get("bold")),
+                            "newBold": bool(right.get("bold")),
+                        }
+                        if strict_mode:
+                            style_ev["strictMode"] = True
+                            style_ev["oldItalic"] = bool(left.get("italic"))
+                            style_ev["newItalic"] = bool(right.get("italic"))
+                            style_ev["detectionThresholdPt"] = size_tol
+                            style_ev["majorThresholdPt"] = size_major_tol
+                            is_major_style = (
+                                font_changed
+                                or color_changed
+                                or bold_changed
+                                or italic_changed
+                                or size_delta >= size_major_tol - 1e-6
+                            )
+                            style_ev["toleranceLayer"] = (
+                                "major_typography_change" if is_major_style else "micro_font_size_change"
+                            )
+                            style_risk = "medium" if is_major_style else "low"
+                        else:
+                            style_risk = "medium" if is_emphasis_color else "low"
                         diffs.append(
                             _make(
                                 "technical",
-                                "medium" if is_emphasis_color else "low",
-                                0.8,
+                                style_risk,
+                                0.92 if strict_mode else 0.8,
                                 True,
                                 old_page["pageNumber"],
                                 new_page["pageNumber"],
@@ -979,17 +1138,7 @@ def diff_matched_pages(
                                 old_size,
                                 new_size,
                                 method,
-                                {
-                                    "kind": style_kind,
-                                    "oldFont": left.get("font") or "",
-                                    "newFont": right.get("font") or "",
-                                    "oldSize": old_size_pt,
-                                    "newSize": new_size_pt,
-                                    "oldColors": old_colors,
-                                    "newColors": new_colors,
-                                    "oldBold": bool(left.get("bold")),
-                                    "newBold": bool(right.get("bold")),
-                                },
+                                style_ev,
                             )
                         )
                     continue
@@ -998,14 +1147,15 @@ def diff_matched_pages(
                     right = new_units[j]
                     if left["norm"] == right["norm"]:
                         continue
-                    sem_eq, _ = are_semantically_equivalent_text(
-                        str(left.get("text") or ""),
-                        str(right.get("text") or ""),
-                        old_fonts=_unit_fonts(left),
-                        new_fonts=_unit_fonts(right),
-                    )
-                    if sem_eq:
-                        continue
+                    if not strict_mode:
+                        sem_eq, _ = are_semantically_equivalent_text(
+                            str(left.get("text") or ""),
+                            str(right.get("text") or ""),
+                            old_fonts=_unit_fonts(left),
+                            new_fonts=_unit_fonts(right),
+                        )
+                        if sem_eq:
+                            continue
                     diffs.append(
                         _build_text_op_diff(
                             "replace",
@@ -1016,6 +1166,7 @@ def diff_matched_pages(
                             old_size,
                             new_size,
                             method,
+                            strict_mode=strict_mode,
                         )
                     )
                     continue
@@ -1031,6 +1182,7 @@ def diff_matched_pages(
                             old_size,
                             new_size,
                             method,
+                            strict_mode=strict_mode,
                         )
                     )
                     continue
@@ -1045,6 +1197,7 @@ def diff_matched_pages(
                         old_size,
                         new_size,
                         method,
+                        strict_mode=strict_mode,
                     )
                 )
             continue

@@ -19,14 +19,18 @@ import { apiUrl } from '../utils/api';
 import { useLiveNow } from '../hooks/useLiveNow';
 import { computeTaskElapsedMs, formatTaskDuration } from '../utils/taskDuration';
 import {
+  DOCUMENT_PROFILE_LABELS,
   DOCUMENT_TYPE_LABELS,
+  VERIFICATION_MODE_LABELS,
   type EnginePhase,
   filterSidebarEngineDiffs,
+  formatPageMappingDiagnostic,
   formatReadableDiffText,
   isInformationalDiff,
   isOversizedOrWholePageHighlight,
   resolveHeatmapPair,
   shouldShowSidebarDiffPanel,
+  summarizePageMappingBadge,
 } from '../utils/pdfCompareHelpers';
 import { StopCompareButton } from './StopCompareButton';
 import { AiPageAuditState } from './PageElementsInspector';
@@ -403,6 +407,7 @@ interface ChangeCard {
   boxSide: 'old' | 'new';
   draft: QuickExemptDraft;
   aiHint?: string;
+  mappingDiagnostic?: string | null;
 }
 
 function GlassSwitch({
@@ -647,6 +652,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
     return filterSidebarEngineDiffs(
       engineTask.diffs as AnnotatedPdfCompareDiff[],
       activeDocumentType,
+      engineTask.verificationMode,
     );
   }, [comparisonCompleted, engineTask, activeDocumentType]);
 
@@ -782,6 +788,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
         informational: isInformationalDiff(diff),
         boxSide: diff.oldBBox ? 'old' : 'new',
         draft: draftFromEngine(diff, page),
+        mappingDiagnostic: formatPageMappingDiagnostic(diff),
       });
     }
     const hintedPages = new Set<number>();
@@ -1206,19 +1213,48 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
           </div>
         )}
 
-        {!isGenericPdf && engineTask && (engineTask.documentType || engineTask.documentIdentity?.documentKey) && (
+        {engineTask &&
+          ((!isGenericPdf && (engineTask.documentType || engineTask.documentIdentity?.documentKey)) ||
+            engineTask.verificationMode === 'strict') && (
           <div className="px-4 sm:px-5 pb-3">
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
-              {engineTask.documentType && (
+              {!isGenericPdf && engineTask.documentType && (
                 <span className="wb-badge wb-badge-brand">
                   文档类型：{DOCUMENT_TYPE_LABELS[engineTask.documentType] || engineTask.documentType}
                 </span>
               )}
-              {engineTask.documentIdentity?.documentKey && (
+              {!isGenericPdf && engineTask.documentIdentity?.documentKey && (
                 <span className="wb-badge wb-num">
                   文档标识：{engineTask.documentIdentity.documentKey}
                 </span>
               )}
+              {engineTask.verificationMode === 'strict' && (
+                <span className="wb-badge wb-badge-danger">
+                  策略：{VERIFICATION_MODE_LABELS.strict}
+                  {engineTask.documentProfile && engineTask.documentProfile !== 'none'
+                    ? ` · ${DOCUMENT_PROFILE_LABELS[engineTask.documentProfile] || engineTask.documentProfile}`
+                    : ''}
+                </span>
+              )}
+              {engineTask.verificationMode === 'strict' &&
+                engineTask.documentSpecReport &&
+                engineTask.documentSpecReport.compliant === false && (
+                  <span className="wb-badge wb-badge-warning">
+                    规格偏离：{Number(engineTask.documentSpecReport.specViolationCount || 0) + Number(engineTask.documentSpecReport.geometryMismatchPages || 0)} 处
+                  </span>
+                )}
+              {(() => {
+                const pmBadge = summarizePageMappingBadge(engineTask);
+                if (!pmBadge) return null;
+                return (
+                  <span
+                    className={`wb-badge ${pmBadge.tone === 'warning' ? 'wb-badge-warning' : ''}`}
+                    title={pmBadge.title}
+                  >
+                    {pmBadge.label}
+                  </span>
+                );
+              })()}
             </div>
           </div>
         )}
@@ -1652,6 +1688,11 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                           <p className="wb-data text-ink-900 break-all">{card.newText || '（无对应内容）'}</p>
                         </div>
                       </div>
+                      {card.mappingDiagnostic && (
+                        <p className="wb-meta text-ink-700 leading-relaxed break-words">
+                          {card.mappingDiagnostic}
+                        </p>
+                      )}
                       {card.aiHint && <p className="wb-meta text-ink-700">AI 核验建议：{card.aiHint}</p>}
                       {card.exempted ? (
                         <p className="wb-meta">已标记 exempted{card.exemptNote ? ` · ${card.exemptNote}` : ''}</p>

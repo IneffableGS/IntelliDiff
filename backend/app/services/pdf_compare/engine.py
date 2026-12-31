@@ -52,11 +52,23 @@ from app.services.pdf_compare.ocr_qr import (
 )
 from app.services.pdf_compare.routing import (
     CompareMode,
+    VerificationMode,
     can_short_circuit_identical_page_pair,
     classify_document_pages,
     normalize_compare_mode,
+    normalize_verification_mode,
     select_core_fields_candidate_pages,
     summarize_visual_routing,
+)
+from app.services.pdf_compare.strict_policy import (
+    build_strategy_fingerprint,
+    inspect_document_spec_and_geometry,
+    inspect_strict_typography_and_layout,
+    resolve_document_spec_profile,
+)
+from app.services.pdf_compare.strict_visual import (
+    run_strict_deterministic_visual_chain,
+    run_tolerant_imagemask_content_safety_check,
 )
 from app.services.pdf_compare.semantic import (
     apply_calibrated_confidence,
@@ -494,14 +506,16 @@ def _collect_uninspected_regions(
     return regions
 
 
-def _substantive(diff: dict[str, Any]) -> bool:
+def _substantive(diff: dict[str, Any], *, strict_mode: bool = False) -> bool:
     ev = diff.get("evidence") or {}
     kind = ev.get("kind")
     if kind == "undecodable_image_pair":
         return False
-    if diff.get("risk") == "low" and bool(ev.get("informational")):
+    if not strict_mode and diff.get("risk") == "low" and bool(ev.get("informational")):
         return False
     if diff["diffType"] in _CONTENT_TYPES:
+        return True
+    if strict_mode and diff["diffType"] in {"layout", "technical"}:
         return True
     if diff["diffType"] == "pdf_object":
         return kind in {
@@ -514,7 +528,9 @@ def _substantive(diff: dict[str, Any]) -> bool:
         } or diff.get("risk") in {"high", "medium"}
     if diff["diffType"] != "page_structure":
         return False
-    if kind in {"reordered", "page_count_shortage"}:
+    if kind in {"reordered", "page_count_shortage", "extra_pages"}:
+        return True
+    if strict_mode and kind in {"missing", "added", "split_candidate", "merge_candidate", "nm_reflow_group"}:
         return True
     if kind in {"missing", "added"}:
         # P0-4 Fail-Closed：删除或新增纯图页/矢量页与文字页一样属于实质差异
@@ -582,6 +598,8 @@ def is_layout_shift_diff(diff: dict[str, Any]) -> bool:
     if dtype not in {"layout", "technical"}:
         return False
     ev = diff.get("evidence") if isinstance(diff.get("evidence"), dict) else {}
+    if str(ev.get("subKind") or "").strip().lower() == "document_spec_mismatch":
+        return False
     kind = str(ev.get("kind") or "").strip().lower()
     return kind in _NON_DIFF_LAYOUT_FORMAT_KINDS
 
@@ -591,9 +609,13 @@ def evaluate_page_count_integrity(
     new_page_count: int,
     *,
     reflow_windows: int = 0,
+    strict_mode: bool = False,
 ) -> dict[str, Any]:
     """Evaluate target PDF page-count completeness against baseline PDF.
 
+    In `strict_mode=True`, zero-page-count tolerance is enforced: ANY missing or extra
+    page is flagged as a severe structural difference.
+    In `tolerant` mode (default):
     - Missing >= 3 pages (old - new > 2): severe page-count shortage ("shortage").
     - Missing 1-2 pages (1 <= old - new <= 2) caused by layout reflow: tolerated ("tolerant_reflow").
     - Missing 1-2 pages without detected reflow: flagged for per-page check ("check_missing_pages").
@@ -603,6 +625,39 @@ def evaluate_page_count_integrity(
     old_n = max(0, int(old_page_count or 0))
     new_n = max(0, int(new_page_count or 0))
     missing_delta = old_n - new_n
+    if strict_mode:
+        if missing_delta > 0:
+            return {
+                "status": "shortage",
+                "oldPageCount": old_n,
+                "newPageCount": new_n,
+                "delta": -missing_delta,
+                "missingCount": missing_delta,
+                "tolerancePages": 0,
+                "isSevereDiff": True,
+                "note": f"严格核验模式：目标文档比基准文档少 {missing_delta} 页（零容差），判定为页数缺失差异。",
+            }
+        if missing_delta < 0:
+            return {
+                "status": "extra_pages",
+                "oldPageCount": old_n,
+                "newPageCount": new_n,
+                "delta": -missing_delta,
+                "missingCount": 0,
+                "tolerancePages": 0,
+                "isSevereDiff": True,
+                "note": f"严格核验模式：目标文档比基准文档多 {-missing_delta} 页（零容差），判定为页数新增差异。",
+            }
+        return {
+            "status": "ok",
+            "oldPageCount": old_n,
+            "newPageCount": new_n,
+            "delta": 0,
+            "missingCount": 0,
+            "tolerancePages": 0,
+            "isSevereDiff": False,
+            "note": f"严格核验模式：页数完整一致（均为 {old_n} 页）。",
+        }
     if missing_delta > LAYOUT_REFLOW_PAGE_TOLERANCE:
         return {
             "status": "shortage",
@@ -677,13 +732,14 @@ def _evaluate_verdict(
     unresolved_conflicts: list[dict[str, Any]] | None = None,
     uninspected_regions: list[dict[str, Any]] | None = None,
     identical_bytes: bool = False,
+    strict_mode: bool = False,
 ) -> tuple[str, str, list[str]]:
     pages = list(old_doc.get("pages") or []) + list(new_doc.get("pages") or [])
     uncovered = any(not _page_covered(page, coverage, coverage["ocr"], identical_bytes=identical_bytes) for page in pages)
     blocking_uninspected = [r for r in (uninspected_regions or []) if r.get("blocking")]
     reasons: list[str] = []
 
-    has_substantive_fail = any(_substantive(diff) for diff in diffs) or coverage.get("integrity") == "failed"
+    has_substantive_fail = any(_substantive(diff, strict_mode=strict_mode) for diff in diffs) or coverage.get("integrity") == "failed"
     is_incomplete = (
         not old_doc.get("ok")
         or not new_doc.get("ok")
@@ -711,17 +767,23 @@ def _evaluate_verdict(
     verdict_cn, verdict_code = STANDARD_TO_ENGINE[std]
 
     if std == "FAIL":
-        if any(diff.get("diffType") == "pdf_object" and _substantive(diff) for diff in diffs):
+        if any(diff.get("diffType") == "pdf_object" and _substantive(diff, strict_mode=strict_mode) for diff in diffs):
             reasons.append("检出 PDF 内部对象（表单/超链接/附件/图层/字体编码/签章）实质差异")
-        if any(diff.get("diffType") in _CONTENT_TYPES and _substantive(diff) for diff in diffs):
+        if any(diff.get("diffType") in _CONTENT_TYPES and _substantive(diff, strict_mode=strict_mode) for diff in diffs):
             reasons.append("检出内容/数值/表格/图形或二维码实质差异")
+        if strict_mode and any(diff.get("diffType") in {"layout", "technical"} for diff in diffs):
+            reasons.append("严格核验模式检出版式布局、字体样式、空间位置、规格几何或原始显示格式差异")
         if any(
             diff.get("diffType") == "page_structure"
             and str((diff.get("evidence") or {}).get("kind") or "") == "page_count_shortage"
             for diff in diffs
         ):
-            reasons.append("目标文档页数完整性校验未通过（缺页超出排版容差 1–2 页，属严重差异）")
-        if any(diff.get("diffType") == "page_structure" and _substantive(diff) for diff in diffs):
+            reasons.append(
+                "严格核验模式页数完整性校验未通过（零容差）"
+                if strict_mode
+                else "目标文档页数完整性校验未通过（缺页超出排版容差 1–2 页，属严重差异）"
+            )
+        if any(diff.get("diffType") == "page_structure" and _substantive(diff, strict_mode=strict_mode) for diff in diffs):
             reasons.append("检出实质页面增删（含纯图页）或页序重排差异")
         if coverage.get("integrity") == "failed":
             reasons.append("数字签章 ByteRange 或完整性校验未通过")
@@ -1044,12 +1106,22 @@ def compare_pdf_bytes(
     llm_client: Any = None,
     progress_callback: Any = None,
     compare_mode: str | None = None,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> dict[str, Any]:
     from app.services import model_scene
 
     t_total_start = time.monotonic()
     stage_timings_ms: dict[str, float] = {}
+    active_verification_mode = normalize_verification_mode(verification_mode, compare_mode=compare_mode)
+    is_strict = active_verification_mode == VerificationMode.STRICT
+    active_doc_profile = resolve_document_spec_profile(document_profile)
+    strategy_fp = build_strategy_fingerprint(active_verification_mode.value, active_doc_profile.profile_id)
     active_compare_mode = normalize_compare_mode(compare_mode)
+    if is_strict and active_compare_mode == CompareMode.ADAPTIVE_COMPARE:
+        active_compare_mode = CompareMode.FULL_COMPARE
+    document_spec_report: dict[str, Any] | None = None
+    visual_precision_telemetry: dict[str, Any] | None = None
 
     def _report_progress(stage: str, message: str, percent: int) -> None:
         if progress_callback is None:
@@ -1188,6 +1260,7 @@ def compare_pdf_bytes(
         short_circuit_pairs: list[dict[str, Any]] = []
         mode_skipped_pairs: list[dict[str, Any]] = []
         active_pairs: list[dict[str, Any]] = []
+        fast_path_audit: dict[str, Any] | None = None
 
         if old_doc.get("ok") and new_doc.get("ok"):
             identical = identical_bytes
@@ -1208,6 +1281,8 @@ def compare_pdf_bytes(
                         "confident": True,
                         "needsReview": False,
                         "reason": "两份 PDF 字节完全一致，按页序一对一对应",
+                        "mappingStatus": "confirmed",
+                        "mappingTrack": "track_a_identical_bytes",
                     }
                     for p in old_doc["pages"]
                 ]
@@ -1225,7 +1300,7 @@ def compare_pdf_bytes(
                     new_session=new_session,
                     identical_bytes=True,
                 )
-                # 同一文件字节级相同：图形和视觉差分为零，仍保留对象/签章自检结果
+                # 同一文件字节级相同：图形和视觉差分为零，仍保留对象/签章自检与文档规范核验结果
                 visual_diffs, visual_pages, visual_state = [], [], "verified"
                 semantic_roi_report: dict[str, Any] = {
                     "eligiblePairs": 0,
@@ -1241,6 +1316,25 @@ def compare_pdf_bytes(
                     "uninspectedRegions": [],
                 }
                 diffs.extend(obj_diffs)
+                if is_strict or active_doc_profile.profile_id != "none":
+                    spec_diffs, document_spec_report = inspect_document_spec_and_geometry(
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        pairs,
+                        profile=active_doc_profile,
+                    )
+                    diffs.extend(spec_diffs)
+                fast_path_audit = {
+                    "fileByteIdentical": True,
+                    "specChecked": bool(document_spec_report is not None),
+                    "specCompliant": (
+                        bool(document_spec_report.get("compliant", True))
+                        if isinstance(document_spec_report, dict)
+                        else True
+                    ),
+                    "integrityStatus": integrity_state,
+                    "objectsStatus": objects_state,
+                }
                 if diffs:
                     ledger.record(diffs)
                 confident = [
@@ -1272,7 +1366,13 @@ def compare_pdf_bytes(
                     and any(p.get("needsHybridOcr") and p.get("textExtractable") for p in old_doc["pages"])
                     and any(p.get("needsHybridOcr") and p.get("textExtractable") for p in new_doc["pages"])
                 ):
-                    pre_pairs = match_pages(old_doc["pages"], new_doc["pages"])
+                    pre_pairs = match_pages(
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        strict_mode=is_strict,
+                        old_doc_handle=old_session.doc,
+                        new_doc_handle=new_session.doc,
+                    )
                 _, ocr_state, _ = apply_ocr_and_qr(
                     old_bytes,
                     new_bytes,
@@ -1290,7 +1390,13 @@ def compare_pdf_bytes(
                 pairs = (
                     pre_pairs
                     if (pre_pairs is not None and ocr_state == "not_needed")
-                    else match_pages(old_doc["pages"], new_doc["pages"])
+                    else match_pages(
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        strict_mode=is_strict,
+                        old_doc_handle=old_session.doc,
+                        new_doc_handle=new_session.doc,
+                    )
                 )
                 stage_timings_ms["matchMs"] = round((time.monotonic() - t_match) * 1000.0, 2)
 
@@ -1436,6 +1542,7 @@ def compare_pdf_bytes(
                     matched_table_pairs=table_audit.get("matchedPairs"),
                     reflow_audit_out=reflow_audits,
                     all_pairs=pairs,
+                    strict_mode=is_strict,
                 )
                 diffs.extend(table_diffs)
                 stage_timings_ms["tablesAndTextMs"] = round((time.monotonic() - t_struct) * 1000.0, 2)
@@ -1447,10 +1554,25 @@ def compare_pdf_bytes(
                     active_pairs,
                     old_session=old_session,
                     new_session=new_session,
+                    strict_mode=is_strict,
                 )
                 diffs.extend(gfx_diffs)
                 diffs.extend(qr_diffs)
                 diffs.extend(obj_diffs)
+                if is_strict:
+                    spec_diffs, document_spec_report = inspect_document_spec_and_geometry(
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        pairs,
+                        profile=active_doc_profile,
+                    )
+                    typo_diffs = inspect_strict_typography_and_layout(
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        active_pairs,
+                    )
+                    diffs.extend(spec_diffs)
+                    diffs.extend(typo_diffs)
                 ledger.record(diffs)
                 if feature_flags.layout_health:
                     layout_old_pages = (
@@ -1474,6 +1596,19 @@ def compare_pdf_bytes(
                     new_pages=new_doc["pages"],
                     ledger=ledger,
                 )
+                if is_strict:
+                    # Guard against fusion.py tolerant benign_font_family_mapping downgrade in strict mode
+                    for d in diffs:
+                        ev_d = d.get("evidence") if isinstance(d.get("evidence"), dict) else {}
+                        if ev_d.get("strictMode") and ev_d.get("toleranceLayer") in {
+                            "major_typography_change",
+                            "major_business_shift",
+                        }:
+                            if d.get("risk") == "low":
+                                d["risk"] = "medium"
+                            if ev_d.get("informational"):
+                                ev_d["informational"] = False
+                            d["needsReview"] = True
                 stage_timings_ms["objectsAndGraphicsMs"] = round(
                     ((t_struct - t_obj) + (time.monotonic() - t_gfx)) * 1000.0,
                     2,
@@ -1493,22 +1628,52 @@ def compare_pdf_bytes(
                 stage_timings_ms["visualVerifyMs"] = round((time.monotonic() - t_vverify) * 1000.0, 2)
                 explained = collect_explained_boxes(diffs)
                 heat_path = Path(heatmap_dir) if heatmap_dir else None
-                _report_progress("visual_compare", "正在执行全页配准与局部视觉比对...", 91)
-                t_vcomp = time.monotonic()
-                visual_diffs, active_visual_pages, visual_state = compare_visual(
-                    old_bytes,
-                    new_bytes,
-                    old_doc["pages"],
-                    new_doc["pages"],
-                    active_pairs,
-                    heat_path,
-                    explained_boxes=explained,
-                    only_on_diff=save_heatmaps_only_on_diff,
-                    old_session=old_session,
-                    new_session=new_session,
-                    structural_diffs=diffs,
-                    registration_cache=visual_reg_cache,
+                _report_progress(
+                    "visual_compare",
+                    "正在执行严格全分辨率确定性视觉与 ImageMask 核验..." if is_strict else "正在执行全页配准与局部视觉比对...",
+                    91,
                 )
+                t_vcomp = time.monotonic()
+                if is_strict:
+                    visual_diffs, active_visual_pages, visual_state, visual_precision_telemetry = (
+                        run_strict_deterministic_visual_chain(
+                            old_session.doc,
+                            new_session.doc,
+                            old_doc["pages"],
+                            new_doc["pages"],
+                            active_pairs,
+                            heatmap_dir=heat_path,
+                            only_on_diff=save_heatmaps_only_on_diff,
+                            structural_diffs=diffs,
+                        )
+                    )
+                else:
+                    visual_diffs, active_visual_pages, visual_state = compare_visual(
+                        old_bytes,
+                        new_bytes,
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        active_pairs,
+                        heat_path,
+                        explained_boxes=explained,
+                        only_on_diff=save_heatmaps_only_on_diff,
+                        old_session=old_session,
+                        new_session=new_session,
+                        structural_diffs=diffs,
+                        registration_cache=visual_reg_cache,
+                    )
+                    # Tolerant content safety net: 1-bit ImageMask native XOR check prevents
+                    # 96 DPI downsampling from missing decimal dots / single-char edits on 600 DPI clauses.
+                    im_safety_diffs = run_tolerant_imagemask_content_safety_check(
+                        old_session.doc,
+                        new_session.doc,
+                        old_doc["pages"],
+                        new_doc["pages"],
+                        active_pairs,
+                        existing_visual_diffs=visual_diffs,
+                    )
+                    if im_safety_diffs:
+                        visual_diffs = list(visual_diffs) + im_safety_diffs
                 visual_pages = list(active_visual_pages)
                 for sc_pair in short_circuit_pairs:
                     visual_pages.append(
@@ -1610,16 +1775,18 @@ def compare_pdf_bytes(
 
             _report_progress("finalize", "正在生成核验结论与核心字段对照...", 96)
             t_fin = time.monotonic()
-            diffs = refine_semantic_diffs(diffs, old_doc["pages"], new_doc["pages"])
+            if not is_strict:
+                diffs = refine_semantic_diffs(diffs, old_doc["pages"], new_doc["pages"])
             apply_calibrated_confidence(diffs, old_doc["pages"], new_doc["pages"], pairs)
             if enable_semantic_verify or semantic_verifier is not None:
                 with model_scene.capture_ai_traces() as sem_traces:
                     run_semantic_verification(diffs, verifier=semantic_verifier)
                 captured_ai_calls.extend(sem_traces)
-            for diff in diffs:
-                adjusted = active_policy.adjust_diff_risk(diff, policy_context)
-                if adjusted:
-                    diff.update(adjusted)
+            if not is_strict:
+                for diff in diffs:
+                    adjusted = active_policy.adjust_diff_risk(diff, policy_context)
+                    if adjusted:
+                        diff.update(adjusted)
             stage_timings_ms["finalizeAndPolicyMs"] = round((time.monotonic() - t_fin) * 1000.0, 2)
 
         for index, diff in enumerate(diffs, start=1):
@@ -1678,17 +1845,22 @@ def compare_pdf_bytes(
             uninspected_regions.extend(mode_uninspected)
         for roi_un in semantic_roi_report.get("uninspectedRegions") or []:
             uninspected_regions.append(roi_un)
+        if isinstance(visual_precision_telemetry, dict):
+            for vis_un in visual_precision_telemetry.get("uninspectedRegions") or []:
+                uninspected_regions.append(vis_un)
         uninspected_regions = deduplicate_uninspected_regions(uninspected_regions)
-        # 版式位移与字体格式变化不算差异：在视觉解释框计算完成后统一剔除，避免影响裁决或输出至前端
-        diffs = [d for d in diffs if not is_layout_shift_diff(d)]
+        # 容错模式下剔除纯版式位移与字体格式变化；严格核验模式完整保留全部差异
+        if not is_strict:
+            diffs = [d for d in diffs if not is_layout_shift_diff(d)]
 
-        # 页数完整性检查：目标文档少 3 页及以上必判严重缺页差异；排版重排引起的少 1–2 页不算差异
+        # 页数完整性检查：严格模式零容差；容错模式少 3 页及以上必判严重缺页，排版重排少 1–2 页容忍
         page_count_integrity = evaluate_page_count_integrity(
             int(old_doc.get("pageCount") or 0),
             int(new_doc.get("pageCount") or 0),
             reflow_windows=len(reflow_audits),
+            strict_mode=is_strict,
         )
-        if page_count_integrity["status"] == "tolerant_reflow":
+        if not is_strict and page_count_integrity["status"] == "tolerant_reflow":
             diffs = [
                 d
                 for d in diffs
@@ -1723,10 +1895,45 @@ def compare_pdf_bytes(
                         "method": "page-count-integrity",
                         "evidence": {
                             "kind": "page_count_shortage",
+                            "strictMode": is_strict,
                             "oldPageCount": old_cnt,
                             "newPageCount": new_cnt,
                             "missingCount": miss_cnt,
-                            "tolerancePages": LAYOUT_REFLOW_PAGE_TOLERANCE,
+                            "tolerancePages": 0 if is_strict else LAYOUT_REFLOW_PAGE_TOLERANCE,
+                            "note": page_count_integrity["note"],
+                        },
+                    }
+                )
+        elif is_strict and page_count_integrity["status"] == "extra_pages":
+            has_extra_diff = any(
+                str(d.get("diffType") or "").strip().lower() == "page_structure"
+                and str((d.get("evidence") or {}).get("kind") or "").strip().lower() in {"added", "extra_pages"}
+                for d in diffs
+            )
+            if not has_extra_diff:
+                old_cnt = page_count_integrity["oldPageCount"]
+                new_cnt = page_count_integrity["newPageCount"]
+                diffs.append(
+                    {
+                        "id": f"page-extra-{old_cnt}-to-{new_cnt}",
+                        "diffType": "page_structure",
+                        "risk": "high",
+                        "confidence": 1.0,
+                        "needsReview": True,
+                        "oldPage": None,
+                        "newPage": None,
+                        "oldText": f"基准文档共 {old_cnt} 页",
+                        "newText": f"目标文档共 {new_cnt} 页（多 {new_cnt - old_cnt} 页）",
+                        "oldBBox": None,
+                        "newBBox": None,
+                        "method": "page-count-integrity",
+                        "evidence": {
+                            "kind": "extra_pages",
+                            "strictMode": True,
+                            "oldPageCount": old_cnt,
+                            "newPageCount": new_cnt,
+                            "extraCount": new_cnt - old_cnt,
+                            "tolerancePages": 0,
                             "note": page_count_integrity["note"],
                         },
                     }
@@ -1741,6 +1948,7 @@ def compare_pdf_bytes(
             unresolved_conflicts=unresolved_conflicts,
             uninspected_regions=uninspected_regions,
             identical_bytes=identical_bytes and bool(old_doc.get("ok")),
+            strict_mode=is_strict,
         )
         standard_verdict = to_standard_verdict(verdict_code)
 
@@ -1750,7 +1958,7 @@ def compare_pdf_bytes(
         total_pages_n = len(all_pages_list)
 
         def _count_channel_diffs(dtypes: set[str]) -> int:
-            return sum(1 for d in diffs if str(d.get("diffType") or "") in dtypes and _substantive(d))
+            return sum(1 for d in diffs if str(d.get("diffType") or "") in dtypes and _substantive(d, strict_mode=is_strict))
 
         # text
         t_st = coverage["text"]
@@ -1990,6 +2198,64 @@ def compare_pdf_bytes(
         high_risk = sum(1 for diff in diffs if diff["risk"] == "high")
         review_count = sum(1 for diff in diffs if diff.get("needsReview"))
 
+        # Structured Page Mapping Summary for transparent API/UI diagnostics
+        fallback_tracks: dict[str, int] = {}
+        uncertain_details: list[dict[str, Any]] = []
+        pm_confirmed = 0
+        pm_fallback = 0
+        pm_reordered = 0
+        pm_ambiguous = 0
+        pm_unreadable = 0
+        for pair in pairs:
+            m_st = str(pair.get("mappingStatus") or "")
+            m_tr = str(pair.get("mappingTrack") or "track_b_content")
+            if m_st == "confirmed_via_fallback":
+                pm_fallback += 1
+                fallback_tracks[m_tr] = fallback_tracks.get(m_tr, 0) + 1
+            elif m_st == "page_reordered" or pair.get("reordered"):
+                pm_reordered += 1
+            elif m_st == "ambiguous_manual_review" or pair.get("relation") == "uncertain":
+                pm_ambiguous += 1
+                uncertain_details.append(
+                    {
+                        "oldPages": pair.get("oldPages") or [],
+                        "newPages": pair.get("newPages") or [],
+                        "score": pair.get("score"),
+                        "mappingStatus": m_st or "ambiguous_manual_review",
+                        "fallbackAttempted": pair.get("fallbackAttempted") or "",
+                        "reason": pair.get("reason") or "",
+                        "topCandidates": list(pair.get("topCandidates") or [])[:4],
+                    }
+                )
+            elif m_st == "unreadable" or pair.get("relation") == "unreadable":
+                pm_unreadable += 1
+                uncertain_details.append(
+                    {
+                        "oldPages": pair.get("oldPages") or [],
+                        "newPages": pair.get("newPages") or [],
+                        "score": pair.get("score"),
+                        "mappingStatus": "unreadable",
+                        "fallbackAttempted": pair.get("fallbackAttempted") or "",
+                        "reason": pair.get("reason") or "",
+                        "topCandidates": list(pair.get("topCandidates") or [])[:4],
+                    }
+                )
+            elif pair.get("relation") == "one_to_one" and pair.get("confident"):
+                pm_confirmed += 1
+        page_mapping_summary = {
+            "totalPairs": len(pairs),
+            "confirmedCount": pm_confirmed,
+            "fallbackConfirmedCount": pm_fallback,
+            "reorderedCount": pm_reordered,
+            "addedCount": added,
+            "missingCount": missing,
+            "splitMergeCount": split_merge,
+            "ambiguousCount": pm_ambiguous,
+            "unreadableCount": pm_unreadable,
+            "fallbackTracks": fallback_tracks,
+            "uncertainDetails": uncertain_details[:20],
+        }
+
         old_pua_mappings = [
             {**entry, "page": int(page["pageNumber"])}
             for page in (old_doc.get("pages") or [])
@@ -2142,7 +2408,10 @@ def compare_pdf_bytes(
             "id": task_id,
             "engineVersion": "engine-v3.0-perf",
             "compareMode": active_compare_mode.value,
-            "visualAuditMode": visual_audit_summary["mode"],
+            "verificationMode": active_verification_mode.value,
+            "documentProfile": active_doc_profile.profile_id,
+            "strategyVersion": strategy_fp,
+            "visualAuditMode": "strict_deterministic_v0_v3" if is_strict else visual_audit_summary["mode"],
             "documentType": active_policy.policy_id,
             "policyInfo": policy_info.to_dict(),
             "documentIdentity": doc_identity.to_dict(),
@@ -2174,10 +2443,13 @@ def compare_pdf_bytes(
                 "missingPages": missing,
                 "splitMergeCandidates": split_merge,
                 "diffCount": len(diffs),
+                "rawDiffCount": len(diffs),
                 "eventCount": len(difference_events),
+                "distinctEventCount": len(difference_events),
                 "substantiveEventCount": sum(1 for e in difference_events if e.get("isSubstantive")),
                 "highRiskCount": high_risk,
                 "reviewCount": review_count,
+                "pageMappingSummary": page_mapping_summary,
                 "noiseTiers": noise_tiers,
                 "coverage": coverage,
                 "detectionConfidence": det_summary,
@@ -2187,6 +2459,9 @@ def compare_pdf_bytes(
                 "logicalTables": logical_tables_summary,
                 "globalReflow": global_reflow_summary,
                 "pageCountIntegrity": page_count_integrity,
+                "verificationMode": active_verification_mode.value,
+                "documentProfile": active_doc_profile.profile_id,
+                "strategyVersion": strategy_fp,
                 "visualAudit": visual_audit_summary,
                 "semanticRoiVisual": {
                     k: v for k, v in semantic_roi_report.items() if k != "uninspectedRegions"
@@ -2226,6 +2501,16 @@ def compare_pdf_bytes(
         }
         if layout_health is not None:
             result["layoutHealth"] = layout_health
+        if document_spec_report is not None:
+            result["documentSpecReport"] = document_spec_report
+            result["summary"]["documentSpecReport"] = document_spec_report
+        if fast_path_audit is not None:
+            result["summary"]["fastPathAudit"] = fast_path_audit
+        if visual_precision_telemetry is not None:
+            vis_tel_clean = {k: v for k, v in visual_precision_telemetry.items() if k != "uninspectedRegions"}
+            vis_tel_clean["uninspectedRegionsCount"] = len(visual_precision_telemetry.get("uninspectedRegions") or [])
+            result["visualPrecisionTelemetry"] = vis_tel_clean
+            result["summary"]["visualPrecisionTelemetry"] = vis_tel_clean
         if include_core_checks:
             result["coreChecks"] = core_checks
             if core_checks_meta:

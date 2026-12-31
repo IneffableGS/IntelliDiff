@@ -145,11 +145,19 @@ def _evaluate_thumb_pair(l_arr: np.ndarray, r_arr: np.ndarray, *, max_mad: float
     return _thumb_ssim(l_arr, r_arr) >= min_ssim
 
 
-def _images_perceptually_similar(left_item: dict[str, Any], right_item: dict[str, Any]) -> bool:
+def _images_perceptually_similar(
+    left_item: dict[str, Any],
+    right_item: dict[str, Any],
+    *,
+    strict_mode: bool = False,
+) -> bool:
     l_sha = left_item.get("sha256") or ""
     r_sha = right_item.get("sha256") or ""
     if l_sha and l_sha == r_sha:
         return True
+    # Strict mode NEVER trusts 128-256px thumbnail / dHash / SSIM approximation as proof of equality
+    if strict_mode:
+        return False
     # P0-4 Fail-Closed：两侧均无有效像素哈希时严禁静默判等
     if not l_sha and not r_sha:
         return False
@@ -282,10 +290,20 @@ def extract_images(
             width = cached["width"]
             height = cached["height"]
             mask_only = bool(cached.get("maskOnly"))
+            is_image_mask = bool(cached.get("isImageMask")) or mask_only
             decode_failed = bool(cached.get("decodeFailed"))
+            raw_stream_sha = str(cached.get("rawStreamSha256") or "")
+            raw_w_cached = int(cached.get("rawWidth") or width or 0)
+            raw_h_cached = int(cached.get("rawHeight") or height or 0)
         else:
             raw_w = int(info[2] or 0)
             raw_h = int(info[3] or 0)
+            raw_bpc = int(info[4] or 0) if len(info) > 4 else 0
+            raw_cs = str(info[5] or "").strip() if len(info) > 5 else ""
+            is_image_mask = bool(raw_bpc == 1 and raw_cs == "")
+            raw_w_cached = raw_w
+            raw_h_cached = raw_h
+            raw_stream_sha = ""
             mask_only = False
             decode_failed = False
             if raw_w * raw_h > _LARGE_IMAGE_PIXEL_LIMIT:
@@ -301,6 +319,7 @@ def extract_images(
                     digest = hashlib.sha256(
                         f"raw:{width}x{height}:".encode("ascii") + raw_bytes
                     ).hexdigest()
+                    raw_stream_sha = digest
                     rect0 = rects[0]
                     clip_rect = (rect0 * rot_mat) if rot_mat is not None else pymupdf.Rect(rect0)
                     clip_rect.normalize()
@@ -334,13 +353,24 @@ def extract_images(
                 try:
                     pix = pymupdf.Pixmap(doc, xref)
                     if pix.colorspace is None:
-                        # 纯图形蒙版无色彩空间，显式标记 maskOnly 交由视觉通道并计入未直接解码区域
+                        # 纯图形蒙版无色彩空间，显式标记 maskOnly 交由视觉通道并计入未直接解码区域；
+                        # 同时保留 rawStreamSha256 供页面匹配与 1-bit 资产指纹识别（零整页 RGB 展开）
                         pix = None
                         digest = ""
                         dhash = ""
                         thumb = None
                         width = height = 0
                         mask_only = True
+                        try:
+                            mask_raw = doc.xref_stream_raw(xref) or b""
+                            if mask_raw:
+                                if raw_size_cache is not None:
+                                    raw_size_cache[xref] = len(mask_raw)
+                                raw_stream_sha = hashlib.sha256(
+                                    f"raw:{raw_w}x{raw_h}:".encode("ascii") + mask_raw
+                                ).hexdigest()
+                        except Exception:
+                            raw_stream_sha = ""
                     else:
                         if pix.alpha:
                             pix = pymupdf.Pixmap(pix, 0)
@@ -349,6 +379,7 @@ def extract_images(
                         width, height = pix.width, pix.height
                         samples = pix.samples
                         digest = hashlib.sha256(f"{width}x{height}:".encode("ascii") + samples).hexdigest()
+                        raw_stream_sha = digest
                         rgb = np.frombuffer(samples, dtype=np.uint8).reshape(height, width, 3)
                         thumb = cv2.resize(rgb, (_THUMB_SIZE, _THUMB_SIZE), interpolation=cv2.INTER_AREA).copy()
                         dhash = _dhash_hex(rgb)
@@ -362,11 +393,15 @@ def extract_images(
             if image_cache is not None:
                 image_cache[xref] = {
                     "sha256": digest,
+                    "rawStreamSha256": raw_stream_sha,
+                    "rawWidth": raw_w_cached,
+                    "rawHeight": raw_h_cached,
                     "dhash": dhash,
                     "thumb": thumb,
                     "width": width,
                     "height": height,
                     "maskOnly": mask_only,
+                    "isImageMask": is_image_mask or mask_only,
                     "decodeFailed": decode_failed,
                 }
         smask_xref = int(info[1] or 0) if len(info) > 1 else 0
@@ -378,11 +413,15 @@ def extract_images(
                     "xref": xref,
                     "smask": smask_xref,
                     "sha256": digest,
+                    "rawStreamSha256": raw_stream_sha,
+                    "rawWidth": raw_w_cached,
+                    "rawHeight": raw_h_cached,
                     "dhash": dhash,
                     "thumb": thumb,
                     "width": width,
                     "height": height,
                     "maskOnly": mask_only,
+                    "isImageMask": is_image_mask or mask_only,
                     "decodeFailed": decode_failed,
                     "index": index,
                 }
@@ -2023,6 +2062,7 @@ def diff_graphics_with_audit(
     *,
     old_session: Any = None,
     new_session: Any = None,
+    strict_mode: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run rendering-aware graphic/vector/stamp/image diffing and return honest capability receipts."""
     old_map = {int(page["pageNumber"]): page for page in old_pages}
@@ -2055,10 +2095,10 @@ def diff_graphics_with_audit(
             new_page = new_map[pair["newPage"]]
             stamp_inspected_old.add(int(pair["oldPage"]))
             stamp_inspected_new.add(int(pair["newPage"]))
-            bands = compute_page_anchor_bands(old_page, new_page)
+            bands = None if strict_mode else compute_page_anchor_bands(old_page, new_page)
             diffs.extend(_diff_group_vector_occlusions([old_page], [new_page]))
             diffs.extend(_diff_page_drawings(old_page, new_page, anchor_bands=bands))
-            diffs.extend(_diff_page_images(old_page, new_page, anchor_bands=bands))
+            diffs.extend(_diff_page_images(old_page, new_page, anchor_bands=bands, strict_mode=strict_mode))
             checkbox_diffs, _, _ = _diff_vector_checkboxes(old_page, new_page)
             diffs.extend(checkbox_diffs)
             diffs.extend(_diff_page_stamps(old_page, new_page))
@@ -2567,6 +2607,7 @@ def _diff_page_images(
     new_page: dict[str, Any],
     *,
     anchor_bands: list[dict[str, float]] | None = None,
+    strict_mode: bool = False,
 ) -> list[dict[str, Any]]:
     raw_left = list(old_page.get("images") or [])
     raw_right = list(new_page.get("images") or [])
@@ -2636,7 +2677,7 @@ def _diff_page_images(
             if j in shifted_right:
                 continue
             r_item = right[j]
-            if not _images_perceptually_similar(l_item, r_item):
+            if not _images_perceptually_similar(l_item, r_item, strict_mode=strict_mode):
                 continue
             rb = r_item["bbox"]
             x_overlap = min(lb[2], rb[2]) - max(lb[0], rb[0])
@@ -2776,7 +2817,41 @@ def _diff_page_images(
                 )
             )
             continue
-        if _images_perceptually_similar(left_item, right_item):
+        if _images_perceptually_similar(left_item, right_item, strict_mode=strict_mode):
+            if strict_mode:
+                lb = left_item.get("bbox")
+                rb = right_item.get("bbox")
+                if lb and rb and len(lb) >= 4 and len(rb) >= 4:
+                    dx_i = abs(float(rb[0]) - float(lb[0]))
+                    dy_i = abs(float(rb[1]) - float(lb[1]))
+                    dw_i = abs((float(rb[2]) - float(rb[0])) - (float(lb[2]) - float(lb[0])))
+                    dh_i = abs((float(rb[3]) - float(rb[1])) - (float(lb[3]) - float(lb[1])))
+                    if max(dx_i, dy_i, dw_i, dh_i) > 1.5:
+                        diffs.append(
+                            _make(
+                                "layout",
+                                "medium",
+                                0.94,
+                                True,
+                                old_page["pageNumber"],
+                                new_page["pageNumber"],
+                                f"图片 {left_item.get('width')}x{left_item.get('height')}",
+                                f"严格模式图片位置/尺寸变化 dx={round(dx_i, 2)}pt dy={round(dy_i, 2)}pt dw={round(dw_i, 2)}pt dh={round(dh_i, 2)}pt",
+                                lb,
+                                rb,
+                                old_size,
+                                new_size,
+                                "pymupdf-image",
+                                {
+                                    "kind": "image_shift",
+                                    "strictMode": True,
+                                    "dx": round(float(rb[0]) - float(lb[0]), 2),
+                                    "dy": round(float(rb[1]) - float(lb[1]), 2),
+                                    "dw": round(dw_i, 2),
+                                    "dh": round(dh_i, 2),
+                                },
+                            )
+                        )
             continue
         # Large embedded image (>=45% page area: full-page cover, background paper, scan, or
         # flattened vs layered foreground): NEVER emit a full-page red SHA256 diff directly.

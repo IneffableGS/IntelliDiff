@@ -5,6 +5,8 @@ import {
   PdfCompareDiff,
   PdfCompareDiffType,
   PdfCompareTask,
+  PdfDocumentProfileOption,
+  PdfVerificationMode,
   PdfVisualPage,
 } from '../types/pdfCompare';
 
@@ -13,6 +15,20 @@ export const DOCUMENT_TYPE_LABELS: Record<DocumentTypeOption | string, string> =
   policy_contract: '电子保单',
   product_manual: '产品说明书',
   generic_doc: '通用文档',
+};
+
+export const VERIFICATION_MODE_LABELS: Record<PdfVerificationMode | string, string> = {
+  tolerant: '容错兼容',
+  strict: '严格核验',
+};
+
+export const DOCUMENT_PROFILE_LABELS: Record<PdfDocumentProfileOption | string, string> = {
+  none: '无固定纸型',
+  insurance_policy_b5_landscape: 'ISO B5 横版保单 (250×176mm)',
+  a4_portrait: 'ISO A4 竖版 (210×297mm)',
+  a4_landscape: 'ISO A4 横版 (297×210mm)',
+  product_manual: '产品说明书规范',
+  policy_endorsement: '保险批单规范',
 };
 
 export const COVERAGE_STATUS_LABEL: Record<string, string> = {
@@ -362,7 +378,12 @@ export function filterSidebarEngineDiffs<
     | 'newExtraBoxes'
     | 'evidence'
   >,
->(diffs: T[], documentType?: DocumentTypeOption | string | null): T[] {
+>(
+  diffs: T[],
+  documentType?: DocumentTypeOption | string | null,
+  verificationMode?: PdfVerificationMode | string | null,
+): T[] {
+  const isStrictTask = String(verificationMode || '').trim().toLowerCase() === 'strict';
   const kept: Array<{
     diff: T;
     oldNorm: string;
@@ -370,12 +391,13 @@ export function filterSidebarEngineDiffs<
   }> = [];
 
   for (const diff of diffs) {
-    if (isLayoutShiftDiff(diff)) continue;
-    if (shouldHideSidebarDiffForDocumentType(diff, documentType)) continue;
+    const isStrictDiff = isStrictTask || Boolean(diff.evidence?.strictMode);
+    if (!isStrictDiff && isLayoutShiftDiff(diff)) continue;
+    if (!isStrictDiff && shouldHideSidebarDiffForDocumentType(diff, documentType)) continue;
     const oldText = formatReadableDiffText(diff, 'old');
     const newText = formatReadableDiffText(diff, 'new');
     if (shouldHideEmptyUnanchoredDiff(diff, oldText, newText)) continue;
-    if (shouldHideSameContentNonSubstantiveDiff(diff, oldText, newText)) continue;
+    if (!isStrictDiff && shouldHideSameContentNonSubstantiveDiff(diff, oldText, newText)) continue;
 
     const oldNorm = normalizeTextForContentEquality(oldText);
     const newNorm = normalizeTextForContentEquality(newText);
@@ -384,6 +406,7 @@ export function filterSidebarEngineDiffs<
         (prev.oldPage ?? null) !== (diff.oldPage ?? null) ||
         (prev.newPage ?? null) !== (diff.newPage ?? null) ||
         prev.diffType !== diff.diffType ||
+        (isStrictDiff && String(prev.evidence?.kind || '') !== String(diff.evidence?.kind || '')) ||
         pOld !== oldNorm ||
         pNew !== newNorm
       ) {
@@ -484,7 +507,18 @@ export function formatReadableDiffText(
         side === 'old' ? diff.evidence?.oldPages : diff.evidence?.newPages,
         side === 'old' ? diff.oldPage : diff.newPage,
       );
-      if (label) return `${label}（页码映射置信度不足，需人工复核）`;
+      const cands = Array.isArray(diff.evidence?.topCandidates)
+        ? (diff.evidence?.topCandidates as Array<Record<string, unknown>>)
+            .slice(0, 3)
+            .filter((c) => c && c.newPage != null)
+            .map((c) => `P.${c.newPage}(${Number(c.score ?? 0).toFixed(2)})`)
+            .join('、')
+        : '';
+      if (label) {
+        return cands
+          ? `${label}（页码映射存在未解歧义，候选：${cands}）`
+          : `${label}（页码映射存在未解歧义，需人工复核）`;
+      }
     } else if (kind === 'unreadable') {
       const label = formatPageRangeLabel(
         side === 'old' ? diff.evidence?.oldPages : diff.evidence?.newPages,
@@ -633,6 +667,104 @@ export function recordGroupKey(
   const docType = (rec.documentType || 'policy_contract').trim() || 'policy_contract';
   const docKey = (rec.documentKey || rec.policyNo || rec.id || '').trim();
   return `${docType}::${docKey}`;
+}
+
+const FALLBACK_PATH_LABELS: Record<string, string> = {
+  imagemask_1bit_disambiguation: '1-bit ImageMask 确定性消歧',
+  imagemask_1bit_checked: '1-bit ImageMask 确定性核验',
+  exact_duplicate_equivalence: '重复页等价消歧',
+  strict_track_a_physical_order: '严格模式 Track A 物理页序回退',
+  strict_track_a_ineligible: '严格模式物理页序回退未满足条件',
+  strict_track_a_blocked_unreadable: '页面不可读，阻断物理页序回退',
+  unreadable_guard: '页面解析损坏保护',
+  deterministic_rivals_unresolved: '确定性多维竞争页消歧未决',
+};
+
+/**
+ * Build a concrete, actionable per-page diagnostic summary for page-mapping review diffs
+ * (`uncertain` / `unreadable`) instead of a generic global warning.
+ */
+export function formatPageMappingDiagnostic(
+  diff: Pick<PdfCompareDiff, 'oldPage' | 'newPage' | 'evidence'>,
+): string | null {
+  const ev = diff.evidence || {};
+  const kind = String(ev.kind || '').trim().toLowerCase();
+  if (kind !== 'uncertain' && kind !== 'unreadable') return null;
+
+  const parts: string[] = [];
+  const cands = Array.isArray(ev.topCandidates)
+    ? (ev.topCandidates as Array<Record<string, unknown>>)
+        .slice(0, 3)
+        .filter((c) => c && c.newPage != null)
+        .map((c) => `目标 P.${c.newPage}(${Number(c.score ?? 0).toFixed(2)})`)
+    : [];
+  if (cands.length > 0) {
+    parts.push(`候选页：${cands.join(' / ')}`);
+  }
+  const fb = String(ev.fallbackAttempted || '').trim();
+  if (fb) {
+    parts.push(`已尝试回退：${FALLBACK_PATH_LABELS[fb] || fb}`);
+  }
+  const reason = String(ev.reason || '').trim();
+  if (reason) {
+    parts.push(`触发原因：${reason}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+export interface PageMappingBadgeInfo {
+  tone: 'neutral' | 'warning';
+  label: string;
+  title: string;
+}
+
+/**
+ * Summarize structured page-mapping status for the workbench metadata strip.
+ * Only flags manual review when genuine unresolved ambiguity or unreadable pages remain.
+ */
+export function summarizePageMappingBadge(
+  task: PdfCompareTask | null | undefined,
+): PageMappingBadgeInfo | null {
+  const pm = task?.summary?.pageMappingSummary;
+  if (!pm) return null;
+  const reviewPages = Number(pm.ambiguousCount || 0) + Number(pm.unreadableCount || 0);
+  if (reviewPages > 0) {
+    const affected = (pm.uncertainDetails || [])
+      .slice(0, 5)
+      .map((item) => {
+        const o = (item.oldPages || []).join(',');
+        const n = (item.newPages || []).join(',');
+        return `基准 P.${o || '?'} ↔ 目标 P.${n || '?'}${item.reason ? `（${item.reason}）` : ''}`;
+      })
+      .join('；');
+    return {
+      tone: 'warning',
+      label: `页码映射复核：${reviewPages} 页`,
+      title: affected || `共 ${reviewPages} 页存在未解页面映射歧义或解析异常，请核对对应页候选明细`,
+    };
+  }
+  const fbCount = Number(pm.fallbackConfirmedCount || 0);
+  if (fbCount > 0) {
+    return {
+      tone: 'neutral',
+      label: `页码映射：确定性回退确认 ${fbCount} 页`,
+      title: `全部 ${pm.totalPairs} 对页面已确认，其中 ${fbCount} 页通过确定性回退核验确认（无额外 AI 调用）`,
+    };
+  }
+  const structDelta =
+    Number(pm.reorderedCount || 0) + Number(pm.addedCount || 0) + Number(pm.missingCount || 0);
+  if (structDelta > 0) {
+    const segs: string[] = [];
+    if (pm.addedCount) segs.push(`增 ${pm.addedCount}`);
+    if (pm.missingCount) segs.push(`删 ${pm.missingCount}`);
+    if (pm.reorderedCount) segs.push(`重排 ${pm.reorderedCount}`);
+    return {
+      tone: 'warning',
+      label: `页序结构变更：${segs.join(' · ')}`,
+      title: `检测到页面结构变化（${segs.join('，')}），详见差异列表`,
+    };
+  }
+  return null;
 }
 
 export function resolveArchiveIdentityPayload(input: {

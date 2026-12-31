@@ -857,8 +857,12 @@ export const MultiFormatWorkbench: React.FC<MultiFormatWorkbenchProps> = ({
         setCancelledNotice(null);
         return;
       }
+      const extNote =
+        typeof resp.leaseCancel?.externalCancelNote === 'string' && resp.leaseCancel.externalCancelNote
+          ? ` ${resp.leaseCancel.externalCancelNote}`
+          : '';
       setCancelledNotice(
-        `比对任务 ${taskId} 已停止（状态：已取消），后端计算资源已释放，未写入最终比对结论。`
+        `比对任务 ${taskId} 已停止（状态：已取消），后端计算资源已释放，未写入最终比对结论。${extNote}`
       );
     } catch (err) {
       if (seq !== compareSeqRef.current) return;

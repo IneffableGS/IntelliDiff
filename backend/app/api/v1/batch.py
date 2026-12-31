@@ -533,6 +533,21 @@ def _batch_run_admitted(
         expire_on_commit=False,
     )
     run_async = bool(payload.get("async", False)) if isinstance(payload, dict) else False
+    raw_vmode = payload.get("verificationMode") if isinstance(payload, dict) else None
+    if raw_vmode is not None:
+        if not isinstance(raw_vmode, str) or raw_vmode.strip().lower() not in {"", "tolerant", "strict"}:
+            raise ApiError(400, "validation_error", "verificationMode 必须为 tolerant 或 strict")
+    raw_dprof = payload.get("documentProfile") if isinstance(payload, dict) else None
+    if raw_dprof is not None:
+        if not isinstance(raw_dprof, str):
+            raise ApiError(400, "validation_error", "documentProfile 必须为字符串")
+        if raw_dprof.strip():
+            from app.services.pdf_compare.strict_policy import validate_document_spec_profile
+
+            try:
+                raw_dprof = validate_document_spec_profile(raw_dprof).profile_id
+            except ValueError as exc:
+                raise ApiError(400, "validation_error", str(exc)) from exc
     try:
         job = run_batch(
             session,
@@ -551,6 +566,8 @@ def _batch_run_admitted(
             business_date=business_date,
             start_time=start_time,
             end_time=end_time,
+            verification_mode=(raw_vmode or "").strip().lower() or None,
+            document_profile=(raw_dprof or "").strip() or None,
         )
     except SQLAlchemyError as exc:
         orig = getattr(exc, "orig", None)

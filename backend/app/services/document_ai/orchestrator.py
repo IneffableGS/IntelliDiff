@@ -1662,13 +1662,19 @@ def trigger_task_document_ai(
 
     t_plan0 = time.monotonic()
     doc_type_ns = str(res_peek.get("documentType") or res_peek.get("docType") or "default").strip().lower() or "default"
+    # Strategy-version cache isolation: strict verification NEVER reuses tolerant Document AI caches.
+    strategy_ns = str(res_peek.get("strategyVersion") or "").strip().lower()
+    if not strategy_ns:
+        vmode_peek = str(res_peek.get("verificationMode") or "tolerant").strip().lower()
+        dprof_peek = str(res_peek.get("documentProfile") or "none").strip().lower()
+        strategy_ns = f"{vmode_peek}:{dprof_peek}"
     # DEF-11: Never fall back to a shared global namespace when org_scope is absent;
     # resolve from caller org_scope -> task requestedOrgScope -> strict task-isolated namespace.
     clean_org = str(org_scope or "").strip().lower() or str(res_peek.get("requestedOrgScope") or "").strip().lower()
     if clean_org:
-        cache_ns = f"org:{clean_org}:{doc_type_ns}"
+        cache_ns = f"org:{clean_org}:{doc_type_ns}:{strategy_ns}"
     else:
-        cache_ns = f"task:{task_id.strip().lower()}:{doc_type_ns}"
+        cache_ns = f"task:{task_id.strip().lower()}:{doc_type_ns}:{strategy_ns}"
     effective_strategy = "full_page" if (not cfg.perf_opt_enabled or not cfg.roi_enabled) else (strategy or "auto")
 
     # AUD-V31-01: Run real L1-B visual prescreen (incl. 600 DPI ImageMask), C0/C1 cache & approved template prior

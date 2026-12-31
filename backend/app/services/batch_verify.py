@@ -156,6 +156,8 @@ def build_verification_payload_from_files(
     llm_enabled: bool | None = None,
     llm_client: Any = None,
     progress_callback: Callable[[str, str, int], None] | None = None,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> dict:
     del xml_path
     mode = resolve_mode(old_pdf_path, new_pdf_path)
@@ -222,6 +224,8 @@ def build_verification_payload_from_files(
             llm_enabled=llm_enabled,
             llm_client=llm_client,
             progress_callback=progress_callback,
+            verification_mode=verification_mode,
+            document_profile=document_profile,
         )
         preflight = compare_result.get("preflight") or {}
         old_pre = preflight.get("old") or {}

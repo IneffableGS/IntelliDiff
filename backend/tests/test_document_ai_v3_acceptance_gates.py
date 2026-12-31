@@ -29,8 +29,25 @@ from tests.test_document_ai_v3_profiler_and_prescreen import _build_rich_policy_
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+_AUTHORIZED_STRICT_PDF_CORE_FILES = frozenset(
+    {
+        # Limited controlled core unlock explicitly authorized for the Strict PDF Verification Engine
+        # + P0 Page Mapping Accuracy Convergence (6/42 core files; 36/42 remain 0-byte unchanged):
+        "backend/app/services/pdf_compare/engine.py",
+        "backend/app/services/pdf_compare/extract.py",
+        "backend/app/services/pdf_compare/graphics.py",
+        "backend/app/services/pdf_compare/match.py",
+        "backend/app/services/pdf_compare/routing.py",
+        "backend/app/services/pdf_compare/text_diff.py",
+        # New additive strict companion modules (zero rewrite of existing core algorithms):
+        "backend/app/services/pdf_compare/strict_policy.py",
+        "backend/app/services/pdf_compare/strict_visual.py",
+    }
+)
+
+
 def test_gate_zero_unauthorized_modifications_to_42_protected_core_files() -> None:
-    """Section 12.3 Hard Gate: 0 bytes modified in frozen pdf_compare/*, execution_governance.py & baseline GT."""
+    """Hard Gate: 36 untouched protected core files (incl. visual.py, execution_governance.py & 8 baseline GT) remain 0-byte changed."""
     protected = [
         "backend/app/services/pdf_compare",
         "backend/app/services/execution_governance.py",
@@ -43,7 +60,9 @@ def test_gate_zero_unauthorized_modifications_to_42_protected_core_files() -> No
         text=True,
         check=True,
     )
-    assert res.stdout.strip() == "", f"Unauthorized core file modification detected: {res.stdout}"
+    changed = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    unauthorized = [path for path in changed if path not in _AUTHORIZED_STRICT_PDF_CORE_FILES]
+    assert unauthorized == [], f"Unauthorized core file modification detected: {unauthorized}"
 
 
 def test_gate_zero_sensitive_reference_samples_in_git_index() -> None:

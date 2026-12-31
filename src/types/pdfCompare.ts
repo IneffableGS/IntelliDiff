@@ -15,6 +15,16 @@ export type PdfCompareDiffType =
 
 export type DocumentTypeOption = 'auto' | 'policy_contract' | 'product_manual' | 'generic_doc';
 
+export type PdfVerificationMode = 'tolerant' | 'strict';
+
+export type PdfDocumentProfileOption =
+  | 'none'
+  | 'insurance_policy_b5_landscape'
+  | 'a4_portrait'
+  | 'a4_landscape'
+  | 'product_manual'
+  | 'policy_endorsement';
+
 export interface PdfBBoxPct {
   x: number;
   y: number;
@@ -50,6 +60,15 @@ export interface PdfCompareCoverage {
   notes: string[];
 }
 
+export interface PdfPageMatchCandidate {
+  oldPage?: number | null;
+  newPage?: number | null;
+  score?: number | null;
+  textScore?: number | null;
+  anchorScore?: number | null;
+  visualScore?: number | null;
+}
+
 export interface PdfPageMatch {
   relation: string;
   oldPages: number[];
@@ -60,6 +79,42 @@ export interface PdfPageMatch {
   confident: boolean;
   needsReview: boolean;
   reason: string;
+  mappingStatus?:
+    | 'confirmed'
+    | 'confirmed_via_fallback'
+    | 'page_added'
+    | 'page_missing'
+    | 'page_reordered'
+    | 'split_or_merge'
+    | 'ambiguous_manual_review'
+    | 'unreadable'
+    | string;
+  mappingTrack?: string;
+  fallbackAttempted?: string;
+  topCandidates?: PdfPageMatchCandidate[];
+  crossRepresentation?: boolean;
+}
+
+export interface PdfPageMappingSummary {
+  totalPairs: number;
+  confirmedCount: number;
+  fallbackConfirmedCount: number;
+  reorderedCount: number;
+  addedCount: number;
+  missingCount: number;
+  splitMergeCount: number;
+  ambiguousCount: number;
+  unreadableCount: number;
+  fallbackTracks?: Record<string, number>;
+  uncertainDetails?: Array<{
+    oldPages?: number[];
+    newPages?: number[];
+    score?: number | null;
+    mappingStatus?: string;
+    fallbackAttempted?: string;
+    reason?: string;
+    topCandidates?: PdfPageMatchCandidate[];
+  }>;
 }
 
 export type PdfDiffNoiseTier =
@@ -479,7 +534,18 @@ export interface PdfCompareTask {
   coverageContractVersion?: string;
   irSchemaVersion?: string;
   buildIdentity?: EngineBuildIdentity;
-  visualAuditMode?: 'native_roi_fast' | 'strict_full_raster' | string;
+  visualAuditMode?: 'native_roi_fast' | 'strict_full_raster' | 'strict_deterministic_v0_v3' | string;
+  verificationMode?: PdfVerificationMode | string;
+  documentProfile?: PdfDocumentProfileOption | string;
+  strategyVersion?: string;
+  documentSpecReport?: {
+    profile?: Record<string, unknown>;
+    compliant?: boolean;
+    specViolationCount?: number;
+    geometryMismatchPages?: number;
+    [key: string]: unknown;
+  };
+  visualPrecisionTelemetry?: Record<string, unknown>;
   documentType?: string;
   policyInfo?: PdfPolicyInfo;
   documentIdentity?: PdfDocumentIdentity;
@@ -512,8 +578,19 @@ export interface PdfCompareTask {
     missingPages: number;
     splitMergeCandidates: number;
     diffCount: number;
+    rawDiffCount?: number;
+    eventCount?: number;
+    distinctEventCount?: number;
     highRiskCount: number;
     reviewCount: number;
+    pageMappingSummary?: PdfPageMappingSummary;
+    fastPathAudit?: {
+      fileByteIdentical?: boolean;
+      specChecked?: boolean;
+      specCompliant?: boolean;
+      integrityStatus?: string;
+      objectsStatus?: string;
+    };
     coverage: PdfCompareCoverage;
     coverageCompleteness?: CoverageCompleteness | Record<string, unknown> | string;
     logicalTables?: {

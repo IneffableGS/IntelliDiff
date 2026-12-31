@@ -305,9 +305,14 @@ flowchart LR
 - **前端全量校验（`npm run check`）**：`tsc --noEmit` **0 错误**；**`122/122` 单元测试 PASS**（含新增 [`src/utils/compareCancel.test.ts`](../src/utils/compareCancel.test.ts) 与 `u1DesignGovernance.test.ts`）；`vite build` 生产构建通过（`4.64s`）。
 - **核心保护与安全核验**：42 个受保护核心文件 **`0` 字节修改**（`git ls-tree` 聚合 SHA-256 `E40A944EF72CA9969B9B5B19E9ABD7307CA5C1B3662031DD2CE073CAB74BACEE`）；历史离线部署包（`dist-offline/docai-v3-rc/`）保持原样未改动。
 
-### 5.2 性能影响评估
+### 5.2 性能影响评估（含 2026-12-31 后续实测纠偏）
 
-- **协作式取消开销**：文本/结构化/Markdown/代码引擎仅在阶段边界调用 `threading.Event.is_set()`（纳秒级，`O(1)`）；图像引擎在像素扫描与热力图循环每 64 行检查一次（`< 0.05%` 开销）。
+> **实测数据纠偏说明**：本节原初版给出“每 64 行检查 `< 0.05%` 理论开销”估算。在后续专项分支 `feat/pdf-strict-verification-engine` 通过 [`scripts/benchmark_strict_pdf_and_cancel.py`](../scripts/benchmark_strict_pdf_and_cancel.py) 开展 5 次重复实测（`LOCAL_WINDOWS_SYNTHETIC`，归档于 [`docs/benchmarks/strict_pdf_and_cancel_local_windows.json`](benchmarks/strict_pdf_and_cancel_local_windows.json)），真实数据如下：
+> - **`image_v1`（1024×1024 PNG，每 64 行检查）**：`106.98 ms → 102.18 ms`（`-4.48%`，在调度抖动范围内，开销可忽略）；
+> - **`text_v1`（10,000 行文本逐行循环检查）**：`227.63 ms → 256.78 ms`（**`+12.81%`** 实测开销，取代原 `<0.05%` 理论估算）；
+> - **协作式停止延迟**：线程内 `cancel() → 退出` 为 **`1.33 ms`**；真实跨 OS 进程（共享 SQLite WAL 轮询）实测 `<1.5s` 停止。
+> - **核心严格核验落地**：原 5.3 第 1 项待授权解锁的 6 项容错冲突已在有限授权（仅改 5/42 核心文件）下完成严格模式专项落地，详见 [`docs/PDF_STRICT_VERIFICATION_ENGINE_REPORT.md`](PDF_STRICT_VERIFICATION_ENGINE_REPORT.md)。
+
 - **异步响应与资源释放**：非 PDF 大图/大文件不再阻塞 FastAPI HTTP Worker 线程；任务取消后立即释放 `BoundedSemaphore` 执行槽位与子进程内存，有效避免 4C8G 主机因无效后台任务堆积产生资源耗尽。
 
 ### 5.3 剩余风险与待授权事项
