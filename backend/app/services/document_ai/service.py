@@ -34,6 +34,7 @@ from app.services.document_ai.persistent_cache import (
     NORMALIZER_PROTOCOL_VERSION,
     EvidenceCacheKey,
     PersistentEvidenceCache,
+    compute_normalized_pixel_fingerprint,
 )
 from app.services.document_ai.protocol import (
     DEGRADED_STATUSES,
@@ -417,6 +418,7 @@ class DocumentAIService:
             return _make_degraded(DocumentAIStatus.INPUT_REJECTED, str(exc))
 
         sem_hash = compute_semantic_params_hash(profile=request.profile, params=validated_params)
+        norm_pix_sha, input_dims, color_space = compute_normalized_pixel_fingerprint(request.image_bytes)
         cache_key = EvidenceCacheKey(
             input_sha256=content_sha,
             provider=self._provider.provider_name,
@@ -429,6 +431,11 @@ class DocumentAIService:
             render_policy_version=request.render_policy_version,
             normalizer_version=NORMALIZER_PROTOCOL_VERSION,
             namespace=request.namespace or "default",
+            normalized_pixel_sha256=norm_pix_sha,
+            input_dimensions=input_dims,
+            color_space=color_space,
+            pipeline_fingerprint=f"paddlex-v2:{request.profile.value}",
+            output_schema_version=NORMALIZER_PROTOCOL_VERSION,
         )
 
         stage_timings: dict[str, float] = {
