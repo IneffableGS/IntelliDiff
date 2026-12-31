@@ -18,9 +18,11 @@ from __future__ import annotations
 import copy
 import time
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.services.document_ai.coordinate_chain import CoordinateTransformChain
 from app.services.document_ai.protocol import DocumentAIProfile, PageParseEvidence, TableBlock, TextBlock
 from app.services.document_ai.strategy.insurance_domain import (
     HIGH_RISK_INSURANCE_FIELDS,
@@ -33,6 +35,32 @@ RENDER_POLICY_VERSION = "adaptive-dpi-png-v2"
 # Standard A4 size fallback in PDF points (used only for planning when PDF page dims not yet opened).
 DEFAULT_PAGE_WIDTH_PT = 595.28
 DEFAULT_PAGE_HEIGHT_PT = 841.89
+
+
+class RoiLevel(str, Enum):
+    """Five-level semantic ROI granularity (Phase 2, Section 6.1)."""
+
+    R1_CHAR_NUM = "R1_CHAR_NUM"  # Complete character group, number, monetary amount, decimal/unit
+    R2_LINE_FIELD = "R2_LINE_FIELD"  # Complete text line & business KV field (label + value + unit)
+    R3_PARAGRAPH_ROW = "R3_PARAGRAPH_ROW"  # Paragraph, table row/col, or cell group
+    R4_FULL_TABLE_BLOCK = "R4_FULL_TABLE_BLOCK"  # Complete table or semantic structural block
+    R5_FULL_PAGE_CROSS = "R5_FULL_PAGE_CROSS"  # Full page & cross-page context
+
+
+def classify_roi_level(candidate: "RoiCandidate") -> RoiLevel:
+    if candidate.bbox_pdf is None or candidate.cannot_safely_crop or candidate.coverage_scope == "full_page":
+        return RoiLevel.R5_FULL_PAGE_CROSS
+    if candidate.preserve_table_context or candidate.kind == "complex_table" or candidate.coverage_scope == "table_region":
+        return RoiLevel.R4_FULL_TABLE_BLOCK
+    x0, y0, x1, y1 = candidate.bbox_pdf
+    w, h = max(0.0, x1 - x0), max(0.0, y1 - y0)
+    if candidate.preserve_kv_context or candidate.kind in {"numeric_diff", "core_field"} or candidate.coverage_scope == "expanded_context":
+        return RoiLevel.R2_LINE_FIELD
+    if candidate.coverage_scope == "single_line" and h <= 30.0 and w <= 180.0:
+        return RoiLevel.R1_CHAR_NUM
+    if h <= 36.0:
+        return RoiLevel.R2_LINE_FIELD
+    return RoiLevel.R3_PARAGRAPH_ROW
 
 
 @dataclass(frozen=True)
@@ -50,6 +78,16 @@ class RoiCandidate:
     has_small_font_or_dense_digits: bool = False
     diff_ids: tuple[str, ...] = ()
     semantic_tags: tuple[str, ...] = ()
+    roi_level: str = ""  # R1_CHAR_NUM .. R5_FULL_PAGE_CROSS (auto-inferred if empty)
+
+    @property
+    def resolved_roi_level(self) -> RoiLevel:
+        if self.roi_level:
+            try:
+                return RoiLevel(self.roi_level)
+            except ValueError:
+                pass
+        return classify_roi_level(self)
 
     @property
     def area_pt2(self) -> float:
@@ -67,6 +105,7 @@ class RoiCandidate:
             "priority": self.priority,
             "reasons": list(self.reasons),
             "coverageScope": self.coverage_scope,
+            "roiLevel": self.resolved_roi_level.value,
             "preserveKvContext": self.preserve_kv_context,
             "preserveTableContext": self.preserve_table_context,
             "cannotSafelyCrop": self.cannot_safely_crop,
@@ -115,8 +154,35 @@ class RenderedRegion:
     render_ms: float
     preprocessing_version: str = PREPROCESSING_VERSION
     render_policy_version: str = RENDER_POLICY_VERSION
+    pad_left_px: float = 0.0
+    pad_top_px: float = 0.0
+    pad_right_px: float = 0.0
+    pad_bottom_px: float = 0.0
+    affine_2x3: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+    non_linear_transform_applied: bool = False
+    non_linear_reason: str = ""
+
+    @property
+    def coordinate_chain(self) -> CoordinateTransformChain:
+        return CoordinateTransformChain(
+            page_rect=self.page_rect,
+            cropbox_rect=self.cropbox_rect,
+            mediabox_rect=self.mediabox_rect,
+            rotation=self.rotation,
+            pdf_crop_rect=self.pdf_crop_rect,
+            scale_x=self.scale_x,
+            scale_y=self.scale_y,
+            pad_left_px=self.pad_left_px,
+            pad_top_px=self.pad_top_px,
+            pad_right_px=self.pad_right_px,
+            pad_bottom_px=self.pad_bottom_px,
+            affine_2x3=self.affine_2x3,
+            non_linear_transform_applied=self.non_linear_transform_applied,
+            non_linear_reason=self.non_linear_reason,
+        )
 
     def to_metadata_dict(self) -> dict[str, Any]:
+        chain = self.coordinate_chain
         return {
             "widthPx": self.width_px,
             "heightPx": self.height_px,
@@ -138,6 +204,9 @@ class RenderedRegion:
             "renderMs": round(self.render_ms, 2),
             "preprocessingVersion": self.preprocessing_version,
             "renderPolicyVersion": self.render_policy_version,
+            "mappingReversible": chain.is_reversible,
+            "mappingStatus": chain.mapping_status,
+            "coordinateChain": chain.to_dict(),
         }
 
 
@@ -805,31 +874,38 @@ def choose_adaptive_dpi(
     min_dpi: int = 150,
     max_dpi: int = 220,
     max_image_pixels: int = 4_000_000,
+    fine_numeric_boost: bool = False,
 ) -> AdaptiveDpiDecision:
     """Content-aware DPI selection protecting decimal points, digits, signs, units & table lines.
 
     Never drops below `min_dpi` (default 150) unless strictly required by `max_image_pixels`.
+    When `fine_numeric_boost=True` on compact local numeric ROIs, elevates to 300-360 DPI
+    strictly gated by `max_image_pixels`.
     """
+    eff_max_dpi = max(max_dpi, 360) if (fine_numeric_boost and not is_full_page) else max_dpi
     target_dpi = max(min_dpi, int(base_dpi))
     reason = "standard_baseline_150dpi"
 
     if not is_full_page:
         # Local ROIs have much smaller pixel footprint: elevate clarity for critical digits/tables/scans!
-        if has_small_font_or_dense_digits and is_table:
-            target_dpi = min(max_dpi, max(target_dpi, 200))
+        if fine_numeric_boost and has_small_font_or_dense_digits and (width_pt * height_pt) <= 85_000.0:
+            target_dpi = min(eff_max_dpi, max(target_dpi, 320))
+            reason = "roi_fine_numeric_decimal_320dpi"
+        elif has_small_font_or_dense_digits and is_table:
+            target_dpi = min(eff_max_dpi, max(target_dpi, 200))
             reason = "roi_table_dense_digits_200dpi"
         elif has_small_font_or_dense_digits:
-            target_dpi = min(max_dpi, max(target_dpi, 200))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 200))
             reason = "roi_critical_numeric_clarity_200dpi"
         elif is_low_quality_scan:
-            target_dpi = min(max_dpi, max(target_dpi, 180))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 180))
             reason = "roi_degraded_scan_180dpi"
         else:
-            target_dpi = min(max_dpi, max(target_dpi, 165))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 165))
             reason = "roi_standard_clarity_165dpi"
     else:
         if is_low_quality_scan or (has_small_font_or_dense_digits and is_table):
-            target_dpi = min(max_dpi, max(target_dpi, 165))
+            target_dpi = min(eff_max_dpi, max(target_dpi, 165))
             reason = "full_page_high_detail_165dpi"
 
     scale = float(target_dpi) / 72.0
@@ -986,31 +1062,180 @@ def map_pixel_bbox_to_pdf(
     """Inverse-map a `[x0, y0, x1, y1]` pixel bbox in the cropped image back to PDF page coordinates."""
     if not pixel_bbox or len(pixel_bbox) != 4:
         return None
-    if region.scale_x <= 0 or region.scale_y <= 0:
-        return None
-    cx0, cy0, cx1, cy1 = region.pdf_crop_rect
-    px0, py0, px1, py1 = float(pixel_bbox[0]), float(pixel_bbox[1]), float(pixel_bbox[2]), float(pixel_bbox[3])
-    mx0 = max(cx0, min(cx1, cx0 + px0 / region.scale_x))
-    my0 = max(cy0, min(cy1, cy0 + py0 / region.scale_y))
-    mx1 = max(cx0, min(cx1, cx0 + px1 / region.scale_x))
-    my1 = max(cy0, min(cy1, cy0 + py1 / region.scale_y))
-    return [round(mx0, 2), round(my0, 2), round(mx1, 2), round(my1, 2)]
+    res = region.coordinate_chain.map_model_bbox_to_pdf(pixel_bbox)
+    return res.visual_pdf_bbox if res.ok else None
 
 
 def map_pixel_polygon_to_pdf(
     polygon: list[list[float]] | None,
     region: RenderedRegion,
 ) -> list[list[float]] | None:
-    if not polygon or region.scale_x <= 0 or region.scale_y <= 0:
+    if not polygon:
         return None
-    cx0, cy0, cx1, cy1 = region.pdf_crop_rect
-    mapped: list[list[float]] = []
-    for pt in polygon:
-        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
-            mx = max(cx0, min(cx1, cx0 + float(pt[0]) / region.scale_x))
-            my = max(cy0, min(cy1, cy0 + float(pt[1]) / region.scale_y))
-            mapped.append([round(mx, 2), round(my, 2)])
-    return mapped or None
+    res = region.coordinate_chain.map_model_polygon_to_pdf(polygon)
+    return res.visual_pdf_polygon if res.ok else None
+
+
+def extract_roi_candidates_from_visual_diff(
+    visual_diff_boxes_pdf: list[tuple[float, float, float, float]],
+    *,
+    side: str,
+    page_no: int,
+    page_profile_regions: list[dict[str, Any]] | None = None,
+    page_rect: tuple[float, float, float, float] | None = None,
+) -> list[RoiCandidate]:
+    """Build semantic 5-level ROI candidates from L1-B visual prescreen diff bboxes.
+
+    Snaps visual diff boxes to intersecting semantic regions from a Reference PageProfile
+    (e.g., full table header/row/column boundary or key business KV field) so amounts,
+    decimal points, units, negative signs, %, or headers are NEVER truncated.
+    """
+    candidates: list[RoiCandidate] = []
+    regions = page_profile_regions or []
+
+    for idx, dbox in enumerate(visual_diff_boxes_pdf):
+        if len(dbox) != 4 or dbox[2] <= dbox[0] or dbox[3] <= dbox[1]:
+            continue
+        snapped = (float(dbox[0]), float(dbox[1]), float(dbox[2]), float(dbox[3]))
+        preserve_table = False
+        preserve_kv = True
+        cannot_crop = False
+        kind = "scanned_image"
+        prio = 86
+        tags: list[str] = ["visual_prescreen_diff"]
+        reasons: list[str] = [f"visual_diff_roi_{idx + 1}"]
+
+        for reg in regions:
+            rbb = _parse_bbox(reg.get("bboxPdf"))
+            if rbb is None:
+                continue
+            ix0 = max(snapped[0], rbb[0])
+            iy0 = max(snapped[1], rbb[1])
+            ix1 = min(snapped[2], rbb[2])
+            iy1 = min(snapped[3], rbb[3])
+            if ix1 <= ix0 or iy1 <= iy0:
+                continue
+            rtype = str(reg.get("regionType") or "")
+            if rtype == "cross_page_table":
+                cannot_crop = True
+                preserve_table = True
+                kind = "complex_table"
+                prio = 96
+                tags.append("cross_page_table")
+                reasons.append("snapped_cross_page_table_full_page")
+                break
+            if rtype in {"simple_table", "complex_table", "merged_cell_table"}:
+                snapped = (
+                    min(snapped[0], rbb[0]),
+                    min(snapped[1], rbb[1]),
+                    max(snapped[2], rbb[2]),
+                    max(snapped[3], rbb[3]),
+                )
+                preserve_table = True
+                kind = "complex_table"
+                prio = 94
+                tags.append(rtype)
+                reasons.append(f"snapped_to_{rtype}")
+            elif rtype == "key_business_field":
+                snapped = (
+                    min(snapped[0], rbb[0]),
+                    min(snapped[1], rbb[1]),
+                    max(snapped[2], rbb[2]),
+                    max(snapped[3], rbb[3]),
+                )
+                preserve_kv = True
+                kind = "core_field"
+                prio = 92
+                tags.append("key_business_field")
+                reasons.append("snapped_to_key_business_field")
+
+        cand = RoiCandidate(
+            side=side,
+            page_no=page_no,
+            bbox_pdf=None if cannot_crop else snapped,
+            kind=kind,
+            priority=prio,
+            reasons=tuple(dict.fromkeys(reasons)),
+            coverage_scope="full_page" if cannot_crop else ("table_region" if preserve_table else "expanded_context"),
+            preserve_kv_context=preserve_kv,
+            preserve_table_context=preserve_table,
+            cannot_safely_crop=cannot_crop,
+            has_small_font_or_dense_digits=True,
+            semantic_tags=tuple(dict.fromkeys(tags)),
+        )
+        candidates.append(expand_roi_with_context(cand, page_rect=page_rect))
+    return candidates
+
+
+def build_comparable_roi_pair(
+    old_candidates: list[RoiCandidate],
+    new_candidates: list[RoiCandidate],
+    *,
+    position_shift_pt: tuple[float, float] = (0.0, 0.0),
+) -> tuple[list[RoiCandidate], list[RoiCandidate]]:
+    """Ensure baseline & target maintain comparable semantic ROI scope without erasing real position shift.
+
+    When target shifted by `(dx, dy)`, never copies baseline's unshifted bbox verbatim onto target;
+    translates counterpart fallback ONLY by the measured rigid shift and preserves original boxes.
+    """
+    if old_candidates and new_candidates:
+        return list(old_candidates), list(new_candidates)
+    dx, dy = float(position_shift_pt[0]), float(position_shift_pt[1])
+    if old_candidates and not new_candidates:
+        mirrored: list[RoiCandidate] = []
+        for c in old_candidates:
+            shifted_bb = (
+                (max(0.0, c.bbox_pdf[0] + dx), max(0.0, c.bbox_pdf[1] + dy), max(8.0, c.bbox_pdf[2] + dx), max(8.0, c.bbox_pdf[3] + dy))
+                if c.bbox_pdf is not None
+                else None
+            )
+            mirrored.append(
+                RoiCandidate(
+                    side="new",
+                    page_no=c.page_no,
+                    bbox_pdf=shifted_bb,
+                    kind=c.kind,
+                    priority=c.priority,
+                    reasons=c.reasons + ("counterpart_semantic_scope_shifted",),
+                    coverage_scope=c.coverage_scope,
+                    preserve_kv_context=c.preserve_kv_context,
+                    preserve_table_context=c.preserve_table_context,
+                    cannot_safely_crop=c.cannot_safely_crop,
+                    has_small_font_or_dense_digits=c.has_small_font_or_dense_digits,
+                    diff_ids=c.diff_ids,
+                    semantic_tags=c.semantic_tags,
+                    roi_level=c.resolved_roi_level.value,
+                )
+            )
+        return list(old_candidates), mirrored
+    if new_candidates and not old_candidates:
+        mirrored = []
+        for c in new_candidates:
+            shifted_bb = (
+                (max(0.0, c.bbox_pdf[0] - dx), max(0.0, c.bbox_pdf[1] - dy), max(8.0, c.bbox_pdf[2] - dx), max(8.0, c.bbox_pdf[3] - dy))
+                if c.bbox_pdf is not None
+                else None
+            )
+            mirrored.append(
+                RoiCandidate(
+                    side="old",
+                    page_no=c.page_no,
+                    bbox_pdf=shifted_bb,
+                    kind=c.kind,
+                    priority=c.priority,
+                    reasons=c.reasons + ("counterpart_semantic_scope_shifted",),
+                    coverage_scope=c.coverage_scope,
+                    preserve_kv_context=c.preserve_kv_context,
+                    preserve_table_context=c.preserve_table_context,
+                    cannot_safely_crop=c.cannot_safely_crop,
+                    has_small_font_or_dense_digits=c.has_small_font_or_dense_digits,
+                    diff_ids=c.diff_ids,
+                    semantic_tags=c.semantic_tags,
+                    roi_level=c.resolved_roi_level.value,
+                )
+            )
+        return mirrored, list(new_candidates)
+    return [], []
 
 
 def map_region_evidence_to_pdf_coords(
