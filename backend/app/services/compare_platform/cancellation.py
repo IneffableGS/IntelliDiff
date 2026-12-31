@@ -129,6 +129,8 @@ class TaskCancellationToken:
         self._db_cancel_probe: Callable[[], bool] | None = None
         self._probe_interval_sec: float = 0.25
         self._last_probe_mono: float = 0.0
+        self._probe_call_count: int = 0
+        self._probe_call_stride: int = 1
         self.reason: str = ""
         self.cancelled_by: str = ""
         self.cancelled_at: str | None = None
@@ -138,12 +140,15 @@ class TaskCancellationToken:
         probe: Callable[[], bool] | None,
         *,
         interval_sec: float = 0.25,
+        call_stride: int = 1,
     ) -> None:
         """Attach a throttled shared-DB cancellation probe for cross-process cancel visibility."""
         with self._lock:
             self._db_cancel_probe = probe
             self._probe_interval_sec = max(0.05, float(interval_sec))
             self._last_probe_mono = 0.0
+            self._probe_call_count = 0
+            self._probe_call_stride = max(1, int(call_stride))
 
     def is_cancelled(self) -> bool:
         if self._event.is_set():
@@ -151,6 +156,11 @@ class TaskCancellationToken:
         probe = self._db_cancel_probe
         if probe is None:
             return False
+        stride = self._probe_call_stride
+        if stride > 1:
+            self._probe_call_count += 1
+            if (self._probe_call_count % stride) != 1:
+                return False
         now_m = time.monotonic()
         if (now_m - self._last_probe_mono) < self._probe_interval_sec:
             return False

@@ -61,6 +61,13 @@ def create_compare_task(
     if resolved_vmode is not None and resolved_vmode not in {"tolerant", "strict"}:
         raise ApiError(400, "validation_error", "verificationMode 必须为 tolerant 或 strict")
     resolved_profile = (document_profile_form or document_profile_snake or document_profile_query or "").strip() or None
+    if resolved_profile is not None:
+        from app.services.pdf_compare.strict_policy import validate_document_spec_profile
+
+        try:
+            resolved_profile = validate_document_spec_profile(resolved_profile).profile_id
+        except ValueError as exc:
+            raise ApiError(400, "validation_error", str(exc)) from exc
 
     from app.api.deps import get_operator
     from app.services.audit_logs import record_audit_log

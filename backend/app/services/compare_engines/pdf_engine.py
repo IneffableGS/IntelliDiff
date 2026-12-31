@@ -121,6 +121,18 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
                 details={"verificationMode": raw_vmode, "allowed": list(ALLOWED_PDF_VERIFICATION_MODES)},
             )
         raw_profile = str(opts.get("documentProfile") or opts.get("document_profile") or "").strip() or None
+        if raw_profile is not None:
+            from app.services.pdf_compare.strict_policy import validate_document_spec_profile
+
+            try:
+                raw_profile = validate_document_spec_profile(raw_profile).profile_id
+            except ValueError as exc:
+                raise EngineRouteError(
+                    "invalid_parameters",
+                    str(exc),
+                    status_code=400,
+                    details={"documentProfile": raw_profile},
+                ) from exc
 
         return {
             "documentType": raw_doc_type,

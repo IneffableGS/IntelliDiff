@@ -174,6 +174,7 @@ class TextCompareEnginePlugin(NativeCompareEnginePlugin):
             ignore_blank_lines=opts["ignoreBlankLines"],
             inline_granularity=opts["inlineGranularity"],
             detect_moves=opts["detectMoves"],
+            cancel_check=cancel_check,
         )
         check_cancelled(cancel_check, stage="line_diff")
 

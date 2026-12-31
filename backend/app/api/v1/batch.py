@@ -538,8 +538,16 @@ def _batch_run_admitted(
         if not isinstance(raw_vmode, str) or raw_vmode.strip().lower() not in {"", "tolerant", "strict"}:
             raise ApiError(400, "validation_error", "verificationMode 必须为 tolerant 或 strict")
     raw_dprof = payload.get("documentProfile") if isinstance(payload, dict) else None
-    if raw_dprof is not None and not isinstance(raw_dprof, str):
-        raise ApiError(400, "validation_error", "documentProfile 必须为字符串")
+    if raw_dprof is not None:
+        if not isinstance(raw_dprof, str):
+            raise ApiError(400, "validation_error", "documentProfile 必须为字符串")
+        if raw_dprof.strip():
+            from app.services.pdf_compare.strict_policy import validate_document_spec_profile
+
+            try:
+                raw_dprof = validate_document_spec_profile(raw_dprof).profile_id
+            except ValueError as exc:
+                raise ApiError(400, "validation_error", str(exc)) from exc
     try:
         job = run_batch(
             session,
