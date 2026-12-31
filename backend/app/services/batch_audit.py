@@ -279,6 +279,8 @@ def _compare_diff_basis(diff: dict[str, Any]) -> str:
 def findings_from_checks(
     checks: list[dict[str, Any]] | None,
     compare_diffs: list[dict[str, Any]] | None = None,
+    *,
+    strict_mode: bool = False,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for check in checks or []:
@@ -351,23 +353,28 @@ def findings_from_checks(
         from app.services.pdf_compare.engine import is_layout_shift_diff
 
         for diff in ordered[:_MAX_COMPARE_FINDINGS_PER_ITEM]:
-            if is_layout_shift_diff(diff):
+            ev_peek = diff.get("evidence") if isinstance(diff.get("evidence"), dict) else {}
+            diff_is_strict = strict_mode or bool(ev_peek.get("strictMode"))
+            if not diff_is_strict and is_layout_shift_diff(diff):
                 continue
             exempted = bool(diff.get("exempted"))
             if not exempted and active_checks and any(_diff_overlaps_check(diff, c) for c in active_checks):
                 continue
             raw_type = str(diff.get("diffType") or "text")
             risk = str(diff.get("risk") or "low")
-            evidence = diff.get("evidence") if isinstance(diff.get("evidence"), dict) else {}
+            evidence = ev_peek
             kind = str(evidence.get("kind") or "")
             old_text = str(diff.get("oldText") or "")
             new_text = str(diff.get("newText") or "")
             section = _SECTION_MAP.get(raw_type, "合同正文")
             diff_type = _map_compare_diff_type(raw_type, kind, old_text, new_text)
             severity = _map_compare_severity(raw_type, risk)
+            if diff_is_strict and raw_type in {"layout", "technical"} and severity == "minor":
+                severity = "blocker" if risk == "high" else "major"
             is_rule_exc = not exempted and (
                 raw_type in {"text", "numeric", "business_content", "table_data", "qr", "page_structure", "pdf_object"}
                 or (raw_type == "graphic" and risk == "high")
+                or (diff_is_strict and raw_type in {"layout", "technical"})
             )
             basis_text = _compare_diff_basis(diff)
             if exempted:
@@ -420,9 +427,10 @@ def write_findings(
     verification_record_id: str | None,
     checks: list[dict[str, Any]] | None,
     compare_diffs: list[dict[str, Any]] | None = None,
+    strict_mode: bool = False,
 ) -> list[BatchJobFindingRow]:
     written: list[BatchJobFindingRow] = []
-    for finding in findings_from_checks(checks, compare_diffs):
+    for finding in findings_from_checks(checks, compare_diffs, strict_mode=strict_mode):
         row = BatchJobFindingRow(
             id=_new_id("FD"),
             job_id=job_id,

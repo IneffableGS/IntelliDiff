@@ -996,6 +996,14 @@ def process_policy_bundle(
             focus_fields = get_focus_fields(session, settings)
             llm_assist_cfg = get_llm_assist_config(session, settings)
             active_rules = get_active_ignore_rules(session)
+            job_row_cfg = session.get(BatchJobRow, job_id)
+            job_cfg_dict = (
+                job_row_cfg.config_json
+                if (job_row_cfg is not None and isinstance(job_row_cfg.config_json, dict))
+                else {}
+            )
+            batch_verification_mode = str(job_cfg_dict.get("verificationMode") or "").strip() or None
+            batch_document_profile = str(job_cfg_dict.get("documentProfile") or "").strip() or None
             if new_is_url or new_is_local_vendor:
                 add_event(
                     session,
@@ -1062,6 +1070,8 @@ def process_policy_bundle(
                 ignore_rules=active_rules,
                 llm_assist_config=llm_assist_cfg,
                 progress_callback=_compare_progress_cb if progress_path is not None else None,
+                verification_mode=batch_verification_mode,
+                document_profile=batch_document_profile,
             )
         finally:
             compute_governor.release_compute_permit(compute_permit)
@@ -1188,6 +1198,7 @@ def process_policy_bundle(
                 verification_record_id=record["id"],
                 checks=record.get("checksSnapshot"),
                 compare_diffs=record.get("compareDiffsSnapshot") or payload.get("compareDiffs"),
+                strict_mode=(str(batch_verification_mode or "").lower() == "strict"),
             )
             apply_finding_counts(item, findings)
             item.s3_uri = result_prefix

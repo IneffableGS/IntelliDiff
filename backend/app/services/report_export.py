@@ -705,6 +705,12 @@ def _render_html_report(
         doc_type = format_doc_type_zh(rec.get("documentType") or "policy_contract")
         doc_key = str(rec.get("documentKey") or rec.get("policyNo") or "")
         engine_label = _ENGINE_TEXT.get(str(rec.get("verifyEngine") or ""), str(rec.get("verifyEngine") or "确定性规则终验"))
+        vmode_raw = str(rec.get("verificationMode") or "").strip().lower()
+        strategy_suffix = (
+            " ｜ 策略：严格核验"
+            if vmode_raw == "strict"
+            else (" ｜ 策略：容错兼容" if vmode_raw == "tolerant" else "")
+        )
 
         if matrix_eval is not None:
             total_cnt = matrix_eval["total"]
@@ -755,7 +761,7 @@ def _render_html_report(
             f"<section class='card'>"
             f"<div class='card-head'>"
             f"<div><h2>{_escape(doc_key)} · 第 {_escape(rec.get('roundNo') or 1)} 轮</h2>"
-            f"<div class='sub'><span class='mono'>{_escape(rid)}</span> ｜ 类型：{_escape(doc_type)} ｜ 审核人：{_escape(rec.get('reviewer') or '—')} ｜ 终验：{_escape(engine_label)}</div></div>"
+            f"<div class='sub'><span class='mono'>{_escape(rid)}</span> ｜ 类型：{_escape(doc_type)}{_escape(strategy_suffix)} ｜ 审核人：{_escape(rec.get('reviewer') or '—')} ｜ 终验：{_escape(engine_label)}</div></div>"
             f"<span class='badge {verdict_cls}'>{_escape(verdict_zh)}</span>"
             f"</div>"
             "<div class='kpi-grid cols-4'>"

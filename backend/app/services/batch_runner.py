@@ -3340,6 +3340,8 @@ def run_batch(
     business_date: str | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
+    verification_mode: str | None = None,
+    document_profile: str | None = None,
 ) -> BatchJobRow:
     if not storage.configured():
         raise ApiError(503, "s3_not_configured", "青云对象存储未配置，无法执行批量任务")
@@ -3488,6 +3490,16 @@ def run_batch(
             end_time=time_window.end_time if time_window is not None else "",
             sequence_no=next_seq,
         )
+        from app.services.pdf_compare.routing import normalize_verification_mode
+        from app.services.pdf_compare.strict_policy import (
+            build_strategy_fingerprint,
+            resolve_document_spec_profile,
+        )
+
+        resolved_vmode = normalize_verification_mode(verification_mode).value
+        resolved_dprof = resolve_document_spec_profile(document_profile).profile_id
+        resolved_strategy_fp = build_strategy_fingerprint(resolved_vmode, resolved_dprof)
+
         job = BatchJobRow(
             id=_new_id("BJ"),
             created_at=now,
@@ -3508,6 +3520,9 @@ def run_batch(
             exec_version=EXEC_VERSION,
             config_json={
                 "pipelineMode": pipeline_mode,
+                "verificationMode": resolved_vmode,
+                "documentProfile": resolved_dprof,
+                "strategyVersion": resolved_strategy_fp,
                 "datePrefix": date_prefix,
                 "businessDate": time_window.business_date if time_window is not None else "",
                 "startTime": time_window.start_time if time_window is not None else "",

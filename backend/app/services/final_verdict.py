@@ -606,26 +606,44 @@ def evaluate_document_verdict(
         reasons.append(f"{source_label}引擎结论为需复核（{raw_engine_v}）")
 
     # 4. Diffs inspection.
+    is_strict_mode = (
+        str((res or {}).get("verificationMode") or summary.get("verificationMode") or "").strip().lower() == "strict"
+    )
     diffs_list: list[dict[str, Any]] | None = None
     if compare_diffs is not None:
         diffs_list = [d for d in compare_diffs if isinstance(d, dict)]
     elif res is not None and isinstance(res.get("diffs"), list):
         diffs_list = [d for d in res["diffs"] if isinstance(d, dict)]
+    if not is_strict_mode and diffs_list:
+        is_strict_mode = any(
+            isinstance(d.get("evidence"), dict) and bool(d["evidence"].get("strictMode"))
+            for d in diffs_list
+        )
 
     if diffs_list is not None:
-        active_diffs = [d for d in diffs_list if not bool(d.get("exempted")) and not _is_layout_shift_diff(d)]
+        active_diffs = [
+            d
+            for d in diffs_list
+            if not bool(d.get("exempted")) and (is_strict_mode or not _is_layout_shift_diff(d))
+        ]
         incomplete_diffs = [d for d in active_diffs if _diff_is_incomplete_signal(d)]
         high_subst = [
             d
             for d in active_diffs
             if not _diff_is_incomplete_signal(d)
-            and _diff_is_high_risk_substantive(d, trust_informational=trust_informational)
+            and (
+                _diff_is_high_risk_substantive(d, trust_informational=trust_informational and not is_strict_mode)
+                or (is_strict_mode and str(d.get("diffType") or "").strip().lower() in {"layout", "technical"})
+            )
         ]
         subst_any = [
             d
             for d in active_diffs
             if not _diff_is_incomplete_signal(d)
-            and _diff_is_substantive_any(d, trust_informational=trust_informational)
+            and (
+                _diff_is_substantive_any(d, trust_informational=trust_informational and not is_strict_mode)
+                or (is_strict_mode and str(d.get("diffType") or "").strip().lower() in {"layout", "technical"})
+            )
         ]
 
         if incomplete_diffs:
@@ -665,7 +683,11 @@ def evaluate_document_verdict(
 
     # 5. Findings fallback (when provided, inspect both core and non-core findings).
     if findings:
-        filtered_findings = [f for f in findings if not (isinstance(f, dict) and _is_layout_shift_diff(f))]
+        filtered_findings = [
+            f
+            for f in findings
+            if is_strict_mode or not (isinstance(f, dict) and _is_layout_shift_diff(f))
+        ]
         f_fail, f_inc, f_rev, f_blk, f_reasons = _inspect_findings(filtered_findings)
         if f_fail:
             has_confirmed_fail = True
