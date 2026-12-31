@@ -40,6 +40,10 @@ from typing import Any
 import cv2
 import numpy as np
 
+from app.services.document_ai.imagemask_comparator import (
+    ImageMaskComparisonResult,
+    compare_imagemask_page_pair,
+)
 from app.services.document_ai.profiler import (
     DocumentProfile,
     TemplateMatchResult,
@@ -291,31 +295,64 @@ def _dhash_hamming(h1: str, h2: str) -> int:
     return (int(h1, 16) ^ int(h2, 16)).bit_count()
 
 
+def _compute_tile_ssim(gray_a: np.ndarray, gray_b: np.ndarray) -> float:
+    """Lightweight global/tile SSIM strictly for auxiliary screening (NEVER sole consistency criterion)."""
+    a = gray_a.astype(np.float64)
+    b = gray_b.astype(np.float64)
+    if a.size == 0 or a.shape != b.shape:
+        return 0.0
+    c1 = (0.01 * 255.0) ** 2
+    c2 = (0.03 * 255.0) ** 2
+    mu_a = float(a.mean())
+    mu_b = float(b.mean())
+    var_a = float(((a - mu_a) ** 2).mean())
+    var_b = float(((b - mu_b) ** 2).mean())
+    cov_ab = float(((a - mu_a) * (b - mu_b)).mean())
+    denom = (mu_a * mu_a + mu_b * mu_b + c1) * (var_a + var_b + c2)
+    if denom <= 0.0:
+        return 1.0
+    val = ((2.0 * mu_a * mu_b + c1) * (2.0 * cov_ab + c2)) / denom
+    return max(-1.0, min(1.0, float(val)))
+
+
 def _extract_diff_boxes_pdf(
     rgb_a: np.ndarray,
     rgb_b: np.ndarray,
     *,
     page_w_pt: float,
     page_h_pt: float,
-    pixel_threshold: int = 18,
-    min_area_px: int = 24,
+    pixel_threshold: int = 12,
+    high_contrast_threshold: int = 28,
+    min_area_px: int = 16,
+    min_micro_ink_px: int = 2,
 ) -> tuple[float, list[tuple[float, float, float, float]]]:
+    """Extract visual diff bounding boxes with dual-channel sensitivity (subtle color + micro-ink decimal/sign).
+
+    Hard safety invariant (AUD-V31-03):
+    - Subtle channel (`diff_max >= pixel_threshold=12`): catches color, shading, and transparency changes.
+    - High-contrast micro-ink channel (`diff_max >= high_contrast_threshold=28`, `min_micro_ink_px=2`):
+      catches single decimal points (`.`), commas (`,`), minus signs (`-`), and 1-stroke digit edits
+      even at 150 DPI without ever being silently dropped by larger area thresholds!
+    """
     if rgb_a.shape != rgb_b.shape:
         rgb_b = cv2.resize(rgb_b, (rgb_a.shape[1], rgb_a.shape[0]), interpolation=cv2.INTER_AREA)
     diff_abs = cv2.absdiff(rgb_a, rgb_b)
     diff_max = diff_abs.max(axis=2)
-    mask = (diff_max >= pixel_threshold).astype(np.uint8) * 255
-    changed_ratio = float(np.count_nonzero(mask)) / max(1.0, float(mask.size))
+    subtle_mask = (diff_max >= pixel_threshold).astype(np.uint8) * 255
+    micro_ink_mask = (diff_max >= high_contrast_threshold).astype(np.uint8) * 255
+    changed_ratio = float(np.count_nonzero(subtle_mask)) / max(1.0, float(subtle_mask.size))
     if changed_ratio == 0.0:
         return 0.0, []
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5))
-    dilated = cv2.dilate(mask, kernel, iterations=1)
-    num_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(dilated, connectivity=8)
-    img_h, img_w = mask.shape[:2]
-    sx = page_w_pt / float(img_w)
-    sy = page_h_pt / float(img_h)
+    img_h, img_w = subtle_mask.shape[:2]
+    sx = page_w_pt / float(max(1, img_w))
+    sy = page_h_pt / float(max(1, img_h))
     boxes: list[tuple[float, float, float, float]] = []
+
+    # Channel 1: Regular connected diff regions (color/opacity/vector/text)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5))
+    dilated = cv2.dilate(subtle_mask, kernel, iterations=1)
+    num_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(dilated, connectivity=8)
     for i in range(1, num_labels):
         x = int(stats[i, cv2.CC_STAT_LEFT])
         y = int(stats[i, cv2.CC_STAT_TOP])
@@ -323,8 +360,21 @@ def _extract_diff_boxes_pdf(
         h = int(stats[i, cv2.CC_STAT_HEIGHT])
         area = int(stats[i, cv2.CC_STAT_AREA])
         if area < min_area_px:
-            continue
+            # Check raw high-contrast ink pixels inside this component (never drop a decimal point!)
+            sub_ink = int(np.count_nonzero(micro_ink_mask[y : y + h, x : x + w]))
+            if sub_ink < min_micro_ink_px:
+                continue
         boxes.append((x * sx, y * sy, (x + w) * sx, (y + h) * sy))
+
+    # Channel 2: Direct un-dilated micro-ink safeguard (guarantees 0 silent drops for >=2px high-contrast ink diffs)
+    if not boxes and int(np.count_nonzero(micro_ink_mask)) >= min_micro_ink_px:
+        ys, xs = np.nonzero(micro_ink_mask)
+        x0 = max(0, int(xs.min()) - 4)
+        y0 = max(0, int(ys.min()) - 4)
+        x1 = min(img_w, int(xs.max()) + 5)
+        y1 = min(img_h, int(ys.max()) + 5)
+        boxes.append((x0 * sx, y0 * sy, x1 * sx, y1 * sy))
+
     return changed_ratio, _merge_rects(boxes, gap=10.0)
 
 
@@ -528,7 +578,12 @@ class VisualPrescreenPageResult:
     ai_escalation_needed: bool
     ai_escalation_reason: str
     dhash_used_as_sole_criterion: bool = False  # Always False (Section 5.5 invariant)
-    low_res_sufficient_for_final: bool = False  # Always False (Section 5.4 invariant)
+    ssim_used_as_sole_criterion: bool = False  # Always False (Section 5.5 invariant)
+    low_res_sufficient_for_final: bool = False  # Always False for <200 DPI (Section 5.4 invariant)
+    comparison_mode: str = "VISIBLE_RGB_RENDER"  # NATIVE_1BIT_STREAM_EXACT | NATIVE_1BIT_BITMAP_EXACT | NATIVE_1BIT_BITMAP_DIFF | VISIBLE_RGB_RENDER
+    evidence_coverage_boundary: str = "LOW_RES_PRESCREEN_ONLY"
+    min_tile_ssim: float | None = None
+    imagemask_detail: dict[str, Any] | None = None
     elapsed_ms: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -536,6 +591,8 @@ class VisualPrescreenPageResult:
             "oldPageNo": self.old_page_no,
             "newPageNo": self.new_page_no,
             "dpi": self.dpi,
+            "comparisonMode": self.comparison_mode,
+            "evidenceCoverageBoundary": self.evidence_coverage_boundary,
             "oldExtract": self.old_extract_meta,
             "newExtract": self.new_extract_meta,
             "exactPagePixelMatch": self.exact_page_pixel_match,
@@ -543,6 +600,7 @@ class VisualPrescreenPageResult:
             "exactIdenticalTiles": self.exact_identical_tiles,
             "identicalTileRatio": round(self.exact_identical_tiles / max(1, self.total_tiles), 4),
             "dhashCandidateTiles": self.dhash_candidate_tiles,
+            "minTileSsim": round(self.min_tile_ssim, 4) if self.min_tile_ssim is not None else None,
             "changedTilesBboxesPdf": [_round_bbox(b) for b in self.changed_tiles_bboxes_pdf],
             "registration": self.registration.to_dict(),
             "mergedDiffBboxesPdf": [_round_bbox(b) for b in self.merged_diff_bboxes_pdf],
@@ -551,7 +609,9 @@ class VisualPrescreenPageResult:
             "aiEscalationNeeded": self.ai_escalation_needed,
             "aiEscalationReason": self.ai_escalation_reason,
             "dhashUsedAsSoleCriterion": self.dhash_used_as_sole_criterion,
+            "ssimUsedAsSoleCriterion": self.ssim_used_as_sole_criterion,
             "lowResSufficientForFinal": self.low_res_sufficient_for_final,
+            "imagemaskDetail": self.imagemask_detail,
             "elapsedMs": round(self.elapsed_ms, 2),
         }
 
@@ -567,16 +627,95 @@ def prescreen_page_pair_visual(
     tile_rows: int = 8,
     max_pixels: int = 4_000_000,
     allow_safe_direct_xobject: bool = True,
+    allow_imagemask_fast_path: bool = True,
 ) -> VisualPrescreenPageResult:
     """Run L1-B deterministic visual pre-screening across a baseline/target PDF page pair.
 
     Combines:
+    - 600 DPI 1-bit ImageMask native binary comparator (when visible-semantics equivalence holds,
+      avoiding full-page RGB expansion while preserving native 600 DPI single-pixel precision!);
     - Safe XObject extraction or visible page rendering;
-    - Exact page pixel SHA-256 short-circuit;
+    - Exact page pixel SHA-256 short-circuit (with honest low-res boundary tagging);
     - Bounded rigid translation registration preserving pre/post diff & non-overlap regions;
-    - Exact tile-level SHA-256 + perceptual dHash candidate screening + pixel diff clustering.
+    - Exact tile-level SHA-256 + auxiliary perceptual dHash/SSIM candidate screening +
+      dual-channel pixel diff clustering (protecting single decimal points and fine color shifts).
     """
     t0 = time.monotonic()
+    total_tiles = max(1, tile_cols * tile_rows)
+    im_detail: dict[str, Any] | None = None
+
+    # Fast high-precision 1-bit ImageMask track (Section 5.3)
+    if allow_imagemask_fast_path:
+        try:
+            im_res: ImageMaskComparisonResult = compare_imagemask_page_pair(
+                old_pdf,
+                new_pdf,
+                old_page_no=old_page_no,
+                new_page_no=new_page_no,
+            )
+            im_detail = im_res.to_dict()
+            if im_res.eligible and not im_res.fallback_to_visible_render:
+                pw, ph = im_res.page_width_pt, im_res.page_height_pt
+                nat_dpi = int(round(im_res.native_resolution_dpi)) or dpi
+                reg_im = SafeRegistrationResult(
+                    applied=False,
+                    pre_registration_diff_ratio=0.0 if im_res.exact_match else 0.01,
+                    post_registration_diff_ratio=0.0 if im_res.exact_match else 0.01,
+                    pre_registration_diff_boxes_pdf=list(im_res.diff_bboxes_pdf),
+                    post_registration_diff_boxes_pdf=list(im_res.diff_bboxes_pdf),
+                    transform_matrix_2x3=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                    registration_confidence=1.0,
+                    original_shift_px=(0.0, 0.0),
+                    original_shift_pt=(0.0, 0.0),
+                    valid_overlap_rect_pdf=(0.0, 0.0, pw, ph),
+                    non_overlap_regions_pdf=[],
+                    position_shift_detected=False,
+                    registration_note="原生 1-bit ImageMask 精确配准对齐（零整页 RGB 解码）",
+                )
+                exact = im_res.exact_match
+                est_identical_tiles = total_tiles if exact else max(0, total_tiles - max(1, len(im_res.diff_bboxes_pdf)))
+                meta_stub = {
+                    "pageNo": old_page_no,
+                    "widthPt": round(pw, 2),
+                    "heightPt": round(ph, 2),
+                    "dpi": nat_dpi,
+                    "extractionMode": im_res.comparison_mode,
+                    "unsafeDirectExtractReasons": [],
+                    "extractMs": round(im_res.elapsed_ms, 2),
+                }
+                return VisualPrescreenPageResult(
+                    old_page_no=old_page_no,
+                    new_page_no=new_page_no,
+                    dpi=nat_dpi,
+                    old_extract_meta=meta_stub,
+                    new_extract_meta={**meta_stub, "pageNo": new_page_no},
+                    exact_page_pixel_match=exact,
+                    total_tiles=total_tiles,
+                    exact_identical_tiles=est_identical_tiles,
+                    dhash_candidate_tiles=0,
+                    changed_tiles_bboxes_pdf=list(im_res.diff_bboxes_pdf),
+                    registration=reg_im,
+                    merged_diff_bboxes_pdf=list(im_res.diff_bboxes_pdf),
+                    visual_coverage_ratio=1.0,
+                    uncovered_regions_pdf=[],
+                    ai_escalation_needed=not exact,
+                    ai_escalation_reason=(
+                        f"原生 {nat_dpi} DPI 1-bit ImageMask 及共享信笺背景/绘制语义完全一致（{im_res.comparison_mode}），零像素差异，无需调用外部模型"
+                        if exact
+                        else f"原生 {nat_dpi} DPI 1-bit ImageMask 精确定位到 {len(im_res.diff_bboxes_pdf)} 处二值差异区域（避免整页 RGB 渲染），仅对差异 ROI 按需触发识别"
+                    ),
+                    comparison_mode=im_res.comparison_mode,
+                    evidence_coverage_boundary=(
+                        "NATIVE_1BIT_FULL_RES_EXACT" if exact else "NATIVE_1BIT_LOCALIZED_DIFF"
+                    ),
+                    min_tile_ssim=1.0 if exact else None,
+                    imagemask_detail=im_detail,
+                    low_res_sufficient_for_final=False,
+                    elapsed_ms=(time.monotonic() - t0) * 1000.0,
+                )
+        except Exception:
+            im_detail = {"eligible": False, "fallbackToVisibleRender": True, "fallbackReasons": ["imagemask_probe_error"]}
+
     ext_old = extract_or_render_page_visual(
         old_pdf, old_page_no, dpi=dpi, max_pixels=max_pixels, allow_safe_direct_xobject=allow_safe_direct_xobject
     )
@@ -586,9 +725,8 @@ def prescreen_page_pair_visual(
 
     page_w = ext_old.width_pt
     page_h = ext_old.height_pt
-    total_tiles = max(1, tile_cols * tile_rows)
 
-    # Exact rendered pixel hash match (bit-exact across the entire visible page!)
+    # Exact rendered pixel hash match (bit-exact at rendered DPI; explicitly tags resolution boundary!)
     if ext_old.pixel_sha256 == ext_new.pixel_sha256 and abs(ext_old.width_pt - ext_new.width_pt) <= 1.0 and abs(ext_old.height_pt - ext_new.height_pt) <= 1.0:
         reg_identity = SafeRegistrationResult(
             applied=False,
@@ -603,7 +741,12 @@ def prescreen_page_pair_visual(
             valid_overlap_rect_pdf=(0.0, 0.0, page_w, page_h),
             non_overlap_regions_pdf=[],
             position_shift_detected=False,
-            registration_note="可见页面像素 SHA-256 完全一致，零像素差异",
+            registration_note=f"可见页面在 {ext_old.dpi} DPI 下像素 SHA-256 完全一致，零像素差异",
+        )
+        cov_boundary = (
+            "HIGH_RES_RENDER_PIXEL_EXACT"
+            if ext_old.dpi >= 200
+            else "LOW_RES_RENDER_PIXEL_EXACT_PRESCREEN_ONLY"
         )
         return VisualPrescreenPageResult(
             old_page_no=old_page_no,
@@ -621,7 +764,14 @@ def prescreen_page_pair_visual(
             visual_coverage_ratio=1.0,
             uncovered_regions_pdf=[],
             ai_escalation_needed=False,
-            ai_escalation_reason="可见页面像素 SHA-256 完全一致，确定性视觉核验已充分覆盖，无需调用外部模型",
+            ai_escalation_reason=(
+                f"可见页面在 {ext_old.dpi} DPI 下像素 SHA-256 完全一致，零像素差异（证据边界：{cov_boundary}）"
+            ),
+            comparison_mode="VISIBLE_RGB_RENDER",
+            evidence_coverage_boundary=cov_boundary,
+            min_tile_ssim=1.0,
+            imagemask_detail=im_detail,
+            low_res_sufficient_for_final=False,
             elapsed_ms=(time.monotonic() - t0) * 1000.0,
         )
 
@@ -641,6 +791,7 @@ def prescreen_page_pair_visual(
 
     exact_tiles = 0
     dhash_candidates = 0
+    ssim_vals: list[float] = []
     changed_tile_boxes: list[tuple[float, float, float, float]] = []
 
     for r in range(tile_rows):
@@ -655,16 +806,19 @@ def prescreen_page_pair_visual(
             tb = rgb_b[y0:y1, x0:x1]
             if hashlib.sha256(ta.tobytes()).digest() == hashlib.sha256(tb.tobytes()).digest():
                 exact_tiles += 1
+                ssim_vals.append(1.0)
                 continue
-            # Perceptual dHash strictly as candidate screener; ALWAYS confirm via pixel diff!
-            dh_dist = _dhash_hamming(_compute_dhash_hex(gray_a[y0:y1, x0:x1]), _compute_dhash_hex(gray_b[y0:y1, x0:x1]))
+            ga_t, gb_t = gray_a[y0:y1, x0:x1], gray_b[y0:y1, x0:x1]
+            # Perceptual dHash & SSIM strictly as auxiliary screeners; ALWAYS confirm via pixel diff!
+            dh_dist = _dhash_hamming(_compute_dhash_hex(ga_t), _compute_dhash_hex(gb_t))
+            ssim_vals.append(_compute_tile_ssim(ga_t, gb_t))
             tile_max_diff = int(cv2.absdiff(ta, tb).max())
             if dh_dist >= 2:
                 dhash_candidates += 1
-            if tile_max_diff >= 18:
+            if tile_max_diff >= 12:
                 changed_tile_boxes.append((x0 * sx, y0 * sy, x1 * sx, y1 * sy))
 
-    # Merge exact pixel-diff boxes (from post-registration) + non-overlap strips
+    # Merge exact pixel-diff boxes (from post-registration) + fallback to changed tiles if residual ink exists
     diff_boxes = list(reg_res.post_registration_diff_boxes_pdf)
     if not diff_boxes and changed_tile_boxes:
         diff_boxes = _merge_rects(changed_tile_boxes, gap=6.0)
@@ -678,6 +832,16 @@ def prescreen_page_pair_visual(
     cov_ratio = min(1.0, overlap_area / page_area)
 
     ai_needed = bool(diff_boxes or reg_res.non_overlap_regions_pdf)
+    if not ai_needed and reg_res.position_shift_detected and reg_res.pre_registration_diff_ratio > 0:
+        # Registration absorbed a global shift — never pretend shift did not happen!
+        ai_needed = True
+        diff_boxes = list(reg_res.pre_registration_diff_boxes_pdf)
+
+    cov_boundary = (
+        "REGISTRATION_SHIFT_WITH_NON_OVERLAP"
+        if reg_res.non_overlap_regions_pdf
+        else ("LOCALIZED_VISUAL_DIFF" if diff_boxes else "VISIBLE_PRESCREEN_CLEAN_WITH_TOLERANCE")
+    )
     if not ai_needed:
         reason = "分块与像素差异均未检出可见变更，保持确定性核验覆盖"
     elif reg_res.non_overlap_regions_pdf:
@@ -702,6 +866,11 @@ def prescreen_page_pair_visual(
         uncovered_regions_pdf=list(reg_res.non_overlap_regions_pdf),
         ai_escalation_needed=ai_needed,
         ai_escalation_reason=reason,
+        comparison_mode="VISIBLE_RGB_RENDER",
+        evidence_coverage_boundary=cov_boundary,
+        min_tile_ssim=min(ssim_vals) if ssim_vals else None,
+        imagemask_detail=im_detail,
+        low_res_sufficient_for_final=False,
         elapsed_ms=(time.monotonic() - t0) * 1000.0,
     )
 

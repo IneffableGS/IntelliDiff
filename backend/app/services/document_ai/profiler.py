@@ -815,7 +815,7 @@ def _analyze_dense_vector_clusters(
     rect_count = 0
     curve_count = 0
     vector_over_text = 0
-    blue_vector_boxes: list[tuple[float, float, float, float]] = []
+    vector_over_text_boxes: list[tuple[float, float, float, float]] = []
     red_vector_boxes: list[tuple[float, float, float, float]] = []
     non_table_curve_rects: list[tuple[float, float, float, float]] = []
     drawing_bboxes: list[tuple[float, float, float, float]] = []
@@ -847,18 +847,20 @@ def _analyze_dense_vector_clusters(
         for col in (fill, stroke):
             if isinstance(col, (list, tuple)) and len(col) == 3:
                 rc, gc, bc = float(col[0]), float(col[1]), float(col[2])
-                if bc >= 0.45 and (bc - rc) >= 0.22 and (bc - gc) >= 0.12 and bw >= 6.0 and bh >= 4.0:
-                    if (bw * bh) < (page_w * page_h * 0.35):
-                        blue_vector_boxes.append(bb)
-                elif rc >= 0.55 and (rc - gc) >= 0.25 and (rc - bc) >= 0.25 and bw >= 18.0 and bh >= 18.0:
+                if rc >= 0.55 and (rc - gc) >= 0.25 and (rc - bc) >= 0.25 and bw >= 18.0 and bh >= 18.0:
                     if (bw * bh) < (page_w * page_h * 0.25):
                         red_vector_boxes.append(bb)
 
-        # Check vector-over-text occlusion (opaque fill covering text spans)
-        if fill is not None and bw >= 8.0 and bh >= 6.0 and (bw * bh) < (page_w * page_h * 0.20):
-            for tb in text_bboxes[:120]:
-                if _bbox_intersection_area(bb, tb) > 0.5 * max(1.0, _bbox_area(tb)):
+        # Generic color-agnostic opaque vector-over-text occlusion detection (covers hidden/occluded text layer)
+        fill_opacity = float(dr.get("fill_opacity") if dr.get("fill_opacity") is not None else 1.0)
+        is_non_white_fill = True
+        if isinstance(fill, (list, tuple)) and len(fill) == 3:
+            is_non_white_fill = not (float(fill[0]) >= 0.96 and float(fill[1]) >= 0.96 and float(fill[2]) >= 0.96)
+        if fill is not None and fill_opacity >= 0.45 and is_non_white_fill and bw >= 8.0 and bh >= 6.0 and (bw * bh) < (page_w * page_h * 0.20):
+            for tb in text_bboxes[:160]:
+                if _bbox_intersection_area(bb, tb) > 0.35 * max(1.0, _bbox_area(tb)):
                     vector_over_text += 1
+                    vector_over_text_boxes.append(bb)
                     break
 
         in_table = any(_bbox_intersection_area(bb, tbb) > 0.5 * max(1.0, _bbox_area(bb)) for tbb in table_bboxes)
@@ -885,6 +887,7 @@ def _analyze_dense_vector_clusters(
                 )
             )
     merged_dense = _merge_rects(dense_rects, gap=14.0)
+    merged_occl = _merge_rects(vector_over_text_boxes, gap=6.0)
     summary = {
         "drawingCount": len(drawings),
         "lineCount": line_count,
@@ -892,11 +895,11 @@ def _analyze_dense_vector_clusters(
         "curveCount": curve_count,
         "denseNonTableVectorClusters": len(merged_dense),
         "vectorOverTextCount": vector_over_text,
-        "blueVectorOverlayCount": len(_merge_rects(blue_vector_boxes, gap=6.0)),
+        "vectorOverTextBboxes": [_round_bbox(b) for b in merged_occl[:16]],
         "redVectorSealCandidateCount": len(_merge_rects(red_vector_boxes, gap=8.0)),
-        "blueVectorBboxes": [_round_bbox(b) for b in _merge_rects(blue_vector_boxes, gap=6.0)[:16]],
         "redVectorBboxes": [_round_bbox(b) for b in _merge_rects(red_vector_boxes, gap=8.0)[:10]],
         "_drawingBboxes": drawing_bboxes,
+        "_occludedTextBboxes": merged_occl,
     }
     return merged_dense, summary
 
@@ -1281,6 +1284,11 @@ def profile_pdf_document(
                 text_bboxes=text_bboxes,
             )
             drawing_bboxes = vector_summary_raw.pop("_drawingBboxes", [])
+            occluded_text_bboxes: list[tuple[float, float, float, float]] = list(
+                vector_summary_raw.pop("_occludedTextBboxes", []) or []
+            )
+            if occluded_text_bboxes:
+                anomalous_text_bboxes.extend(occluded_text_bboxes)
             total_drawings += vector_summary_raw["drawingCount"]
 
             xobjects, xobject_summary = _analyze_page_xobjects(
@@ -1312,7 +1320,7 @@ def profile_pdf_document(
             total_safe_xobjects += xobject_summary["safeDirectExtractCount"]
             total_smask_xobjects += xobject_summary["smaskImageCount"]
 
-            # --- 4. 150 DPI Deterministic Visual Pre-Screen (Stamps, Blue Masks, Quality, Uncovered Ink) ---
+            # --- 4. 150 DPI Deterministic Visual Pre-Screen (Stamps, Quality, Generic Occlusion, Uncovered Ink) ---
             t_ren0 = time.monotonic()
             scale = float(render_dpi) / 72.0
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
@@ -1337,32 +1345,13 @@ def profile_pdf_document(
             red_seal_boxes = _detect_color_blobs_pdf(
                 rgb, page_w_pt=pw, page_h_pt=ph, mask=red_mask, min_area_px=220, max_area_ratio=0.18
             )
-            # Blue manual paint redaction overlays (detects user's blue-painted masks)
-            blue_mask = (b_ch >= 110) & ((b_ch - r_ch) >= 42) & ((b_ch - g_ch) >= 18)
-            blue_pixel_boxes = _detect_color_blobs_pdf(
-                rgb, page_w_pt=pw, page_h_pt=ph, mask=blue_mask, min_area_px=160, max_area_ratio=0.30
-            )
-            blue_vec_boxes = [tuple(b) for b in vector_summary_raw.get("blueVectorBboxes") or []]
-            all_blue_boxes = _merge_rects(blue_pixel_boxes + blue_vec_boxes, gap=6.0)
 
-            # Check if native text spans still exist underneath blue-masked areas (NEVER emit text!)
-            text_under_blue_count = 0
-            if all_blue_boxes and text_bboxes:
-                for bmb in all_blue_boxes:
-                    for tb in text_bboxes:
-                        if _bbox_intersection_area(bmb, tb) > 4.0:
-                            text_under_blue_count += 1
-                            break
-
-            if all_blue_boxes:
-                redaction_mask_pages.append(page_no)
-
-            # Detect uncovered visual ink outside native text/tables/xobjects/seals/blue masks
+            # Detect uncovered visual ink outside native text/tables/xobjects/seals/occlusions
             img_h, img_w = gray.shape[:2]
             covered_mask = np.zeros((img_h, img_w), dtype=np.uint8)
             sx_px = float(img_w) / max(1.0, pw)
             sy_px = float(img_h) / max(1.0, ph)
-            for box in text_bboxes + table_bboxes + [x.bbox_pdf for x in xobjects] + red_seal_boxes + all_blue_boxes:
+            for box in text_bboxes + table_bboxes + [x.bbox_pdf for x in xobjects] + red_seal_boxes + occluded_text_bboxes:
                 x0i = max(0, min(img_w, int(math.floor(box[0] * sx_px)) - 2))
                 y0i = max(0, min(img_h, int(math.floor(box[1] * sy_px)) - 2))
                 x1i = max(0, min(img_w, int(math.ceil(box[2] * sx_px)) + 2))
@@ -1382,10 +1371,14 @@ def profile_pdf_document(
                 "redSealDetected": len(red_seal_boxes) > 0,
                 "redSealCount": len(red_seal_boxes),
                 "redSealBboxes": [_round_bbox(b) for b in red_seal_boxes[:10]],
-                "blueRedactionMaskDetected": len(all_blue_boxes) > 0,
-                "blueRedactionMaskCount": len(all_blue_boxes),
-                "blueRedactionMaskBboxes": [_round_bbox(b) for b in all_blue_boxes[:20]],
-                "textUnderBlueMaskCount": text_under_blue_count,
+                "occludedTextDetected": len(occluded_text_bboxes) > 0,
+                "occludedTextCount": len(occluded_text_bboxes),
+                "occludedTextBboxes": [_round_bbox(b) for b in occluded_text_bboxes[:16]],
+                # Backward-compatible zero fields (V3.1: human privacy blue paint is NOT a product feature)
+                "blueRedactionMaskDetected": False,
+                "blueRedactionMaskCount": 0,
+                "blueRedactionMaskBboxes": [],
+                "textUnderBlueMaskCount": 0,
                 "uncoveredInkRatio": round(uncovered_ink_ratio, 4),
             }
 
@@ -1454,32 +1447,7 @@ def profile_pdf_document(
                 reg_seq += 1
                 return f"P{page_no:02d}-{prefix}-{reg_seq:02d}"
 
-            # 6a. Blue redaction overlays -> explicit MANUAL_REVIEW / redaction_mask_overlay
-            for bmb in all_blue_boxes:
-                regions.append(
-                    RegionProfile(
-                        region_id=_next_rid("MASK"),
-                        page_no=page_no,
-                        bbox_pdf=bmb,
-                        region_type="redaction_mask_overlay",
-                        text_health_score=0.0,
-                        image_quality_score=img_quality["score"],
-                        structural_complexity="MEDIUM",
-                        business_risk_level="HIGH",
-                        recommended_route="MANUAL_REVIEW",
-                        fallback_route="L1_VISUAL",
-                        route_reasons=("manual_blue_redaction_mask_detected",),
-                        route_confidence=0.95,
-                        applicability_conditions=("redacted_reference_sample_only",),
-                        runtime_verification_requirements=(
-                            "do_not_treat_redaction_overlay_as_template_constant",
-                            "verify_unmasked_live_document_dynamically",
-                        ),
-                        metrics={"textUnderMaskDetected": text_under_blue_count > 0},
-                    )
-                )
-
-            # 6b. Red official seals/stamps -> L1_VISUAL
+            # 6a. Red official seals/stamps -> L1_VISUAL (note: V3.1 removed human blue-paint mask specialization)
             for sb in red_seal_boxes:
                 regions.append(
                     RegionProfile(
@@ -1648,8 +1616,8 @@ def profile_pdf_document(
                 # Skip tiny decorative lines/icons < 14pt
                 if (xo.bbox_pdf[2] - xo.bbox_pdf[0]) < 14.0 or (xo.bbox_pdf[3] - xo.bbox_pdf[1]) < 14.0:
                     continue
-                # Skip if already fully covered by red seal or blue mask
-                if any(_bbox_iou(xo.bbox_pdf, sb) > 0.65 for sb in red_seal_boxes + all_blue_boxes):
+                # Skip if already fully covered by red seal
+                if any(_bbox_iou(xo.bbox_pdf, sb) > 0.65 for sb in red_seal_boxes):
                     continue
                 min_eff_dpi = min(xo.effective_dpi_x, xo.effective_dpi_y)
                 if xo.xref in stationery_bg_xrefs:
@@ -2122,9 +2090,16 @@ def profile_pdf_document(
             template_reuse_potential={
                 "score": round(reuse_score, 4),
                 "grade": reuse_grade,
+                "isHeuristic": True,
+                "metricKind": "HEURISTIC_STRUCTURAL_INDEX",
+                "formulaWeights": {
+                    "reusablePageRatio": 0.50,
+                    "l1RegionRatio": 0.30,
+                    "geometryUniformity": 0.20,
+                },
                 "notes": (
-                    "模板画像仅提供页面结构与识别路径先验，严禁复用任何动态保单业务字段值；"
-                    "实测目标文档仍须独立执行文本健康度核查与确定性视觉预筛。"
+                    "启发式结构复用指数（非实测复用成功率或识别准确率）：模板画像仅提供页面结构与识别路径先验，"
+                    "严禁复用任何动态保单业务字段值；实测目标文档仍须独立执行文本健康度核查与确定性视觉预筛。"
                 ),
             },
             pages=updated_pages,
@@ -2183,54 +2158,74 @@ def _page_structural_similarity(live_pg: PageProfile, tpl_pg: PageProfile) -> tu
     flags: list[str] = []
     score = 0.0
 
-    # 1. Geometry & rotation (0.25)
+    # 1. Geometry & rotation (0.20)
     dw = abs(live_pg.width_pt - tpl_pg.width_pt) / max(1.0, tpl_pg.width_pt)
     dh = abs(live_pg.height_pt - tpl_pg.height_pt) / max(1.0, tpl_pg.height_pt)
     if dw <= 0.03 and dh <= 0.03 and live_pg.rotation == tpl_pg.rotation:
-        score += 0.25
+        score += 0.20
     else:
         flags.append("geometry_or_rotation_drift")
-        score += max(0.0, 0.25 - (dw + dh))
+        score += max(0.0, 0.20 - (dw + dh))
 
-    # 2. Public section tags Jaccard (0.35)
-    s_live = set(live_pg.public_section_tags)
-    s_tpl = set(tpl_pg.public_section_tags)
-    if not s_live and not s_tpl:
-        score += 0.25
-    else:
-        jacc = len(s_live & s_tpl) / max(1, len(s_live | s_tpl))
-        score += 0.35 * jacc
-        if jacc < 0.50:
-            flags.append("section_structure_drift")
-
-    # 3. Table & layout skeleton (0.20)
-    t_live = int(live_pg.table_summary.get("tableCount") or 0)
-    t_tpl = int(tpl_pg.table_summary.get("tableCount") or 0)
-    if t_live == t_tpl:
-        score += 0.20
-    else:
-        flags.append("table_structure_changed")
-        score += 0.08 if min(t_live, t_tpl) > 0 else 0.0
-
-    # 4. Text layer health & image replacement check (0.20)
+    # 2. Page category & text layer health parity (0.25)
     th_live = float(live_pg.text_layer_health.get("score") or 0.0)
     th_tpl = float(tpl_pg.text_layer_health.get("score") or 0.0)
+    same_category = live_pg.page_category == tpl_pg.page_category
     if th_tpl >= 0.80 and th_live < 0.65:
         flags.append("native_text_degraded_or_rasterized")
-    elif live_pg.page_category != tpl_pg.page_category:
+    elif not same_category:
         flags.append(f"page_category_changed:{tpl_pg.page_category}->{live_pg.page_category}")
     else:
-        score += 0.20
+        score += 0.25 if abs(th_live - th_tpl) <= 0.20 else 0.14
 
+    # 3. Embedded image / stationery coverage parity (0.15)
     img_live = float(live_pg.xobject_summary.get("totalCoverageRatio") or 0.0)
     img_tpl = float(tpl_pg.xobject_summary.get("totalCoverageRatio") or 0.0)
-    if abs(img_live - img_tpl) >= 0.30:
+    img_diff = abs(img_live - img_tpl)
+    if img_diff >= 0.30:
         flags.append("image_coverage_replaced_or_shifted")
+    score += 0.15 * max(0.0, 1.0 - (img_diff / 0.50))
+
+    # 4. Public section tags & table skeleton (0.25)
+    s_live = set(live_pg.public_section_tags)
+    s_tpl = set(tpl_pg.public_section_tags)
+    if s_live or s_tpl:
+        jacc = len(s_live & s_tpl) / max(1, len(s_live | s_tpl))
+        score += 0.15 * jacc
+        if jacc < 0.50:
+            flags.append("section_structure_drift")
+    elif same_category:
+        # Empty tag agreement is ONLY weak supporting evidence when page category also matches
+        score += 0.10
+
+    t_live = int(live_pg.table_summary.get("tableCount") or 0)
+    t_tpl = int(tpl_pg.table_summary.get("tableCount") or 0)
+    if t_live > 0 or t_tpl > 0:
+        if t_live == t_tpl:
+            score += 0.10
+        else:
+            flags.append("table_structure_changed")
+            score += 0.04 if min(t_live, t_tpl) > 0 else 0.0
+    elif same_category:
+        score += 0.08
+
+    # 5. Font family & vector-drawing skeleton parity (0.15)
+    f_live = set(live_pg.font_summary.get("families") or [])
+    f_tpl = set(tpl_pg.font_summary.get("families") or [])
+    if f_live or f_tpl:
+        score += 0.08 * (len(f_live & f_tpl) / max(1, len(f_live | f_tpl)))
+    elif same_category:
+        score += 0.08
+
+    d_live = int(live_pg.vector_summary.get("drawingCount") or 0)
+    d_tpl = int(tpl_pg.vector_summary.get("drawingCount") or 0)
+    if (d_live == 0 and d_tpl == 0) or (d_live > 0 and d_tpl > 0):
+        score += 0.07
 
     if int(live_pg.font_summary.get("missingToUnicodeCount") or 0) > int(tpl_pg.font_summary.get("missingToUnicodeCount") or 0):
         flags.append("cmap_or_font_encoding_degraded")
 
-    if int(live_pg.visual_signals.get("uncoveredInkRatio") or 0.0) >= 0.20:
+    if float(live_pg.visual_signals.get("uncoveredInkRatio") or 0.0) >= 0.20:
         flags.append("unknown_new_visual_region")
 
     return min(1.0, score), flags
@@ -2241,9 +2236,13 @@ def match_document_to_profile(
     template_profile: DocumentProfile,
     *,
     match_threshold: float = 0.72,
+    unmatched_floor: float = 0.48,
 ) -> TemplateMatchResult:
     """Match a live document profile against a reference template prior with strict drift detection.
 
+    Uses a dummy-augmented Hungarian assignment `(n_live, n_tpl + n_live)` so unmatched or
+    foreign pages cleanly stay `template_page_no=None` instead of forcing semantically wrong
+    pairings merely to minimize global assignment cost (Section 6.3).
     NEVER authorizes skipping target-side visual prescreening (`visual_check_required_on_target=True`).
     """
     doc_flags: list[str] = []
@@ -2263,22 +2262,51 @@ def match_document_to_profile(
     if n_live > 0 and n_tpl > 0:
         from scipy.optimize import linear_sum_assignment
 
-        cost_mat = np.zeros((n_live, n_tpl), dtype=np.float64)
+        # Augment with `n_live` explicit unmatched dummy columns at fixed threshold cost `-unmatched_floor`.
+        # Any live page whose best match scores below `unmatched_floor` cleanly maps to its dummy slot!
+        cost_mat = np.full((n_live, n_tpl + n_live), 1e6, dtype=np.float64)
+        for i in range(n_live):
+            cost_mat[i, n_tpl + i] = -float(unmatched_floor)
+
         for i, live_pg in enumerate(live_profile.pages):
             for j, tpl_pg in enumerate(template_profile.pages):
                 sim, flg = _page_structural_similarity(live_pg, tpl_pg)
                 pair_sim[(i, j)] = (sim, flg)
-                # Gentle positional affinity favors preserving index order when globally optimal
+                # Exact content fingerprint tie-break (distinguishes identical static 600 DPI clause pages!)
+                exact_fp_bonus = (
+                    0.12
+                    if (
+                        live_pg.page_content_fingerprint
+                        and live_pg.page_content_fingerprint == tpl_pg.page_content_fingerprint
+                    )
+                    else 0.0
+                )
+                # Gentle positional affinity favors preserving index order among otherwise identical pages
                 pos_dist = abs(live_pg.page_no - tpl_pg.page_no) / float(max(n_live, n_tpl, 1))
-                pos_bonus = 0.08 * max(0.0, 1.0 - pos_dist)
-                cost_mat[i, j] = -(sim + pos_bonus)
+                pos_bonus = 0.06 * max(0.0, 1.0 - pos_dist)
+
+                # Allow degraded same-index match ONLY when product type aligns AND native->raster degradation occurred
+                is_valid_degraded_same_index = (
+                    tpl_pg.page_no == live_pg.page_no
+                    and live_profile.product_type == template_profile.product_type
+                    and "native_text_degraded_or_rasterized" in flg
+                    and "geometry_or_rotation_drift" not in flg
+                    and sim >= 0.20
+                )
+                eff_score = sim + exact_fp_bonus + pos_bonus
+                if is_valid_degraded_same_index:
+                    eff_score = max(eff_score, unmatched_floor + 0.02)
+                cost_mat[i, j] = -eff_score
+
         row_ind, col_ind = linear_sum_assignment(cost_mat)
         for r_i, c_j in zip(row_ind, col_ind):
-            assigned_tpl_idx[int(r_i)] = int(c_j)
+            if int(c_j) < n_tpl:
+                assigned_tpl_idx[int(r_i)] = int(c_j)
 
     page_signals: list[PageDriftSignal] = []
     prev_tpl_page = 0
     reordered = False
+    matched_tpl_pages: set[int] = set()
 
     for i, live_pg in enumerate(live_profile.pages):
         j = assigned_tpl_idx.get(i)
@@ -2286,8 +2314,15 @@ def match_document_to_profile(
             tpl_pg = template_profile.pages[j]
             raw_sim, best_flags = pair_sim[(i, j)]
             best_flags = list(best_flags)
-            # Accept assignment when structural match >= 0.45 OR same-index degraded page (sim >= 0.25 with explicit drift flag)
-            if raw_sim >= 0.45 or (tpl_pg.page_no == live_pg.page_no and raw_sim >= 0.25):
+            is_valid_degraded_same = (
+                tpl_pg.page_no == live_pg.page_no
+                and live_profile.product_type == template_profile.product_type
+                and "native_text_degraded_or_rasterized" in best_flags
+                and "geometry_or_rotation_drift" not in best_flags
+                and raw_sim >= 0.20
+            )
+            if raw_sim >= unmatched_floor or is_valid_degraded_same:
+                matched_tpl_pages.add(tpl_pg.page_no)
                 if tpl_pg.page_no < prev_tpl_page:
                     reordered = True
                     best_flags.append("page_reordered")
@@ -2322,6 +2357,9 @@ def match_document_to_profile(
 
     if reordered:
         doc_flags.append("page_order_reordered")
+    missing_tpl_pages = [p.page_no for p in template_profile.pages if p.page_no not in matched_tpl_pages]
+    if missing_tpl_pages:
+        doc_flags.append(f"unmatched_template_pages:{len(missing_tpl_pages)}")
 
     avg_sim = sum(s.similarity for s in page_signals) / max(1, len(page_signals))
     any_critical_drift = any(
@@ -2330,10 +2368,14 @@ def match_document_to_profile(
     )
     unmatched_pages = sum(1 for s in page_signals if s.template_page_no is None)
 
-    if avg_sim < match_threshold or unmatched_pages > max(1, int(live_profile.page_count * 0.25)):
+    if (
+        avg_sim < match_threshold
+        or unmatched_pages > max(1, int(live_profile.page_count * 0.25))
+        or (live_profile.product_type != template_profile.product_type and avg_sim < 0.85)
+    ):
         status = "MISMATCH_FALLBACK_DYNAMIC"
         fallback = True
-        rationale = f"模板平均结构相似度 {avg_sim:.2f} 低于阈值 {match_threshold:.2f} 或存在大量未匹配页（{unmatched_pages} 页），自动回退至通用动态核验路径"
+        rationale = f"模板平均结构相似度 {avg_sim:.2f} 低于阈值 {match_threshold:.2f}、产品类型不匹配或存在大量未匹配页（{unmatched_pages} 页），自动回退至通用动态核验路径"
     elif doc_flags or any_critical_drift or any(s.fallback_to_dynamic for s in page_signals):
         status = "DRIFT_DETECTED"
         fallback = False
@@ -2402,7 +2444,7 @@ def render_profile_route_report_html(profile: DocumentProfile) -> str:
                   <div>尺寸：{pg.width_pt:.0f}×{pg.height_pt:.0f} pt · 旋转 {pg.rotation}°</div>
                   <div>文本健康度：{pg.text_layer_health['score']:.2f}（{html.escape(str(pg.text_layer_health['grade']))}）· {pg.text_layer_health['charCount']} 字</div>
                   <div>表格：{pg.table_summary['tableCount']} · XObject 图像：{pg.xobject_summary['imageCount']}（安全直提 {pg.xobject_summary['safeDirectExtractCount']}）</div>
-                  <div>红章：{pg.visual_signals['redSealCount']} · 蓝遮盖：{pg.visual_signals['blueRedactionMaskCount']}（下层文本 {pg.visual_signals['textUnderBlueMaskCount']}）</div>
+                  <div>红章：{pg.visual_signals['redSealCount']} · 矢量遮挡：{pg.visual_signals.get('occludedTextCount', 0)}</div>
                   <div>结构标签：{html.escape(tags_str)}</div>
                   <div>耗时：{pg.profiling_timings_ms['totalMs']:.1f} ms（提取 {pg.profiling_timings_ms['extractMs']:.1f} / 表格 {pg.profiling_timings_ms['tableMs']:.1f} / 渲染 {pg.profiling_timings_ms['renderMs']:.1f}）</div>
                 </div>
@@ -2470,7 +2512,7 @@ def render_profile_route_report_html(profile: DocumentProfile) -> str:
   <div class="kpi-grid">
     <div class="kpi-cell"><div class="kpi-label">模板 ID / 角色</div><div class="kpi-val mono">{html.escape(profile.template_id)}</div><div class="kpi-label">{html.escape(profile.baseline_role)} · {html.escape(profile.product_type)}</div></div>
     <div class="kpi-cell"><div class="kpi-label">文档 SHA-256（前16位）</div><div class="kpi-val mono">{html.escape(profile.document_sha256[:16])}</div><div class="kpi-label">{profile.page_count} 页 · {profile.file_size_bytes / 1024:.1f} KB · {html.escape(profile.integrity_status)}</div></div>
-    <div class="kpi-cell"><div class="kpi-label">文本层健康度</div><div class="kpi-val">{profile.document_text_health_score:.2f}</div><div class="kpi-label">缺失 ToUnicode: {profile.font_inventory_summary['totalMissingToUnicode']} · 蓝遮盖页: {len(profile.redaction_mask_pages)}</div></div>
+    <div class="kpi-cell"><div class="kpi-label">文本层健康度</div><div class="kpi-val">{profile.document_text_health_score:.2f}</div><div class="kpi-label">缺失 ToUnicode: {profile.font_inventory_summary['totalMissingToUnicode']} · 跨页续表: {profile.table_inventory_summary['crossPageTablePairs']}</div></div>
     <div class="kpi-cell"><div class="kpi-label">L1 / L2 / L3 区域分布</div><div class="kpi-val">{profile.route_distribution.get('L1_NATIVE',0)+profile.route_distribution.get('L1_VISUAL',0)} / {profile.route_distribution.get('L2_OCR',0)} / {profile.route_distribution.get('L3_VL_CANDIDATE',0)}</div><div class="kpi-label">人工复核区域: {profile.route_distribution.get('MANUAL_REVIEW',0)}</div></div>
     <div class="kpi-cell"><div class="kpi-label">模板复用潜力 / 剖析耗时</div><div class="kpi-val">{html.escape(str(profile.template_reuse_potential['grade']))} ({profile.template_reuse_potential['score']:.2f})</div><div class="kpi-label">总耗时 {profile.resource_difficulty_profile['totalProfilingMs']:.0f} ms</div></div>
   </div>

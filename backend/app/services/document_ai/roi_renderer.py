@@ -154,11 +154,13 @@ class RenderedRegion:
     render_ms: float
     preprocessing_version: str = PREPROCESSING_VERSION
     render_policy_version: str = RENDER_POLICY_VERSION
+    extraction_mode: str = "RENDERED_VISIBLE_PAGE"  # RENDERED_VISIBLE_PAGE | SAFE_DIRECT_XOBJECT
     pad_left_px: float = 0.0
     pad_top_px: float = 0.0
     pad_right_px: float = 0.0
     pad_bottom_px: float = 0.0
     affine_2x3: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+    xobject_ctm: tuple[float, float, float, float, float, float] | None = None
     non_linear_transform_applied: bool = False
     non_linear_reason: str = ""
 
@@ -177,6 +179,7 @@ class RenderedRegion:
             pad_right_px=self.pad_right_px,
             pad_bottom_px=self.pad_bottom_px,
             affine_2x3=self.affine_2x3,
+            xobject_ctm=self.xobject_ctm,
             non_linear_transform_applied=self.non_linear_transform_applied,
             non_linear_reason=self.non_linear_reason,
         )
@@ -188,6 +191,7 @@ class RenderedRegion:
             "heightPx": self.height_px,
             "dpi": self.dpi,
             "dpiReason": self.dpi_reason,
+            "extractionMode": self.extraction_mode,
             "coordinateSpace": "pdf_points_top_left_v1",
             "pdfCropRect": [round(v, 2) for v in self.pdf_crop_rect],
             "pageRect": [round(v, 2) for v in self.page_rect],
@@ -348,13 +352,23 @@ def _boxes_should_merge(
     b: tuple[float, float, float, float],
     *,
     gap_pt: float = 18.0,
+    same_line_horiz_gap_pt: float = 64.0,
 ) -> bool:
-    return not (
+    if not (
         a[2] + gap_pt < b[0]
         or b[2] + gap_pt < a[0]
         or a[3] + gap_pt < b[1]
         or b[3] + gap_pt < a[1]
-    )
+    ):
+        return True
+    # Merge adjacent diffs on the SAME horizontal text line band so one line never splits into 2 model calls
+    y_overlap = min(a[3], b[3]) - max(a[1], b[1])
+    min_h = max(1.0, min(a[3] - a[1], b[3] - b[1]))
+    if y_overlap >= 0.40 * min_h:
+        h_gap = max(b[0] - a[2], a[0] - b[2], 0.0)
+        if h_gap <= same_line_horiz_gap_pt:
+            return True
+    return False
 
 
 def merge_roi_candidates(
@@ -936,15 +950,23 @@ def render_pdf_region_png(
     base_dpi: int = 150,
     adaptive_dpi: bool = True,
     has_small_font_or_dense_digits: bool = False,
+    fine_numeric_boost: bool = False,
     is_table: bool = False,
     is_low_quality_scan: bool = False,
     max_pixels: int = 4_000_000,
     max_payload_bytes: int = 8 * 1024 * 1024,
+    pad_px: int = 0,
+    allow_safe_direct_xobject: bool = False,
+    affine_2x3: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
+    non_linear_transform_applied: bool = False,
+    non_linear_reason: str = "",
 ) -> RenderedRegion:
     """Render a full PDF page or exact PDF-coordinate ROI clip to lossless PNG.
 
     Properly accounts for CropBox, MediaBox, page rotation, coordinate clamping,
-    pixel budgets, and payload size caps.
+    safe direct XObject crop extraction (when proven visible-equivalent), optional
+    padding, fine numeric 300-360 DPI boost (strictly gated by pixel budgets),
+    payload size caps, and complete 7-stage inverse coordinate chain metadata.
     """
     import pymupdf
 
@@ -981,49 +1003,162 @@ def render_pdf_region_png(
 
         clip_w_pt = max(1.0, clip_tuple[2] - clip_tuple[0])
         clip_h_pt = max(1.0, clip_tuple[3] - clip_tuple[1])
+        pad_i = max(0, min(64, int(pad_px)))
 
-        if adaptive_dpi:
-            dpi_dec = choose_adaptive_dpi(
-                width_pt=clip_w_pt,
-                height_pt=clip_h_pt,
-                is_full_page=is_full_page,
-                has_small_font_or_dense_digits=has_small_font_or_dense_digits,
-                is_table=is_table,
-                is_low_quality_scan=is_low_quality_scan,
-                base_dpi=base_dpi,
-                max_image_pixels=max_pixels,
+        # Auto-enable fine numeric 320 DPI clarity boost ONLY on compact single-line R1 numeric ROIs
+        # (regular expanded_context KV ROIs stay at crisp 200 DPI to prevent pixel bloat)
+        eff_fine_boost = bool(
+            fine_numeric_boost
+            or (
+                adaptive_dpi
+                and not is_full_page
+                and has_small_font_or_dense_digits
+                and not is_table
+                and coverage_scope == "single_line"
+                and clip_h_pt <= 48.0
+                and (clip_w_pt * clip_h_pt) <= 22_000.0
             )
-            dpi = dpi_dec.dpi
-            dpi_reason = dpi_dec.reason
-        else:
-            scale_raw = max(0.5, float(base_dpi) / 72.0)
-            est = (clip_w_pt * scale_raw) * (clip_h_pt * scale_raw)
-            if est > max_pixels and est > 0:
-                shrink = (float(max_pixels) / float(est)) ** 0.5
-                dpi = max(72, int(base_dpi * shrink * 0.96))
-                dpi_reason = "fixed_dpi_capped_by_pixels"
-            else:
-                dpi = int(base_dpi)
-                dpi_reason = f"fixed_{dpi}dpi"
+        )
 
-        # Render lossless PNG; if payload exceeds max_payload_bytes, step down DPI conservatively
+        extraction_mode = "RENDERED_VISIBLE_PAGE"
+        xobj_ctm: tuple[float, float, float, float, float, float] | None = None
         png_bytes = b""
         width_px = 0
         height_px = 0
-        cur_dpi = dpi
-        for _attempt in range(4):
-            scale = max(0.4, float(cur_dpi) / 72.0)
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip_rect, alpha=False)
-            png_bytes = pix.tobytes("png")
-            width_px = int(pix.width)
-            height_px = int(pix.height)
-            if len(png_bytes) <= max_payload_bytes and (width_px * height_px) <= max_pixels:
-                break
-            cur_dpi = max(72, int(cur_dpi * 0.8))
-            dpi_reason = f"{dpi_reason}_payload_capped"
+        cur_dpi = int(base_dpi)
+        dpi_reason = f"fixed_{cur_dpi}dpi"
+        raw_crop_w_px = 0
+        raw_crop_h_px = 0
 
-        scale_x = float(width_px) / clip_w_pt
-        scale_y = float(height_px) / clip_h_pt
+        # Optional safe direct XObject extraction (ONLY when proven visible-equivalent: 1 full-page unmasked/unrotated/unoverlapped image)
+        if allow_safe_direct_xobject and rotation == 0:
+            try:
+                from app.services.document_ai.profiler import _analyze_page_xobjects
+                import cv2
+                import numpy as np
+
+                t_flags = getattr(pymupdf, "TEXT_PRESERVE_WHITESPACE", 2)
+                tdict = page.get_text("dict", flags=t_flags) or {}
+                tboxes = [
+                    tuple(float(v) for v in blk["bbox"])
+                    for blk in (tdict.get("blocks") or [])
+                    if int(blk.get("type", 0)) == 0 and blk.get("bbox") and len(blk["bbox"]) == 4
+                ]
+                dboxes = [
+                    (float(d["rect"].x0), float(d["rect"].y0), float(d["rect"].x1), float(d["rect"].y1))
+                    for d in (page.get_drawings() or [])
+                    if d.get("rect") is not None
+                ]
+                xobjs, _ = _analyze_page_xobjects(doc, page, text_bboxes=tboxes, drawing_bboxes=dboxes)
+                if (
+                    len(xobjs) == 1
+                    and not tboxes
+                    and not dboxes
+                    and xobjs[0].safe_direct_extract
+                    and xobjs[0].page_coverage_ratio >= 0.96
+                    and xobjs[0].xref > 0
+                ):
+                    xo = xobjs[0]
+                    raw_info = doc.extract_image(xo.xref)
+                    raw_bytes = raw_info.get("image") if isinstance(raw_info, dict) else None
+                    if raw_bytes:
+                        dec = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if dec is not None and dec.size > 0:
+                            ih, iw = dec.shape[:2]
+                            sx_im = float(iw) / max(1.0, p_rect.width)
+                            sy_im = float(ih) / max(1.0, p_rect.height)
+                            cx0_px = max(0, min(iw - 1, int(round((clip_tuple[0] - page_tuple[0]) * sx_im))))
+                            cy0_px = max(0, min(ih - 1, int(round((clip_tuple[1] - page_tuple[1]) * sy_im))))
+                            cx1_px = max(cx0_px + 1, min(iw, int(round((clip_tuple[2] - page_tuple[0]) * sx_im))))
+                            cy1_px = max(cy0_px + 1, min(ih, int(round((clip_tuple[3] - page_tuple[1]) * sy_im))))
+                            crop_bgr = dec[cy0_px:cy1_px, cx0_px:cx1_px]
+                            if (crop_bgr.shape[0] * crop_bgr.shape[1]) > max_pixels:
+                                shrink = (float(max_pixels) / float(crop_bgr.shape[0] * crop_bgr.shape[1])) ** 0.5
+                                nw = max(16, int(crop_bgr.shape[1] * shrink))
+                                nh = max(16, int(crop_bgr.shape[0] * shrink))
+                                crop_bgr = cv2.resize(crop_bgr, (nw, nh), interpolation=cv2.INTER_AREA)
+                            raw_crop_h_px, raw_crop_w_px = crop_bgr.shape[:2]
+                            if pad_i > 0:
+                                crop_bgr = cv2.copyMakeBorder(
+                                    crop_bgr, pad_i, pad_i, pad_i, pad_i, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+                                )
+                            ok_enc, enc_buf = cv2.imencode(".png", crop_bgr)
+                            if ok_enc and len(enc_buf) <= max_payload_bytes:
+                                png_bytes = enc_buf.tobytes()
+                                height_px, width_px = crop_bgr.shape[:2]
+                                cur_dpi = max(72, int(round((raw_crop_w_px / clip_w_pt) * 72.0)))
+                                dpi_reason = f"safe_direct_xobject_{cur_dpi}dpi"
+                                extraction_mode = "SAFE_DIRECT_XOBJECT"
+                                xobj_ctm = (p_rect.width, 0.0, 0.0, p_rect.height, page_tuple[0], page_tuple[1])
+            except Exception:
+                png_bytes = b""
+
+        if not png_bytes:
+            if adaptive_dpi:
+                dpi_dec = choose_adaptive_dpi(
+                    width_pt=clip_w_pt,
+                    height_pt=clip_h_pt,
+                    is_full_page=is_full_page,
+                    has_small_font_or_dense_digits=has_small_font_or_dense_digits,
+                    is_table=is_table,
+                    is_low_quality_scan=is_low_quality_scan,
+                    base_dpi=base_dpi,
+                    max_image_pixels=max_pixels,
+                    fine_numeric_boost=eff_fine_boost,
+                )
+                dpi = dpi_dec.dpi
+                dpi_reason = dpi_dec.reason
+            else:
+                scale_raw = max(0.5, float(base_dpi) / 72.0)
+                est = (clip_w_pt * scale_raw) * (clip_h_pt * scale_raw)
+                if est > max_pixels and est > 0:
+                    shrink = (float(max_pixels) / float(est)) ** 0.5
+                    dpi = max(72, int(base_dpi * shrink * 0.96))
+                    dpi_reason = "fixed_dpi_capped_by_pixels"
+                else:
+                    dpi = int(base_dpi)
+                    dpi_reason = f"fixed_{dpi}dpi"
+
+            # Render lossless PNG; if payload exceeds max_payload_bytes, step down DPI conservatively
+            cur_dpi = dpi
+            for _attempt in range(4):
+                scale = max(0.4, float(cur_dpi) / 72.0)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip_rect, alpha=False)
+                raw_crop_w_px = int(pix.width)
+                raw_crop_h_px = int(pix.height)
+                if pad_i > 0:
+                    import cv2
+                    import numpy as np
+
+                    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    if pix.n == 1:
+                        arr = np.repeat(arr, 3, axis=2)
+                    elif pix.n == 4:
+                        arr = arr[:, :, :3]
+                    padded = cv2.copyMakeBorder(
+                        cv2.cvtColor(arr, cv2.COLOR_RGB2BGR),
+                        pad_i,
+                        pad_i,
+                        pad_i,
+                        pad_i,
+                        cv2.BORDER_CONSTANT,
+                        value=(255, 255, 255),
+                    )
+                    ok_e, buf = cv2.imencode(".png", padded)
+                    assert ok_e
+                    png_bytes = buf.tobytes()
+                    height_px, width_px = padded.shape[:2]
+                else:
+                    png_bytes = pix.tobytes("png")
+                    width_px = raw_crop_w_px
+                    height_px = raw_crop_h_px
+                if len(png_bytes) <= max_payload_bytes and (width_px * height_px) <= max_pixels:
+                    break
+                cur_dpi = max(72, int(cur_dpi * 0.8))
+                dpi_reason = f"{dpi_reason}_payload_capped"
+
+        scale_x = float(raw_crop_w_px or width_px) / clip_w_pt
+        scale_y = float(raw_crop_h_px or height_px) / clip_h_pt
         pixel_count = width_px * height_px
         full_scale = float(base_dpi) / 72.0
         full_page_est = max(1, int(round((p_rect.width * full_scale) * (p_rect.height * full_scale))))
@@ -1050,6 +1185,15 @@ def render_pdf_region_png(
             full_page_pixel_estimate=full_page_est,
             pixel_reduction_ratio=reduction,
             render_ms=render_ms,
+            extraction_mode=extraction_mode,
+            pad_left_px=float(pad_i),
+            pad_top_px=float(pad_i),
+            pad_right_px=float(pad_i),
+            pad_bottom_px=float(pad_i),
+            affine_2x3=affine_2x3,
+            xobject_ctm=xobj_ctm,
+            non_linear_transform_applied=non_linear_transform_applied,
+            non_linear_reason=non_linear_reason,
         )
     finally:
         doc.close()

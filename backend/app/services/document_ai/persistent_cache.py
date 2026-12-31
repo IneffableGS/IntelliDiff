@@ -694,8 +694,10 @@ class PersistentEvidenceCache:
                     )
                     conn.execute("DELETE FROM docai_tiered_cache WHERE expires_at <= ?", (now_ep,))
                     cnt_row = conn.execute("SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0) FROM docai_tiered_cache").fetchone()
-                    if int(cnt_row[0] or 0) > self._l2_max:
-                        excess = int(cnt_row[0]) - self._l2_max
+                    cur_count = int(cnt_row[0] or 0)
+                    cur_bytes = int(cnt_row[1] or 0)
+                    if cur_count > self._l2_max:
+                        excess = cur_count - self._l2_max
                         drop_keys = [
                             (r[0],)
                             for r in conn.execute(
@@ -707,6 +709,23 @@ class PersistentEvidenceCache:
                             conn.executemany("DELETE FROM docai_tiered_cache WHERE cache_key = ?", drop_keys)
                             with self._lock:
                                 self._l2_evictions += len(drop_keys)
+                        cnt_row = conn.execute("SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0) FROM docai_tiered_cache").fetchone()
+                        cur_bytes = int(cnt_row[1] or 0)
+                    if cur_bytes > self._max_disk_bytes:
+                        over_bytes = cur_bytes - self._max_disk_bytes
+                        freed = 0
+                        drop_disk: list[tuple[str]] = []
+                        for r_key, r_bytes in conn.execute(
+                            "SELECT cache_key, payload_bytes FROM docai_tiered_cache ORDER BY last_accessed_at ASC"
+                        ).fetchall():
+                            if freed >= over_bytes:
+                                break
+                            drop_disk.append((str(r_key),))
+                            freed += int(r_bytes or 0)
+                        if drop_disk:
+                            conn.executemany("DELETE FROM docai_tiered_cache WHERE cache_key = ?", drop_disk)
+                            with self._lock:
+                                self._l2_evictions += len(drop_disk)
                     conn.execute("COMMIT")
                 except Exception:
                     try:

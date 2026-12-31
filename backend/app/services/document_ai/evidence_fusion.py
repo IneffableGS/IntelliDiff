@@ -78,11 +78,38 @@ INSURANCE_CRITICAL_FIELD_RULES: tuple[dict[str, Any], ...] = (
 
 
 _THOUSANDS_RE = re.compile(r"(?<=\d)[,，](?=\d{3}(?!\d))")
+_MALFORMED_COMMA_NUM_RE = re.compile(r"\d[,，]\d{1,2}(?!\d)|\d[,，]\d{4,}")
 _DECIMAL_EXPR_RE = re.compile(
     r"(?P<sign>[-+])?\s*(?:¥|￥|RMB|CNY|人民币)?\s*(?P<num>\d+(?:\.\d+)?)\s*"
     r"(?P<unit>亿元|万元|元|人民币|%|％|‰|周岁|岁|年|个月|月|天|日|期|倍|份)?",
     re.IGNORECASE,
 )
+_DATE_YMD_RE = re.compile(
+    r"(?<!\d)(?P<y>(?:19|20)\d{2})\s*[-/.年]\s*(?P<m>\d{1,2})\s*[-/.月]\s*(?P<d>\d{1,2})\s*日?(?!\d)"
+)
+_EXACT_IDENTIFIER_FIELD_KEYS: frozenset[str] = frozenset(
+    {
+        "PolicyNo",
+        "ContNo",
+        "PrtNo",
+        "IDNumber",
+        "AppntIDNo",
+        "InsuredIDNo",
+        "AppntBankAccNo",
+        "VersionOrFiling",
+        "BankAccount",
+    }
+)
+_EXACT_DATE_FIELD_KEYS: frozenset[str] = frozenset(
+    {
+        "Date",
+        "CValiDate",
+        "EffectiveDate",
+        "InsuredIdTypeValidDate",
+        "BirthDate",
+    }
+)
+_RULE_BY_KEY: dict[str, dict[str, Any]] = {r["key"]: r for r in INSURANCE_CRITICAL_FIELD_RULES}
 
 _CN_DIGITS: dict[str, int] = {
     "零": 0, "〇": 0, "壹": 1, "贰": 2, "叁": 3, "肆": 4,
@@ -187,21 +214,17 @@ def _parse_chinese_uppercase_amount(text: str) -> NormalizedDecimalQuantity | No
     )
 
 
-def parse_exact_decimal_quantity(raw: str) -> NormalizedDecimalQuantity | None:
-    """Parse a single numeric/monetary/rate/period expression into exact `Decimal`."""
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    cn = _parse_chinese_uppercase_amount(s)
-    if cn is not None:
-        return cn
-    collapsed = _THOUSANDS_RE.sub("", s)
-    m = _DECIMAL_EXPR_RE.fullmatch(collapsed)
-    if m is None:
-        # Try finding embedded match if surrounded by benign currency label like "保费：100.00元"
-        m = _DECIMAL_EXPR_RE.search(collapsed)
-        if m is None:
-            return None
+def _has_malformed_thousands_separator(raw: str) -> bool:
+    """Detect ambiguous/malformed thousands vs decimal commas such as `1,23` or `1,2345`."""
+    return bool(_MALFORMED_COMMA_NUM_RE.search(str(raw or "")))
+
+
+def _match_to_decimal_quantity(
+    m: re.Match[str],
+    *,
+    raw_source: str,
+    prefix_context: str,
+) -> NormalizedDecimalQuantity | None:
     sign = m.group("sign") or ""
     num_str = m.group("num")
     raw_unit = (m.group("unit") or "").strip()
@@ -209,23 +232,62 @@ def parse_exact_decimal_quantity(raw: str) -> NormalizedDecimalQuantity | None:
         dec_val = Decimal(f"{sign}{num_str}")
     except InvalidOperation:
         return None
-
-    has_currency_prefix = any(tok in collapsed.upper() for tok in ("¥", "￥", "RMB", "CNY", "人民币"))
+    local_ctx = (prefix_context + m.group(0)).upper()
+    has_currency_prefix = any(tok in local_ctx for tok in ("¥", "￥", "RMB", "CNY", "人民币"))
     if raw_unit in _UNIT_CANONICAL_SCALE:
         family, scale = _UNIT_CANONICAL_SCALE[raw_unit]
     else:
         family, scale = (raw_unit or ("CNY" if has_currency_prefix else "bare")), Decimal("1")
     if family == "bare" and has_currency_prefix:
         family = "CNY"
-
     scaled = dec_val * scale
     return NormalizedDecimalQuantity(
-        raw_text=s,
+        raw_text=m.group(0).strip() or raw_source.strip(),
         exact_decimal=scaled,
         unit_family=family,
         raw_unit=raw_unit or ("CNY" if has_currency_prefix else ""),
         normalization_basis=f"exact_decimal_thousands_normalized_scale_{scale}",
     )
+
+
+def extract_all_decimal_quantities(raw: str) -> list[NormalizedDecimalQuantity]:
+    """Extract ALL numeric/monetary/rate/period quantities in order (never silently ignoring a 2nd number!).
+
+    Returns an empty list on ambiguous/malformed comma grouping (`1,23`, `1,2345`) so callers Fail-Closed.
+    """
+    s = str(raw or "").strip()
+    if not s or _has_malformed_thousands_separator(s):
+        return []
+    cn = _parse_chinese_uppercase_amount(s)
+    if cn is not None:
+        return [cn]
+    collapsed = _THOUSANDS_RE.sub("", s)
+    out: list[NormalizedDecimalQuantity] = []
+    for m in _DECIMAL_EXPR_RE.finditer(collapsed):
+        # Reject partial numeric tokens glued inside ASCII alphanumeric identifiers (e.g., `A100B`)
+        st, ed = m.start(), m.end()
+        if st > 0 and collapsed[st - 1].isascii() and collapsed[st - 1].isalpha():
+            continue
+        if ed < len(collapsed) and collapsed[ed].isascii() and collapsed[ed].isalpha():
+            continue
+        prefix_ctx = collapsed[max(0, st - 6) : st]
+        q = _match_to_decimal_quantity(m, raw_source=s, prefix_context=prefix_ctx)
+        if q is not None:
+            out.append(q)
+    return out
+
+
+def parse_exact_decimal_quantity(raw: str) -> NormalizedDecimalQuantity | None:
+    """Parse a single numeric/monetary/rate/period expression into exact `Decimal`.
+
+    Returns `None` (Fail-Closed) if text has malformed thousands separators (`1,23`)
+    or multiple distinct numbers (callers should use `extract_all_decimal_quantities` or
+    `compare_exact_decimal_values` which compares EVERY quantity!).
+    """
+    qs = extract_all_decimal_quantities(raw)
+    if len(qs) != 1:
+        return None
+    return qs[0]
 
 
 @dataclass(frozen=True)
@@ -237,17 +299,114 @@ class ExactDecimalComparison:
     new_normalized: NormalizedDecimalQuantity | None
     exact_equal: bool
     conflict_reason: str
+    all_old_normalized: tuple[NormalizedDecimalQuantity, ...] = ()
+    all_new_normalized: tuple[NormalizedDecimalQuantity, ...] = ()
+    comparison_kind: str = "exact_decimal"
+    evidence_location: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "fieldKey": self.field_key,
+            "comparisonKind": self.comparison_kind,
             "oldRaw": self.old_raw,
             "newRaw": self.new_raw,
             "oldNormalized": self.old_normalized.to_dict() if self.old_normalized else None,
             "newNormalized": self.new_normalized.to_dict() if self.new_normalized else None,
+            "allOldNormalized": [q.to_dict() for q in self.all_old_normalized],
+            "allNewNormalized": [q.to_dict() for q in self.all_new_normalized],
             "exactEqual": self.exact_equal,
             "conflictReason": self.conflict_reason,
+            "evidenceLocation": dict(self.evidence_location),
         }
+
+
+def compare_exact_identifier_values(
+    old_text: str,
+    new_text: str,
+    *,
+    field_key: str = "PolicyNo",
+    evidence_location: dict[str, Any] | None = None,
+) -> ExactDecimalComparison:
+    """Strict identifier comparison (PolicyNo, IDNumber, BankAccNo): NEVER strips leading zeros or uses numeric normalization."""
+    o_norm = re.sub(r"\s+", "", str(old_text or "").strip())
+    n_norm = re.sub(r"\s+", "", str(new_text or "").strip())
+    if not o_norm or not n_norm:
+        return ExactDecimalComparison(
+            field_key=field_key,
+            old_raw=old_text,
+            new_raw=new_text,
+            old_normalized=None,
+            new_normalized=None,
+            exact_equal=False,
+            conflict_reason="empty_identifier_fail_closed",
+            comparison_kind="exact_identifier",
+            evidence_location=dict(evidence_location or {}),
+        )
+    equal = o_norm == n_norm
+    return ExactDecimalComparison(
+        field_key=field_key,
+        old_raw=old_text,
+        new_raw=new_text,
+        old_normalized=None,
+        new_normalized=None,
+        exact_equal=equal,
+        conflict_reason="" if equal else f"exact_identifier_mismatch:{o_norm}!={n_norm}",
+        comparison_kind="exact_identifier",
+        evidence_location=dict(evidence_location or {}),
+    )
+
+
+def compare_exact_date_values(
+    old_text: str,
+    new_text: str,
+    *,
+    field_key: str = "Date",
+    evidence_location: dict[str, Any] | None = None,
+) -> ExactDecimalComparison:
+    """Strict calendar date comparison (`YYYY-MM-DD`, `YYYY/M/D`, `YYYY年M月D日`, or `长期`)."""
+    o_s = re.sub(r"\s+", "", str(old_text or "").strip())
+    n_s = re.sub(r"\s+", "", str(new_text or "").strip())
+    if o_s in {"长期", "长期有效"} or n_s in {"长期", "长期有效"}:
+        eq = o_s == n_s
+        return ExactDecimalComparison(
+            field_key=field_key,
+            old_raw=old_text,
+            new_raw=new_text,
+            old_normalized=None,
+            new_normalized=None,
+            exact_equal=eq,
+            conflict_reason="" if eq else f"exact_date_mismatch:{o_s}!={n_s}",
+            comparison_kind="exact_date",
+            evidence_location=dict(evidence_location or {}),
+        )
+    mo = _DATE_YMD_RE.search(str(old_text or ""))
+    mn = _DATE_YMD_RE.search(str(new_text or ""))
+    if mo is None or mn is None:
+        return ExactDecimalComparison(
+            field_key=field_key,
+            old_raw=old_text,
+            new_raw=new_text,
+            old_normalized=None,
+            new_normalized=None,
+            exact_equal=False,
+            conflict_reason="unparseable_date_fail_closed",
+            comparison_kind="exact_date",
+            evidence_location=dict(evidence_location or {}),
+        )
+    do = (int(mo.group("y")), int(mo.group("m")), int(mo.group("d")))
+    dn = (int(mn.group("y")), int(mn.group("m")), int(mn.group("d")))
+    eq = do == dn
+    return ExactDecimalComparison(
+        field_key=field_key,
+        old_raw=old_text,
+        new_raw=new_text,
+        old_normalized=None,
+        new_normalized=None,
+        exact_equal=eq,
+        conflict_reason="" if eq else f"exact_date_mismatch:{do[0]:04d}-{do[1]:02d}-{do[2]:02d}!={dn[0]:04d}-{dn[1]:02d}-{dn[2]:02d}",
+        comparison_kind="exact_date",
+        evidence_location=dict(evidence_location or {}),
+    )
 
 
 def compare_exact_decimal_values(
@@ -255,58 +414,180 @@ def compare_exact_decimal_values(
     new_text: str,
     *,
     field_key: str = "DecimalSignUnit",
+    evidence_location: dict[str, Any] | None = None,
 ) -> ExactDecimalComparison:
-    """Compare two monetary/numeric/rate/period expressions strictly via `Decimal` (zero float rounding)."""
-    q_old = parse_exact_decimal_quantity(old_text)
-    q_new = parse_exact_decimal_quantity(new_text)
-    if q_old is None or q_new is None:
+    """Compare monetary/numeric/rate/period expressions strictly via `Decimal` (zero float rounding).
+
+    Safety guarantees (AUD-V31-02):
+    - Routes exact identifier fields (`PolicyNo`, `IDNumber`, `AppntBankAccNo`, etc.) to strict
+      string comparison preserving leading zeros (NEVER numeric normalization!).
+    - Routes date fields (`Date`, `EffectiveDate`, `CValiDate`) to strict calendar date parsing.
+    - Rejects malformed thousands/decimal comma ambiguity (`1,23`, `1,2345`) Fail-Closed.
+    - Compares ALL numeric quantities & unit families in multi-number text (never stops at 1st match!).
+    """
+    ev_loc = dict(evidence_location or {})
+    if field_key in _EXACT_IDENTIFIER_FIELD_KEYS:
+        return compare_exact_identifier_values(old_text, new_text, field_key=field_key, evidence_location=ev_loc)
+    if field_key in _EXACT_DATE_FIELD_KEYS:
+        return compare_exact_date_values(old_text, new_text, field_key=field_key, evidence_location=ev_loc)
+
+    if _has_malformed_thousands_separator(old_text) or _has_malformed_thousands_separator(new_text):
         return ExactDecimalComparison(
             field_key=field_key,
             old_raw=old_text,
             new_raw=new_text,
-            old_normalized=q_old,
-            new_normalized=q_new,
+            old_normalized=None,
+            new_normalized=None,
+            exact_equal=False,
+            conflict_reason="ambiguous_thousands_or_decimal_separator_fail_closed",
+            evidence_location=ev_loc,
+        )
+
+    # Guard: if input looks like a full calendar date (`2026-01-05`), NEVER reduce it to bare year `2026`!
+    if _DATE_YMD_RE.search(str(old_text or "")) or _DATE_YMD_RE.search(str(new_text or "")):
+        return compare_exact_date_values(old_text, new_text, field_key=field_key, evidence_location=ev_loc)
+
+    qs_old = extract_all_decimal_quantities(old_text)
+    qs_new = extract_all_decimal_quantities(new_text)
+    q_old_0 = qs_old[0] if qs_old else None
+    q_new_0 = qs_new[0] if qs_new else None
+
+    if not qs_old or not qs_new:
+        return ExactDecimalComparison(
+            field_key=field_key,
+            old_raw=old_text,
+            new_raw=new_text,
+            old_normalized=q_old_0,
+            new_normalized=q_new_0,
+            all_old_normalized=tuple(qs_old),
+            all_new_normalized=tuple(qs_new),
             exact_equal=False,
             conflict_reason="unparseable_decimal_fail_closed",
+            evidence_location=ev_loc,
         )
-    # Unit compatibility guard: bare vs CNY allowed ONLY if both have no conflicting unit family;
-    # distinct explicit unit families (e.g. year vs day, CNY vs ratio) NEVER compare equal!
-    compatible_units = (
-        q_old.unit_family == q_new.unit_family
-        or {q_old.unit_family, q_new.unit_family} == {"bare", "CNY"}
-    )
-    if not compatible_units:
+
+    if len(qs_old) != len(qs_new):
         return ExactDecimalComparison(
             field_key=field_key,
             old_raw=old_text,
             new_raw=new_text,
-            old_normalized=q_old,
-            new_normalized=q_new,
+            old_normalized=q_old_0,
+            new_normalized=q_new_0,
+            all_old_normalized=tuple(qs_old),
+            all_new_normalized=tuple(qs_new),
             exact_equal=False,
-            conflict_reason=f"unit_family_mismatch:{q_old.unit_family}!={q_new.unit_family}",
+            conflict_reason=f"numeric_quantity_count_mismatch:{len(qs_old)}!={len(qs_new)}",
+            evidence_location=ev_loc,
         )
-    if q_old.exact_decimal != q_new.exact_decimal:
-        return ExactDecimalComparison(
-            field_key=field_key,
-            old_raw=old_text,
-            new_raw=new_text,
-            old_normalized=q_old,
-            new_normalized=q_new,
-            exact_equal=False,
-            conflict_reason=(
-                f"exact_decimal_mismatch:{format(q_old.exact_decimal.normalize(), 'f')}"
-                f"!={format(q_new.exact_decimal.normalize(), 'f')}"
-            ),
+
+    for idx, (q_old, q_new) in enumerate(zip(qs_old, qs_new)):
+        # Unit compatibility guard: bare vs CNY allowed ONLY if both have no conflicting unit family;
+        # distinct explicit unit families (e.g. year vs day, CNY vs ratio) NEVER compare equal!
+        compatible_units = (
+            q_old.unit_family == q_new.unit_family
+            or {q_old.unit_family, q_new.unit_family} == {"bare", "CNY"}
         )
+        if not compatible_units:
+            return ExactDecimalComparison(
+                field_key=field_key,
+                old_raw=old_text,
+                new_raw=new_text,
+                old_normalized=q_old,
+                new_normalized=q_new,
+                all_old_normalized=tuple(qs_old),
+                all_new_normalized=tuple(qs_new),
+                exact_equal=False,
+                conflict_reason=f"unit_family_mismatch[{idx}]:{q_old.unit_family}!={q_new.unit_family}",
+                evidence_location=ev_loc,
+            )
+        if q_old.exact_decimal != q_new.exact_decimal:
+            return ExactDecimalComparison(
+                field_key=field_key,
+                old_raw=old_text,
+                new_raw=new_text,
+                old_normalized=q_old,
+                new_normalized=q_new,
+                all_old_normalized=tuple(qs_old),
+                all_new_normalized=tuple(qs_new),
+                exact_equal=False,
+                conflict_reason=(
+                    f"exact_decimal_mismatch[{idx}]:{format(q_old.exact_decimal.normalize(), 'f')}"
+                    f"!={format(q_new.exact_decimal.normalize(), 'f')}"
+                ),
+                evidence_location=ev_loc,
+            )
+
     return ExactDecimalComparison(
         field_key=field_key,
         old_raw=old_text,
         new_raw=new_text,
-        old_normalized=q_old,
-        new_normalized=q_new,
+        old_normalized=q_old_0,
+        new_normalized=q_new_0,
+        all_old_normalized=tuple(qs_old),
+        all_new_normalized=tuple(qs_new),
         exact_equal=True,
         conflict_reason="",
+        evidence_location=ev_loc,
     )
+
+
+def compare_insurance_field_value(
+    field_key: str,
+    old_raw: str,
+    new_raw: str,
+    *,
+    evidence_location: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Unified field-rule dispatcher covering all 18 Section 10.2 insurance business field rules."""
+    rule = _RULE_BY_KEY.get(field_key, {"key": field_key, "kind": "exact_decimal_unit", "risk": "HIGH"})
+    kind = str(rule.get("kind") or "exact_decimal_unit")
+    ev_loc = dict(evidence_location or {})
+
+    if kind == "exact_identifier" or field_key in _EXACT_IDENTIFIER_FIELD_KEYS:
+        cmp_res = compare_exact_identifier_values(old_raw, new_raw, field_key=field_key, evidence_location=ev_loc)
+        return {**cmp_res.to_dict(), "ruleKind": kind, "risk": rule.get("risk", "CRITICAL")}
+    if kind == "exact_date" or field_key in _EXACT_DATE_FIELD_KEYS:
+        cmp_res = compare_exact_date_values(old_raw, new_raw, field_key=field_key, evidence_location=ev_loc)
+        return {**cmp_res.to_dict(), "ruleKind": kind, "risk": rule.get("risk", "CRITICAL")}
+    if kind == "exact_party":
+        o_c = re.sub(r"\s+", "", str(old_raw or "").strip())
+        n_c = re.sub(r"\s+", "", str(new_raw or "").strip())
+        eq = bool(o_c) and o_c == n_c
+        return {
+            "fieldKey": field_key,
+            "ruleKind": kind,
+            "risk": rule.get("risk", "CRITICAL"),
+            "oldRaw": old_raw,
+            "newRaw": new_raw,
+            "exactEqual": eq,
+            "conflictReason": "" if eq else f"exact_party_mismatch:{o_c}!={n_c}",
+            "evidenceLocation": ev_loc,
+        }
+    if kind in {"clause_semantics", "polarity_guard"}:
+        pol = compare_negation_polarity(old_raw, new_raw)
+        num_diff = compare_critical_numeric_tokens(old_raw, new_raw)
+        o_c = re.sub(r"\s+", "", str(old_raw or "").strip())
+        n_c = re.sub(r"\s+", "", str(new_raw or "").strip())
+        eq = (o_c == n_c) and not pol["polarityChanged"] and not num_diff.has_conflict
+        reason = (
+            "negation_polarity_changed"
+            if pol["polarityChanged"]
+            else ("clause_numeric_mismatch" if num_diff.has_conflict else ("" if eq else "clause_text_mismatch"))
+        )
+        return {
+            "fieldKey": field_key,
+            "ruleKind": kind,
+            "risk": rule.get("risk", "CRITICAL"),
+            "oldRaw": old_raw,
+            "newRaw": new_raw,
+            "exactEqual": eq,
+            "conflictReason": reason,
+            "polarityCheck": pol,
+            "numericCheck": num_diff.to_dict(),
+            "evidenceLocation": ev_loc,
+        }
+    cmp_res = compare_exact_decimal_values(old_raw, new_raw, field_key=field_key, evidence_location=ev_loc)
+    return {**cmp_res.to_dict(), "ruleKind": kind, "risk": rule.get("risk", "CRITICAL")}
 
 
 def compare_negation_polarity(old_text: str, new_text: str) -> dict[str, Any]:
@@ -326,9 +607,12 @@ def compare_negation_polarity(old_text: str, new_text: str) -> dict[str, Any]:
 def compare_table_row_col_alignment(
     old_rows: list[list[str]],
     new_rows: list[list[str]],
+    *,
+    has_header_row: bool = True,
 ) -> dict[str, Any]:
-    """Exact row/column cell alignment check with exact Decimal comparison on numeric cells."""
+    """Exact row/column cell alignment check with header-unit sensitivity & exact Decimal comparison."""
     mismatches: list[dict[str, Any]] = []
+    header_changed = False
     max_r = max(len(old_rows), len(new_rows))
     for r_idx in range(max_r):
         o_row = old_rows[r_idx] if r_idx < len(old_rows) else []
@@ -339,6 +623,35 @@ def compare_table_row_col_alignment(
             nv = str(n_row[c_idx]).strip() if c_idx < len(n_row) else ""
             if ov == nv:
                 continue
+            # Header row MUST match strictly (unit change in header e.g. 元 -> 万元 changes every cell below!)
+            if has_header_row and r_idx == 0:
+                header_changed = True
+                mismatches.append(
+                    {
+                        "row": 1,
+                        "col": c_idx + 1,
+                        "oldCell": ov,
+                        "newCell": nv,
+                        "headerMismatch": True,
+                        "numericMismatch": False,
+                        "reason": "table_header_or_unit_changed",
+                    }
+                )
+                continue
+            # Guard leading-zero identifiers in table cells (e.g. "00123" vs "123")
+            if (ov.isdigit() and ov.startswith("0") and len(ov) > 1) or (nv.isdigit() and nv.startswith("0") and len(nv) > 1):
+                mismatches.append(
+                    {
+                        "row": r_idx + 1,
+                        "col": c_idx + 1,
+                        "oldCell": ov,
+                        "newCell": nv,
+                        "headerMismatch": False,
+                        "numericMismatch": False,
+                        "reason": "leading_zero_identifier_mismatch",
+                    }
+                )
+                continue
             dec_cmp = compare_exact_decimal_values(ov, nv, field_key=f"TableR{r_idx + 1}C{c_idx + 1}")
             if dec_cmp.old_normalized is not None and dec_cmp.new_normalized is not None and dec_cmp.exact_equal:
                 continue
@@ -348,6 +661,7 @@ def compare_table_row_col_alignment(
                     "col": c_idx + 1,
                     "oldCell": ov,
                     "newCell": nv,
+                    "headerMismatch": False,
                     "numericMismatch": bool(dec_cmp.conflict_reason.startswith("exact_decimal_mismatch")),
                     "reason": dec_cmp.conflict_reason or "cell_text_mismatch",
                 }
@@ -355,6 +669,7 @@ def compare_table_row_col_alignment(
     return {
         "rowCountOld": len(old_rows),
         "rowCountNew": len(new_rows),
+        "headerUnitOrLabelChanged": header_changed,
         "aligned": len(mismatches) == 0 and len(old_rows) == len(new_rows),
         "mismatchCount": len(mismatches),
         "mismatches": mismatches[:100],
