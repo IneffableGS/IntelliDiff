@@ -553,6 +553,57 @@ test('shouldHideEmptyUnanchoredDiff hides reflow-verified uncertain markers but 
   );
 });
 
+test('filterSidebarEngineDiffs hides layout/font shifts in tolerant mode but preserves all of them in strict mode', () => {
+  const mixed = [
+    {
+      diffType: 'layout' as const,
+      risk: 'medium' as const,
+      method: 'pymupdf-text-block',
+      oldPage: 1,
+      newPage: 1,
+      oldText: '保险期间：20年',
+      newText: '保险期间：20年',
+      oldBBox: { x: 10, y: 20, w: 20, h: 4 },
+      newBBox: { x: 14, y: 20, w: 20, h: 4 },
+      evidence: { kind: 'position', dx: 4.0, dy: 0.0, strictMode: true },
+    },
+    {
+      diffType: 'technical' as const,
+      risk: 'medium' as const,
+      method: 'pymupdf-text-block',
+      oldPage: 1,
+      newPage: 1,
+      oldText: '保险金额：100,000.00',
+      newText: '保险金额：100,000.00',
+      oldBBox: { x: 10, y: 30, w: 25, h: 4 },
+      newBBox: { x: 10, y: 30, w: 25, h: 4 },
+      evidence: { kind: 'font', oldSize: 10.5, newSize: 11.0, strictMode: true },
+    },
+    {
+      diffType: 'layout' as const,
+      risk: 'high' as const,
+      method: 'strict-doc-spec',
+      oldPage: null,
+      newPage: 1,
+      oldText: 'ISO B5 横版 (708.66×498.90 pt)',
+      newText: '目标文档第 1 页实际为 A4 (595.28×841.89 pt)',
+      oldBBox: null,
+      newBBox: null,
+      evidence: { kind: 'page_geometry', subKind: 'document_spec_mismatch', strictMode: true },
+    },
+  ];
+  const tolerantPlain = mixed.map((d) => ({
+    ...d,
+    evidence: { ...d.evidence, strictMode: undefined },
+  }));
+  // Tolerant mode filters pure layout shift / font / page_geometry diffs
+  assert.equal(filterSidebarEngineDiffs(tolerantPlain, 'policy_contract', 'tolerant').length, 0);
+  // Strict mode preserves ALL 3 diffs (even on product_manual!)
+  assert.equal(filterSidebarEngineDiffs(mixed, 'policy_contract', 'strict').length, 3);
+  assert.equal(filterSidebarEngineDiffs(mixed, 'product_manual', 'strict').length, 3);
+});
+
+
 
 
 

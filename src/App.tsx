@@ -83,6 +83,8 @@ import {
   PdfCompareProgress,
   PdfCompareProgressStep,
   PdfCompareTask,
+  PdfDocumentProfileOption,
+  PdfVerificationMode,
 } from './types/pdfCompare';
 import {
   DEFAULT_PHASE1_CAPABILITIES,
@@ -338,6 +340,8 @@ export default function App() {
   const [engineProgressText, setEngineProgressText] = useState<string>('');
   const [engineProgress, setEngineProgress] = useState<PdfCompareProgress | null>(null);
   const [selectedDocumentType, setSelectedDocumentType] = useState<DocumentTypeOption>('auto');
+  const [selectedVerificationMode, setSelectedVerificationMode] = useState<PdfVerificationMode>('tolerant');
+  const [selectedDocumentProfile, setSelectedDocumentProfile] = useState<PdfDocumentProfileOption>('none');
   const [taskLlmEnabled, setTaskLlmEnabled] = useState<boolean>(true);
   const engineToken = useRef(0);
   const activePdfTaskIdRef = useRef<string | null>(null);
@@ -781,6 +785,7 @@ export default function App() {
       return filterSidebarEngineDiffs(
         effectiveEngineTask.diffs.filter((d) => !d.exempted),
         activeEngineDocType,
+        effectiveEngineTask.verificationMode,
       ).length;
     }
     return diffs.length;
@@ -891,6 +896,10 @@ export default function App() {
     form.append('old_pdf', oldFile, oldFile.name);
     form.append('new_pdf', newFile, newFile.name);
     form.append('documentType', selectedDocumentType);
+    form.append('verificationMode', selectedVerificationMode);
+    if (selectedVerificationMode === 'strict' && selectedDocumentProfile && selectedDocumentProfile !== 'none') {
+      form.append('documentProfile', selectedDocumentProfile);
+    }
     form.append('llmEnabled', String(selectedDocumentType === 'generic_doc' ? false : taskLlmEnabled));
     const controller = new AbortController();
     let active = true;
@@ -1142,7 +1151,7 @@ export default function App() {
         });
       }
     };
-  }, [oldFile, newFile, selectedDocumentType, taskLlmEnabled, compareRunNonce]);
+  }, [oldFile, newFile, selectedDocumentType, selectedVerificationMode, selectedDocumentProfile, taskLlmEnabled, compareRunNonce]);
 
   const handleStopPdfCompare = useCallback(async () => {
     if (cancellingCompare) return;
@@ -2721,6 +2730,15 @@ export default function App() {
                 workspaceMode={pdfWorkspaceMode}
                 documentType={selectedDocumentType}
                 onChangeDocumentType={isBusinessVerify ? undefined : setSelectedDocumentType}
+                verificationMode={selectedVerificationMode}
+                onChangeVerificationMode={(nextMode) => {
+                  setSelectedVerificationMode(nextMode);
+                  if (nextMode === 'strict' && pdfWorkspaceMode === 'policy-verify' && selectedDocumentProfile === 'none') {
+                    setSelectedDocumentProfile('insurance_policy_b5_landscape');
+                  }
+                }}
+                documentProfile={selectedDocumentProfile}
+                onChangeDocumentProfile={setSelectedDocumentProfile}
                 llmEnabled={taskLlmEnabled}
                 onToggleLlmEnabled={setTaskLlmEnabled}
                 forceExpanded={isCompareNewPath(routePath)}

@@ -5,6 +5,8 @@ import {
   PdfCompareDiff,
   PdfCompareDiffType,
   PdfCompareTask,
+  PdfDocumentProfileOption,
+  PdfVerificationMode,
   PdfVisualPage,
 } from '../types/pdfCompare';
 
@@ -13,6 +15,20 @@ export const DOCUMENT_TYPE_LABELS: Record<DocumentTypeOption | string, string> =
   policy_contract: '电子保单',
   product_manual: '产品说明书',
   generic_doc: '通用文档',
+};
+
+export const VERIFICATION_MODE_LABELS: Record<PdfVerificationMode | string, string> = {
+  tolerant: '容错兼容',
+  strict: '严格核验',
+};
+
+export const DOCUMENT_PROFILE_LABELS: Record<PdfDocumentProfileOption | string, string> = {
+  none: '无固定纸型',
+  insurance_policy_b5_landscape: 'ISO B5 横版保单 (250×176mm)',
+  a4_portrait: 'ISO A4 竖版 (210×297mm)',
+  a4_landscape: 'ISO A4 横版 (297×210mm)',
+  product_manual: '产品说明书规范',
+  policy_endorsement: '保险批单规范',
 };
 
 export const COVERAGE_STATUS_LABEL: Record<string, string> = {
@@ -362,7 +378,12 @@ export function filterSidebarEngineDiffs<
     | 'newExtraBoxes'
     | 'evidence'
   >,
->(diffs: T[], documentType?: DocumentTypeOption | string | null): T[] {
+>(
+  diffs: T[],
+  documentType?: DocumentTypeOption | string | null,
+  verificationMode?: PdfVerificationMode | string | null,
+): T[] {
+  const isStrictTask = String(verificationMode || '').trim().toLowerCase() === 'strict';
   const kept: Array<{
     diff: T;
     oldNorm: string;
@@ -370,12 +391,13 @@ export function filterSidebarEngineDiffs<
   }> = [];
 
   for (const diff of diffs) {
-    if (isLayoutShiftDiff(diff)) continue;
-    if (shouldHideSidebarDiffForDocumentType(diff, documentType)) continue;
+    const isStrictDiff = isStrictTask || Boolean(diff.evidence?.strictMode);
+    if (!isStrictDiff && isLayoutShiftDiff(diff)) continue;
+    if (!isStrictDiff && shouldHideSidebarDiffForDocumentType(diff, documentType)) continue;
     const oldText = formatReadableDiffText(diff, 'old');
     const newText = formatReadableDiffText(diff, 'new');
     if (shouldHideEmptyUnanchoredDiff(diff, oldText, newText)) continue;
-    if (shouldHideSameContentNonSubstantiveDiff(diff, oldText, newText)) continue;
+    if (!isStrictDiff && shouldHideSameContentNonSubstantiveDiff(diff, oldText, newText)) continue;
 
     const oldNorm = normalizeTextForContentEquality(oldText);
     const newNorm = normalizeTextForContentEquality(newText);
@@ -384,6 +406,7 @@ export function filterSidebarEngineDiffs<
         (prev.oldPage ?? null) !== (diff.oldPage ?? null) ||
         (prev.newPage ?? null) !== (diff.newPage ?? null) ||
         prev.diffType !== diff.diffType ||
+        (isStrictDiff && String(prev.evidence?.kind || '') !== String(diff.evidence?.kind || '')) ||
         pOld !== oldNorm ||
         pNew !== newNorm
       ) {

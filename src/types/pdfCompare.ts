@@ -15,6 +15,16 @@ export type PdfCompareDiffType =
 
 export type DocumentTypeOption = 'auto' | 'policy_contract' | 'product_manual' | 'generic_doc';
 
+export type PdfVerificationMode = 'tolerant' | 'strict';
+
+export type PdfDocumentProfileOption =
+  | 'none'
+  | 'insurance_policy_b5_landscape'
+  | 'a4_portrait'
+  | 'a4_landscape'
+  | 'product_manual'
+  | 'policy_endorsement';
+
 export interface PdfBBoxPct {
   x: number;
   y: number;
@@ -479,7 +489,18 @@ export interface PdfCompareTask {
   coverageContractVersion?: string;
   irSchemaVersion?: string;
   buildIdentity?: EngineBuildIdentity;
-  visualAuditMode?: 'native_roi_fast' | 'strict_full_raster' | string;
+  visualAuditMode?: 'native_roi_fast' | 'strict_full_raster' | 'strict_deterministic_v0_v3' | string;
+  verificationMode?: PdfVerificationMode | string;
+  documentProfile?: PdfDocumentProfileOption | string;
+  strategyVersion?: string;
+  documentSpecReport?: {
+    profile?: Record<string, unknown>;
+    compliant?: boolean;
+    specViolationCount?: number;
+    geometryMismatchPages?: number;
+    [key: string]: unknown;
+  };
+  visualPrecisionTelemetry?: Record<string, unknown>;
   documentType?: string;
   policyInfo?: PdfPolicyInfo;
   documentIdentity?: PdfDocumentIdentity;

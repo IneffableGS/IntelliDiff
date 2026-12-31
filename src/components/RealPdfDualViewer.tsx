@@ -19,7 +19,9 @@ import { apiUrl } from '../utils/api';
 import { useLiveNow } from '../hooks/useLiveNow';
 import { computeTaskElapsedMs, formatTaskDuration } from '../utils/taskDuration';
 import {
+  DOCUMENT_PROFILE_LABELS,
   DOCUMENT_TYPE_LABELS,
+  VERIFICATION_MODE_LABELS,
   type EnginePhase,
   filterSidebarEngineDiffs,
   formatReadableDiffText,
@@ -647,6 +649,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
     return filterSidebarEngineDiffs(
       engineTask.diffs as AnnotatedPdfCompareDiff[],
       activeDocumentType,
+      engineTask.verificationMode,
     );
   }, [comparisonCompleted, engineTask, activeDocumentType]);
 
@@ -1206,19 +1209,36 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
           </div>
         )}
 
-        {!isGenericPdf && engineTask && (engineTask.documentType || engineTask.documentIdentity?.documentKey) && (
+        {engineTask &&
+          ((!isGenericPdf && (engineTask.documentType || engineTask.documentIdentity?.documentKey)) ||
+            engineTask.verificationMode === 'strict') && (
           <div className="px-4 sm:px-5 pb-3">
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
-              {engineTask.documentType && (
+              {!isGenericPdf && engineTask.documentType && (
                 <span className="wb-badge wb-badge-brand">
                   文档类型：{DOCUMENT_TYPE_LABELS[engineTask.documentType] || engineTask.documentType}
                 </span>
               )}
-              {engineTask.documentIdentity?.documentKey && (
+              {!isGenericPdf && engineTask.documentIdentity?.documentKey && (
                 <span className="wb-badge wb-num">
                   文档标识：{engineTask.documentIdentity.documentKey}
                 </span>
               )}
+              {engineTask.verificationMode === 'strict' && (
+                <span className="wb-badge wb-badge-danger">
+                  策略：{VERIFICATION_MODE_LABELS.strict}
+                  {engineTask.documentProfile && engineTask.documentProfile !== 'none'
+                    ? ` · ${DOCUMENT_PROFILE_LABELS[engineTask.documentProfile] || engineTask.documentProfile}`
+                    : ''}
+                </span>
+              )}
+              {engineTask.verificationMode === 'strict' &&
+                engineTask.documentSpecReport &&
+                engineTask.documentSpecReport.compliant === false && (
+                  <span className="wb-badge wb-badge-warning">
+                    规格偏离：{Number(engineTask.documentSpecReport.specViolationCount || 0) + Number(engineTask.documentSpecReport.geometryMismatchPages || 0)} 处
+                  </span>
+                )}
             </div>
           </div>
         )}
