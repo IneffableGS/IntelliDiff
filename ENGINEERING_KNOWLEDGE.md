@@ -74,6 +74,7 @@
 | `EK-AI-07` | Document AI V1 整页双侧冗余调用、跨任务缓存 `pageNo` 串染与共享差异误染单侧路由 | OCR 与 AI | P0 | 2026-12-26 | 否 | `[已合入主干·默认关闭·待内网核验]` | A 级 |
 | `EK-AI-08` | Document AI 独立审计 12 项缺陷（P0 SSRF Fail-Open、Schema 缓存污染、跨语言误锁、同步孤儿与 `request.state.principal` 取值错位） | OCR 与 AI | P0 | 2026-12-29 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-AI-09` | Document AI V3 基准画像 210× 图像解码瓶颈、共享信笺底图/600 DPI `ImageMask` 误判、稀疏页对比度与无框 `coreChecks` 覆盖视觉 ROI | OCR 与 AI | P1 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
+| `EK-AI-10` | Document AI V3.1 独立审计 12 项缺陷（执行链未接线、多数值/前导零/日期/表头单位 Decimal 漏洞、小数点微墨迹盲区、600 DPI `ImageMask` 内存瓶颈与空标签误配） | OCR 与 AI | P0 | 2026-12-31 | 否 | `[已修复·待内网核验]` | A 级 |
 | `EK-DEP-01` | 麒麟 V10 `pidfd_open ENOSYS`、8011 端口冲突与 `200/CHDIR` | 部署与运维 | P0 | 2026-12-11 | 是（2 轮） | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-02` | Oracle 11.2 `DPY-3010` 与离线 Thick 缺 `libnsl.so.1` / 升级错序 | 部署与运维 | P0 | 2026-12-11 | 否 | `[已缓解·待内网核验]` | B 级 |
 | `EK-DEP-03` | 离线打包清单漂移、`glibc >= 2.27` 门槛与 `/civs → /idiff` 迁移坑 | 部署与运维 | P1 | 2026-12-07 | 是（3 轮） | `[已修复·待合入]` | A 级 |
@@ -477,6 +478,8 @@
 - **解决方案**：(1) 强制空白名单 Fail-Closed、拒绝八进制/整数 IPv4 与内嵌凭据、DNS 解析后绑定 IP 连接；(2) 严格 Schema 与错误码校验、协议升至 `norm-v3` 并启动清理历史污染缓存、Single-Flight 领导者 `try/finally` 释放；(3) 迁移至既有离线 `httpx.Client` 实现独立 Connect/Read/Write/Pool 超时与跨语言 `errno`/`winerror` 异常分类，显式降级 `max_concurrency > 1` 并废弃死配置；(4) 同步预算守卫 + `claim_specific_queued_job()` 定向领取 + DB 孤儿恢复；(5) `deps.py` 统一 `get_principal_org_scope()` 与 `require_admin_access()`；(6) 前端落地 11 态就绪解析与能力边界披露，离线包排除 `evaluation/`、补齐内网实机验收及只读契约取证脚本并构建 `dirty=false` 候选包。
 - **关联变更与文档**：`fix/docai-audit-remediation`、`docs/PADDLEOCR_VL_INTEGRATION.md`、`docs/DOCUMENT_AI_V2_AUDIT_AND_INTRANET_ACCEPTANCE.md`、`backend/tests/test_document_ai_audit_remediation.py`、`scripts/collect_paddle_contract_evidence.py`。
 - **验证证据与状态**：`[已修复·待内网核验]` — 独立 Mock 38/38、Document AI 80/80、前后端全量回归及 42 核心文件指纹核对全绿；真实 `10.154.0.54` 契约仍为 `API_CONTRACT_SOURCE_INCOMPLETE`（`BLOCKED`），真机项 `DEFERRED`。
+- **工程经验**：(1) 任何跨模块读取中间件写入的 `request.state` 字段，必须通过 `deps.py` 单一封装函数并经真实登录会话测试，防止手写属性名漂移长期沉默失效；(2) 异常分类严禁匹配操作系统本地化错误文案，必须依赖异常类、`errno`/`winerror` 与请求发送阶段。
+- **来源与可信度**：独立审计实测 + 真实 HTTP Mock 回归 ｜ **A 级（本地代码与 Mock），内网真实契约 BLOCKED / 真机 DEFERRED** ｜ v3.1+。
 
 #### `EK-AI-09` Document AI V3 基准画像 210× 图像解码瓶颈、共享信笺底图/600 DPI `ImageMask` 误判、稀疏页对比度与无框 `coreChecks` 覆盖视觉 ROI
 - **首次发现与演进**：2026-12-31 在专项分支 `feat/docai-v3-profiler-precision-verification` 对真实脱敏 48 页横版基准保单样本（`REF-POLICY-001`）执行零 PII 本地确定性剖析及 A–G 受控消融时实测发现并一次性根治。
@@ -484,9 +487,18 @@
 - **环境、触发条件与现象**：(1) PyMuPDF `page.get_text("dict")` 默认带 `TEXT_PRESERVE_IMAGES`，对 34 页 600 DPI `6066×4291` 1-bit `ImageMask` 条款页强行解码图像致 `extractMs` 达 `12,816 ms`；(2) P03–P11 核心原生页底层的共享 300 DPI 信笺装饰底图 XObject（`2953×2079`）被误判为全页扫描，导致健康原生表格被误升 L3；(3) 白底稀疏扫描页 `p95-p5` 为 0 误标低画质；(4) 模板匹配贪心顺序对齐在单页退化光栅化时错配后续同类扫描页；(5) 无 BBox 的 `coreChecks` 生成全页候选，在扫描页压过 L1-B 视觉预筛精准定位的差异 ROI。
 - **解决方案**：(1) 显式剥离 `TEXT_PRESERVE_IMAGES` 标志，`extractMs` 由 `12,816 ms` 降至 `61 ms`（**210× 提速**）；(2) 新增 Pass 0 跨页 XObject `xref` 复用统计，区分 `native_with_stationery_bg`、`raster_body_native_chrome` 与 `scanned_image`，并补齐无线框高密数字现金价值表检测；(3) 改为前景墨迹百分位对比度与局部拉普拉斯清晰度评估；(4) 升级模板页面匹配为 `scipy.optimize.linear_sum_assignment` 全局最优指派；(5) 当 L1-B 视觉预筛证明 `≥50%` 精确像素一致块且无非重叠区时，保留精确视觉差异语义 ROI（同时严格保留 `cross_page_table` 与 `cmap_garbled` 整页护栏）。
 - **关联变更与文档**：`feat/docai-v3-profiler-precision-verification`、`docs/DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md`、`backend/tests/test_document_ai_v3_{profiler_and_prescreen,roi_and_coords,tiered_cache,router_and_fusion,acceptance_gates}.py`。
-- **验证证据与状态**：`[已修复·待内网核验]` — 48 页真实脱敏样本实测剖析耗时 `20.6s → 7.73s`；A–G 消融调用降 `85.0%`、发送像素降 `98.3%`；本地硬门禁与回归全绿，内网真实模型推理/耗时/业务精度仍为 `DEFERRED`。
-- **工程经验**：(1) 任何跨模块读取中间件写入的 `request.state` 字段，必须通过 `deps.py` 单一封装函数并经真实登录会话测试，防止手写属性名漂移长期沉默失效；(2) 异常分类严禁匹配操作系统本地化错误文案，必须依赖异常类、`errno`/`winerror` 与请求发送阶段。
-- **来源与可信度**：独立审计实测 + 真实 HTTP Mock 回归 ｜ **A 级（本地代码与 Mock），内网真实契约 BLOCKED / 真机 DEFERRED** ｜ v3.1+。
+- **验证证据与状态**：`[已修复·待内网核验]` — 48 页真实脱敏样本实测剖析耗时 `20.6s → 7.73s`；后续在 V3.1 独立审计中进一步完成了全链路在线接线、人为蓝色遮盖去业务化修正及严格隔离消融重构（见 `EK-AI-10`）。
+- **来源与可信度**：本地确定性剖析实测 + 单元测试 ｜ **A 级（本地算法），内网真实模型 DEFERRED** ｜ v3.1+。
+
+#### `EK-AI-10` Document AI V3.1 独立审计 12 项缺陷（执行链未接线、多数值/前导零/日期/表头单位 Decimal 漏洞、小数点微墨迹盲区、600 DPI `ImageMask` 内存瓶颈与空标签误配）
+- **首次发现与演进**：2026-12-31 在专项分支 `feat/docai-v3-profiler-precision-verification` 开展 V3.1 独立可信性审计与优化收敛期间，对 V3 真实执行链、算法安全边界与基准实验逐行复核，一次性检出并收敛 12 项缺陷（`AUD-V31-01` ~ `AUD-V31-12`）及 4 项接线期回归根因。
+- **分类 / 严重度 / 模块**：全链路接线、精确数值/视觉防线、600 DPI `ImageMask` 性能与基准真实性 ｜ **P0** ｜ `document_ai/{orchestrator,imagemask_comparator,visual_prescreen,profiler,roi_renderer,router_v2,evidence_fusion,persistent_cache,service,config}.py`、`evaluation/perf_v3_benchmark.py`、`DocumentAiEvidenceDrawer.tsx`、`scripts/{profile_reference_pdf,collect_paddle_contract_evidence,build_civs_offline_packages}.py`
+- **环境、触发条件与现象**：(1) `orchestrator.py` 在线路径未接线 V3 视觉预筛、已批准模板先验、C1/C2/C4 缓存，且未向 `fuse_deterministic_and_ai_evidence()` 传入 `manualReviewUnits` 与 `visualPrescreenResults`（`AUD-V31-01`）；(2) `evidence_fusion.py` 多数值文本仅对比首个数字、保单号/身份证号/银行账号遭数值归一化丢前导零、畸形千分位 `1,23` 被洗白、日期 `2026-01-05` 被截成 `2026`、表头单位 `元→万元` 变更盲区（`AUD-V31-02`）；(3) `visual_prescreen.py` `min_area_px=24`/`pixel_threshold=18` 漏检 150 DPI 单个小数点/负号（`AUD-V31-03`）；(4) 34/48 页 600 DPI 1-bit `ImageMask` 条款页被迫整页 RGB 渲染（`234 MB` 峰值内存）（`AUD-V31-04`）；(5) 人类人为蓝色隐私遮盖被当成内建产品特性（`AUD-V31-05`）；(6) 匈牙利匹配缺伪列且对空标签/0 表普通 A4 文档虚高给 `0.70` 相似度导致跨模板误配（`AUD-V31-06`）；(7) `fine_numeric_boost`/`pad_px`/`allow_safe_direct_xobject`/`affine_2x3`/`build_comparable_roi_pair` 未接线（`AUD-V31-07`）；(8) `EvidenceCacheKey` 指纹维度留空且 `put_artifact` 缺 `max_disk_bytes` 驱逐（`AUD-V31-08`）；(9) 消融实验单侧优化泄漏至 C/D/E 导致 E/F 无法隔离（`AUD-V31-09`）；(10) 接线期暴露：对已有确定性 bbox 旋转页重复注入视觉 ROI 致调用翻倍、对大块 `expanded_context` 误启 320 DPI 致像素膨胀 3.5×、以及前端抽屉切任务缺少 `activeTaskIdRef` 竞态防线（`AUD-V31-10`）。
+- **解决方案**：(1) 在 `orchestrator.py` 新增 `_run_live_prescreen_and_template_prior()` 完整贯通 C0/C1/C2/C4、ImageMask、视觉预筛、模板匹配与证据融合上下文透传；(2) 新建 `imagemask_comparator.py`（五重可见语义等价门禁 → Stage 0 压缩流 SHA-256 → Stage 1 256 行分条 1-bit 打包 XOR，实测相对 600 DPI RGB 提速 `2.28×`、峰值内存降 `95.85%` 仅 `9.71 MB`，不可证明即 Fail-Closed 回退可见渲染）；(3) `visual_prescreen.py` 新增双通道微墨迹检测（`high_contrast_threshold=28, min_micro_ink_px=2` 捕获 0.48pt 小数点）+ 辅筛 SSIM + 显式分辨率覆盖边界；(4) `evidence_fusion.py` 实现全量多数值逐项 `Decimal` 比较、精确标识符前导零保护、非法千分位拦截、日期三元组比对及表头单位强检；(5) `profiler.py` 移除蓝色遮盖产品逻辑（保留颜色无关的不透明矢量盖字检测），升级 `(n_live, n_tpl + n_live)` 伪列增广匈牙利算法与重加权相似度，显式标注 `templateReusePotential` 为启发式指数；(6) `roi_renderer.py` / `router_v2.py` 接线全部渲染与漂移补偿参数，将 320 DPI 限定于紧凑 `single_line` R1 数字 ROI，增加同行水平合并（`64pt`）并避免在已有确定性 bbox 页面重复注入视觉 ROI；(7) 前端抽屉补齐 `activeTaskIdRef` 防竞态与视觉预筛/模板匹配/ROI 坐标展示；(8) 建设 28 场景 Dev/Holdout 分离合成 GT 套件与严格隔离 A–G 消融（证明 E→F 降调用与 G 组表头保真+直达 L3 独立价值）。
+- **关联变更与文档**：`feat/docai-v3-profiler-precision-verification`、`docs/DOCUMENT_AI_V3_ARCHITECTURE_AND_BENCHMARK.md`、`backend/tests/test_document_ai_v31_audit_and_optimizations.py`。
+- **验证证据与状态**：`[已修复·待内网核验]` — 后端 23 套件全量回归 `223 passed, 0 failed`、前端 `npm run check` `119/119 PASS` + `tsc` 0 错误 + `vite build` 通过、28 场景合成 GT Dev/Holdout 召回率/精确率/关键字段/路由均为 `1.000`、42 受保护核心文件 0 字节修改、历史 `8c59198` 离线包原样保留（`OFFLINE_PACKAGE_BUILD=DEFERRED_BY_OWNER`）；真实内网模型契约（`BLOCKED`）与实机性能/精度保持 `DEFERRED`，`PRODUCTION_READY=NO`。
+- **工程经验**：(1) 任何「已实现的模块」在未从在线入口 `orchestrator.py` 端到端实跑并验证响应落盘前，都必须怀疑存在 `UNWIRED` 断层；(2) 结构相似度函数对「双空特征（空标签/0 表格）」绝不可直接给满分，否则会导致任意两份无关普通文档虚高匹配；(3) 局部高 DPI 增强必须严格绑定紧凑尺寸门禁，防止对整段上下文盲目放大导致像素反涨；(4) 用户人为脱敏/隐私遮盖绝不可被错误沉淀为生产业务特性。
+- **来源与可信度**：零信任独立代码审计 + 28 场景 GT / 隔离消融 / 全量回归实测 ｜ **A 级（本地代码与合成基准），内网真实契约 BLOCKED / 真机 DEFERRED** ｜ v3.1+。
 
 ---
 
@@ -686,7 +698,7 @@
 | `EK-PERF-01` ~ `EK-PERF-04` | `use_layout=False`、`_PDFIUM_LOCK`、温热池 `try...finally` 租约、动态 OCR 预算 + 120s stall 超时 | `backend/scripts/benchmark_pdf_compare.py`、`backend/scripts/benchmark_multi_format.py` |
 | `EK-DB-02` ~ `EK-DB-05` | 单头 Alembic、启动只读校验、`list_records` 两阶段 ID 分页、`20261217_0009` 索引、MySQL `1205/1213` 重试 | `backend/tests/test_batch_api.py`、ORM/DDL 契约测试、`mysql-migration-v3.sql` |
 | `EK-BAT-01` ~ `EK-BAT-04` | 半开时间窗 `[start, end)`、`MANUAL_FULL`、`scan_vendor_pdf_index()`、只读源件红线 | `backend/tests/test_batch_time_window_boundaries.py`、`backend/tests/test_qingcloud_oracle_pipeline.py`、`backend/tests/test_qingcloud_mysql_interval_pipeline.py`、`backend/tests/test_vendor_local_pdf_pipeline.py` |
-| `EK-AI-01` ~ `EK-AI-05` | `_ExactHeaderHTTPSConnection`、凭证指纹缓存、`persist_ai_traces()`、Matrix-Only 收口、`libgomp` 预加载、Document AI Win32/POSIX 隔离与批量 DB 溯源 | `POST /api/v1/governance/ai-probe`、`scripts/doctor.py diagnose --check ai`、`test_document_ai_*.py`、`test_ai_matrix_boundary.py` |
+| `EK-AI-01` ~ `EK-AI-10` | `_ExactHeaderHTTPSConnection`、凭证指纹缓存、`persist_ai_traces()`、Matrix-Only 收口、`libgomp` 预加载、Document AI Win32/POSIX 隔离、SSRF Fail-Closed、600 DPI 1-bit `ImageMask` 分条 XOR、双通道微墨迹防线、精确标识符/多数值 Decimal 融合与伪列增广匈牙利匹配 | `POST /api/v1/governance/ai-probe`、`scripts/doctor.py diagnose --check ai`、`test_document_ai_*.py`（含 `test_document_ai_v31_audit_and_optimizations.py`）、`test_ai_matrix_boundary.py` |
 | `EK-DEP-01` ~ `EK-DEP-04` | `service-port.py` 归属核验与 `pidfd_open` 回退、`install-oracle-thick.py`、29-wheel OCR 清单 | 16 项离线部署脚本回归、`scripts/doctor.py diagnose` |
 | `EK-SEC-01` ~ `EK-SEC-05` | `RbacCsrfMiddleware`（101 路由）、`evaluate_archive_verdict_floor()`、`crypto_aead.py`、`upload_guard.py`、`u1DesignGovernance.test.ts` | `backend/tests/test_track_s1_rbac_and_sessions.py`、`src/utils/u1DesignGovernance.test.ts` |
 
