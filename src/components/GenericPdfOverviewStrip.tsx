@@ -1,9 +1,13 @@
 import React from 'react';
-import { Download, FileDiff } from 'lucide-react';
+import { Download, FileDiff, RefreshCw } from 'lucide-react';
+import type { EnginePhase } from '../utils/pdfCompareHelpers';
+import { StopCompareButton } from './StopCompareButton';
 
 export interface GenericPdfOverviewStripProps {
   verdictLabel: string;
   verdictToneText: string;
+  enginePhase?: EnginePhase;
+  cancellingCompare?: boolean;
   totalDiffs: number;
   textDiffCount: number;
   tableDiffCount: number;
@@ -13,6 +17,8 @@ export interface GenericPdfOverviewStripProps {
   pageDelta: number;
   durationLabel: string;
   canExport: boolean;
+  onStopCompare?: () => void;
+  onRetryCompare?: () => void;
   onJumpToWorkbench: () => void;
   onExportHtmlReport: () => void;
 }
@@ -20,6 +26,8 @@ export interface GenericPdfOverviewStripProps {
 export const GenericPdfOverviewStrip: React.FC<GenericPdfOverviewStripProps> = ({
   verdictLabel,
   verdictToneText,
+  enginePhase = 'idle',
+  cancellingCompare = false,
   totalDiffs,
   textDiffCount,
   tableDiffCount,
@@ -29,6 +37,8 @@ export const GenericPdfOverviewStrip: React.FC<GenericPdfOverviewStripProps> = (
   pageDelta,
   durationLabel,
   canExport,
+  onStopCompare,
+  onRetryCompare,
   onJumpToWorkbench,
   onExportHtmlReport,
 }) => {
@@ -90,7 +100,23 @@ export const GenericPdfOverviewStrip: React.FC<GenericPdfOverviewStripProps> = (
             <div className="wb-meta">对比耗时与导出</div>
             <div className="wb-card-title text-ink-900 wb-num">{durationLabel}</div>
           </div>
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
+            {enginePhase === 'running' && onStopCompare ? (
+              <StopCompareButton
+                onStop={onStopCompare}
+                cancelling={cancellingCompare}
+                size="sm"
+              />
+            ) : enginePhase === 'cancelled' && onRetryCompare ? (
+              <button
+                type="button"
+                onClick={onRetryCompare}
+                className="wb-btn-primary h-8 px-3 text-[12.5px]"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>重新比对</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={onExportHtmlReport}

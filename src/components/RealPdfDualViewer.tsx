@@ -20,6 +20,7 @@ import { useLiveNow } from '../hooks/useLiveNow';
 import { computeTaskElapsedMs, formatTaskDuration } from '../utils/taskDuration';
 import {
   DOCUMENT_TYPE_LABELS,
+  type EnginePhase,
   filterSidebarEngineDiffs,
   formatReadableDiffText,
   isInformationalDiff,
@@ -27,6 +28,7 @@ import {
   resolveHeatmapPair,
   shouldShowSidebarDiffPanel,
 } from '../utils/pdfCompareHelpers';
+import { StopCompareButton } from './StopCompareButton';
 import { AiPageAuditState } from './PageElementsInspector';
 import { comparePageElements } from '../utils/pageElements';
 import {
@@ -37,11 +39,13 @@ import {
 import {
   Loader2,
   AlertTriangle,
+  Ban,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
+  RefreshCw,
   XCircle,
 } from 'lucide-react';
 
@@ -339,8 +343,11 @@ interface RealPdfDualViewerProps {
   lineDiffs: PageLineDiff[];
   selectedDiffId: string | null;
   engineTask?: PdfCompareTask | null;
-  enginePhase?: 'idle' | 'running' | 'succeeded' | 'failed';
+  enginePhase?: EnginePhase;
   engineError?: string | null;
+  cancellingCompare?: boolean;
+  onStopCompare?: () => void;
+  onRetryCompare?: () => void;
   engineElapsedMs?: number | null;
   engineElapsedSec?: number;
   engineProgressText?: string;
@@ -491,6 +498,9 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
   engineTask = null,
   enginePhase = 'idle',
   engineError = null,
+  cancellingCompare = false,
+  onStopCompare,
+  onRetryCompare,
   engineElapsedMs = null,
   engineElapsedSec = 0,
   engineProgressText = '',
@@ -1338,7 +1348,7 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
             </div>
             <div ref={listRef} className="wb-bench-list-body">
               {!comparisonCompleted ? (
-                enginePhase === 'running' || enginePhase === 'failed' ? (
+                enginePhase === 'running' || enginePhase === 'failed' || enginePhase === 'cancelled' ? (
                   <div
                     className="p-3 space-y-3"
                     aria-live="polite"
@@ -1350,11 +1360,17 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                         <div className="flex items-center gap-2 min-w-0">
                           {enginePhase === 'running' ? (
                             <Loader2 className="w-3.5 h-3.5 text-brand-600 animate-spin shrink-0" />
+                          ) : enginePhase === 'cancelled' ? (
+                            <Ban className="w-3.5 h-3.5 text-ink-500 shrink-0" />
                           ) : (
                             <XCircle className="w-3.5 h-3.5 text-danger shrink-0" />
                           )}
                           <span className="text-[13px] font-semibold text-ink-900 truncate">
-                            {enginePhase === 'running' ? '引擎实时执行中' : '比对执行异常'}
+                            {enginePhase === 'running'
+                              ? '引擎实时执行中'
+                              : enginePhase === 'cancelled'
+                                ? '比对已停止'
+                                : '比对执行异常'}
                           </span>
                         </div>
                         <div className="flex items-center gap-2 wb-mono wb-num text-[12px] text-ink-600 shrink-0">
@@ -1365,12 +1381,20 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                         </div>
                       </div>
                       <p className="text-[12.5px] text-ink-700 leading-relaxed break-words">
-                        {engineProgress?.message || engineProgressText || '正在执行双版文档比对...'}
+                        {engineProgress?.message ||
+                          engineProgressText ||
+                          (enginePhase === 'cancelled'
+                            ? '任务已由操作人主动停止，后端计算资源已释放，未写入最终比对结论。'
+                            : '正在执行双版文档比对...')}
                       </p>
                       <div className="h-[2px] w-full bg-surface-3 overflow-hidden" aria-hidden="true">
                         <div
                           className={`h-full transition-[width] duration-300 ${
-                            enginePhase === 'failed' ? 'bg-danger' : 'bg-brand-600'
+                            enginePhase === 'failed'
+                              ? 'bg-danger'
+                              : enginePhase === 'cancelled'
+                                ? 'bg-ink-400'
+                                : 'bg-brand-600'
                           }`}
                           style={{
                             width: `${Math.max(
@@ -1380,6 +1404,27 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                           }}
                         />
                       </div>
+                      {enginePhase === 'running' && onStopCompare && (
+                        <div className="pt-1 flex justify-end">
+                          <StopCompareButton
+                            onStop={onStopCompare}
+                            cancelling={cancellingCompare}
+                            size="sm"
+                          />
+                        </div>
+                      )}
+                      {enginePhase === 'cancelled' && onRetryCompare && (
+                        <div className="pt-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={onRetryCompare}
+                            className="wb-btn-primary h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>重新比对</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Procedural Step-by-Step Real Execution Trace */}
@@ -1389,9 +1434,21 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                         : [
                             {
                               stage: engineProgress?.stage || 'running',
-                              label: engineProgress?.label || '比对引擎处理中',
-                              status: enginePhase === 'failed' ? ('failed' as const) : ('running' as const),
-                              message: engineProgress?.message || engineProgressText || '等待后端返回阶段状态...',
+                              label:
+                                engineProgress?.label ||
+                                (enginePhase === 'cancelled' ? '任务已停止' : '比对引擎处理中'),
+                              status:
+                                enginePhase === 'failed'
+                                  ? ('failed' as const)
+                                  : enginePhase === 'cancelled'
+                                    ? ('cancelled' as const)
+                                    : ('running' as const),
+                              message:
+                                engineProgress?.message ||
+                                engineProgressText ||
+                                (enginePhase === 'cancelled'
+                                  ? '任务已由操作人主动停止'
+                                  : '等待后端返回阶段状态...'),
                               percent: engineProgress?.percent ?? 0,
                               startedAt: new Date().toISOString(),
                             },
@@ -1399,7 +1456,8 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                       ).map((step, idx) => {
                         const isDone = step.status === 'completed';
                         const isFail = step.status === 'failed';
-                        const isStepRunning = !isDone && !isFail && enginePhase === 'running';
+                        const isCancelledStep = step.status === 'cancelled';
+                        const isStepRunning = !isDone && !isFail && !isCancelledStep && enginePhase === 'running';
                         const stepMs = computeTaskElapsedMs({
                           status: isStepRunning ? 'running' : step.status,
                           startedAt: step.startedAt,
@@ -1424,13 +1482,17 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                                   ? 'text-success'
                                   : isFail
                                     ? 'text-danger'
-                                    : 'text-brand-600'
+                                    : isCancelledStep
+                                      ? 'text-ink-500'
+                                      : 'text-brand-600'
                               }`}
                             >
                               {isDone ? (
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                               ) : isFail ? (
                                 <XCircle className="w-3.5 h-3.5" />
+                              ) : isCancelledStep ? (
+                                <Ban className="w-3.5 h-3.5" />
                               ) : (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               )}
@@ -1440,9 +1502,11 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                               className={`border px-3 py-2 space-y-1 transition-colors ${
                                 isFail
                                   ? 'border-danger/35 bg-danger-soft/50'
-                                  : isDone
-                                    ? 'border-border-subtle bg-white/75'
-                                    : 'border-brand-200 bg-brand-50/45'
+                                  : isCancelledStep
+                                    ? 'border-border-strong bg-surface-1/80'
+                                    : isDone
+                                      ? 'border-border-subtle bg-white/75'
+                                      : 'border-brand-200 bg-brand-50/45'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -1461,10 +1525,18 @@ export const RealPdfDualViewer: React.FC<RealPdfDualViewerProps> = ({
                                         ? 'wb-badge-success'
                                         : isFail
                                           ? 'wb-badge-danger'
-                                          : 'wb-badge-brand'
+                                          : isCancelledStep
+                                            ? 'wb-badge-neutral'
+                                            : 'wb-badge-brand'
                                     }`}
                                   >
-                                    {isDone ? '已完成' : isFail ? '异常' : '执行中'}
+                                    {isDone
+                                      ? '已完成'
+                                      : isFail
+                                        ? '异常'
+                                        : isCancelledStep
+                                          ? '已停止'
+                                          : '执行中'}
                                   </span>
                                 </div>
                               </div>

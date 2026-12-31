@@ -125,6 +125,7 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
         baseline_bytes: bytes,
         target_bytes: bytes,
         options: dict[str, Any],
+        operator: str = "",
     ) -> dict[str, Any]:
         from app.services.pdf_compare_store import run_task
 
@@ -137,6 +138,7 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
             new_bytes=target_bytes,
             document_type=options.get("documentType"),
             llm_enabled=options.get("llmEnabled"),
+            operator=operator,
         )
 
     def execute_async(
@@ -150,6 +152,7 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
         baseline_bytes: bytes,
         target_bytes: bytes,
         options: dict[str, Any],
+        operator: str = "",
     ) -> dict[str, Any]:
         from app.services.pdf_compare_store import enqueue_task
 
@@ -163,6 +166,7 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
             new_bytes=target_bytes,
             document_type=options.get("documentType"),
             llm_enabled=options.get("llmEnabled"),
+            operator=operator,
         )
 
     def load_enriched_pdf_task(
@@ -218,14 +222,14 @@ class PdfCompareEnginePlugin(CompareEnginePlugin):
         updated = set_review(session, source_task_id, diff_id, pdf_status, note)
         return updated, canonical_status, pdf_status
 
-    def cancel_task(self, session: Any, source_task_id: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-        from app.models.pdf_compare import PdfCompareTaskRow
-        from app.services.pdf_compare_store import cancel_task, get_task
-        from app.services.task_lease import request_cross_replica_cancel
+    def cancel_task(
+        self,
+        session: Any,
+        source_task_id: str,
+        *,
+        operator: str = "",
+        reason: str = "user_requested",
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        from app.services.pdf_compare_store import cancel_task_with_detail
 
-        lease_cancel = request_cross_replica_cancel(session, PdfCompareTaskRow, source_task_id)
-        if lease_cancel.get("outcome") in {"cancelled_immediately", "cancelled_expired_running"}:
-            task = get_task(session, source_task_id)
-        else:
-            task = cancel_task(session, source_task_id)
-        return task, lease_cancel
+        return cancel_task_with_detail(session, source_task_id, operator=operator, reason=reason)

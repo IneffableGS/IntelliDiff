@@ -64,8 +64,10 @@ export function resolveHeatmapPair(
  * Fixes V-13: when authoritative backend engine results are available,
  * never merge local heuristic page-comparison element diffs into changeCards.
  */
+export type EnginePhase = 'idle' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
 export function shouldIncludeLocalComparisonDiffs(
-  enginePhase: 'idle' | 'running' | 'succeeded' | 'failed',
+  enginePhase: EnginePhase,
   engineTask: PdfCompareTask | null | undefined,
 ): boolean {
   return !(enginePhase === 'succeeded' && Boolean(engineTask));
@@ -78,7 +80,7 @@ export function shouldIncludeLocalComparisonDiffs(
  * and the AI base fallback verification have settled.
  */
 export function shouldShowSidebarDiffPanel(
-  enginePhase: 'idle' | 'running' | 'succeeded' | 'failed',
+  enginePhase: EnginePhase,
   engineTask: PdfCompareTask | null | undefined,
 ): boolean {
   if (enginePhase !== 'succeeded' || !engineTask) return false;
@@ -522,7 +524,7 @@ export interface CompareVerdictDisplay {
 export function resolveCompareVerdictDisplay(input: {
   hasUploadedPdf: boolean;
   isDualReady: boolean;
-  enginePhase: 'idle' | 'running' | 'succeeded' | 'failed';
+  enginePhase: EnginePhase;
   taskVerdict?: PdfCompareTask['verdict'] | null;
   finalVerdict?: 'PASS' | 'FAIL' | 'REVIEW_REQUIRED' | 'INCOMPLETE' | null;
   blockerTotal: number;
@@ -551,6 +553,9 @@ export function resolveCompareVerdictDisplay(input: {
   }
   if (enginePhase === 'idle') {
     return { label: '待比对', cls: 'wb-badge', toneText: 'text-ink-600' };
+  }
+  if (enginePhase === 'cancelled') {
+    return { label: '已停止', cls: 'wb-badge wb-badge-neutral', toneText: 'text-ink-600' };
   }
   if (enginePhase === 'failed') {
     return { label: '比对失败', cls: 'wb-badge wb-badge-danger', toneText: 'text-danger' };

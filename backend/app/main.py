@@ -186,6 +186,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 else:
                     recover_interrupted_jobs(session, settings=resolved)
                     recover_interrupted_compare_tasks(session)
+                from app.services.compare_platform.service import recover_interrupted_unified_compare_tasks
+
+                recover_interrupted_unified_compare_tasks(session)
                 from app.services.notification_outbox import recover_interrupted_outbox_deliveries
 
                 recover_interrupted_outbox_deliveries(session)

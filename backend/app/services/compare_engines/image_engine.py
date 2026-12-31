@@ -29,7 +29,9 @@ import struct
 import time
 import zlib
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
+
+from app.services.compare_platform.cancellation import check_cancelled
 
 from app.services.compare_engines.base_native import (
     NativeCompareEnginePlugin,
@@ -605,8 +607,8 @@ class ImageCompareEnginePlugin(NativeCompareEnginePlugin):
             displayName="图像视觉专业对比引擎 (PNG / JPEG / BMP / TIFF / WebP)",
             formatFamilies=("image",),
             resourceProfile=ResourceProfile.MEDIUM_WORKER.value,
-            supportsAsync=False,
-            supportsCancel=False,
+            supportsAsync=True,
+            supportsCancel=True,
             supportsReview=True,
             supportsVisualOverlay=True,
             supportsCoreFieldMatrix=False,
@@ -652,8 +654,10 @@ class ImageCompareEnginePlugin(NativeCompareEnginePlugin):
         target_bytes: bytes,
         options: dict[str, Any] | None = None,
         task_id: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> ComparisonResult:
         t0 = time.perf_counter()
+        check_cancelled(cancel_check, stage="init")
         if len(baseline_bytes) > MAX_IMAGE_BYTES or len(target_bytes) > MAX_IMAGE_BYTES:
             raise EngineRouteError(
                 "payload_too_large",
@@ -806,6 +810,7 @@ class ImageCompareEnginePlugin(NativeCompareEnginePlugin):
         pixel_decoded = False
 
         if not has_blocking_error:
+            check_cancelled(cancel_check, stage="decode_baseline")
             dec_a = None
             dec_b = None
             try:
@@ -827,6 +832,7 @@ class ImageCompareEnginePlugin(NativeCompareEnginePlugin):
                     detector="image_bomb_guard",
                 )
             if not has_blocking_error:
+                check_cancelled(cancel_check, stage="decode_target")
                 try:
                     dec_b = _try_decode_rgba(target_bytes, info_b)
                 except _ImageSecurityError as exc:
@@ -898,6 +904,8 @@ class ImageCompareEnginePlugin(NativeCompareEnginePlugin):
                     row_same = [False] * ch
                     ignore_transparent_rgb = mode != "strict_pixel"
                     for y in range(ch):
+                        if (y & 63) == 0:
+                            check_cancelled(cancel_check, stage="pixel_scan")
                         row_off = y * row_stride
                         row_end = row_off + row_stride
                         if mv_a[row_off:row_end] == mv_b[row_off:row_end]:
@@ -946,7 +954,10 @@ class ImageCompareEnginePlugin(NativeCompareEnginePlugin):
                             ssim_n += 1
 
                     # Render heatmap PNG at compact scale with identical-row fast path
+                    check_cancelled(cancel_check, stage="heatmap_render")
                     for hy in range(hm_h):
+                        if (hy & 63) == 0:
+                            check_cancelled(cancel_check, stage="heatmap_render")
                         sy = min(ch - 1, int(hy / hm_scale))
                         if row_same[sy]:
                             hm_rgba[hy * hm_stride : (hy + 1) * hm_stride] = dim_row_bytes
@@ -995,6 +1006,7 @@ class ImageCompareEnginePlugin(NativeCompareEnginePlugin):
                     ssim = ((2 * mu_a * mu_b + c1) * (2 * cov_ab + c2)) / max(1e-9, (mu_a * mu_a + mu_b * mu_b + c1) * (var_a + var_b + c2))
                     ssim = max(-1.0, min(1.0, ssim))
 
+                check_cancelled(cancel_check, stage="heatmap_encode")
                 hm_png = _encode_png_rgba(hm_w, hm_h, hm_rgba)
                 heatmap_data_uri = f"data:image/png;base64,{base64.b64encode(hm_png).decode('ascii')}"
 

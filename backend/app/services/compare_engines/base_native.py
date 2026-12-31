@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 from abc import abstractmethod
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from app.services.compare_platform.protocol import (
@@ -267,6 +267,7 @@ class NativeCompareEnginePlugin(CompareEnginePlugin):
         target_bytes: bytes,
         options: dict[str, Any] | None = None,
         task_id: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> ComparisonResult:
         """Execute comparison directly on raw bytes and return a `ComparisonResult`."""
 

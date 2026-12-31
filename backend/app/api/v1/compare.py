@@ -239,14 +239,26 @@ def cancel_unified_compare_task(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
+    from app.services.compare_platform.cancellation import enforce_cancel_permission
+
     svc = get_unified_compare_service()
-    task, lease_cancel = svc.cancel_task(session, task_id)
+    owner = svc.get_task_owner(session, task_id)
+    enforce_cancel_permission(request=request, task_owner=owner, task_id=task_id)
+    operator = get_operator(request)
+    task, lease_cancel = svc.cancel_task(session, task_id, operator=operator)
     record_audit_log(
         session,
-        operator=get_operator(request),
+        operator=operator,
         action="UNIFIED_COMPARE_TASK_CANCELLED",
         target_type="compare_task",
         target_id=task_id,
-        detail={"leaseOutcome": lease_cancel.get("outcome")},
+        detail={
+            "formatFamily": task.get("formatFamily"),
+            "previousStatus": lease_cancel.get("previousStatus"),
+            "leaseOutcome": lease_cancel.get("outcome"),
+            "revokedBeforeStart": lease_cancel.get("revokedBeforeStart"),
+            "subprocessTerminated": lease_cancel.get("subprocessTerminated"),
+            "documentAiCancel": lease_cancel.get("documentAiCancel"),
+        },
     )
     return {"data": {"task": task, "leaseCancel": lease_cancel}}

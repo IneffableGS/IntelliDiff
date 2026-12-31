@@ -443,7 +443,7 @@ export interface EvidenceIntegrityRef {
 export interface PdfCompareProgressStep {
   stage: string;
   label: string;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
   message: string;
   percent: number;
   startedAt: string;

@@ -62,6 +62,7 @@ def create_compare_task(
         request.app.state.compare_queue_guard = guard
 
     org_scope = get_principal_org_scope(request)
+    operator = get_operator(request)
 
     with guard.admit_or_429(label="文档比对任务"):
         if async_mode:
@@ -76,10 +77,11 @@ def create_compare_task(
                 document_type=resolved_doc_type,
                 llm_enabled=resolved_llm,
                 org_scope=org_scope,
+                operator=operator,
             )
             record_audit_log(
                 session,
-                operator=get_operator(request),
+                operator=operator,
                 action="COMPARE_TASK_CREATED",
                 target_type="pdf_compare_task",
                 target_id=str(task.get("id") or ""),
@@ -96,10 +98,11 @@ def create_compare_task(
             document_type=resolved_doc_type,
             llm_enabled=resolved_llm,
             org_scope=org_scope,
+            operator=operator,
         )
         record_audit_log(
             session,
-            operator=get_operator(request),
+            operator=operator,
             action="COMPARE_TASK_CREATED",
             target_type="pdf_compare_task",
             target_id=str(task.get("id") or ""),
@@ -381,21 +384,27 @@ def review_diff(
 @router.post("/tasks/{task_id}/cancel")
 def cancel_compare_task(task_id: str, request: Request, session: Session = Depends(get_session)) -> dict:
     from app.api.deps import get_operator
-    from app.models.pdf_compare import PdfCompareTaskRow
     from app.services.audit_logs import record_audit_log
-    from app.services.task_lease import request_cross_replica_cancel
+    from app.services.compare_platform.cancellation import enforce_cancel_permission
+    from app.services.pdf_compare_store import cancel_task_with_detail, get_task_owner
 
-    lease_cancel = request_cross_replica_cancel(session, PdfCompareTaskRow, task_id)
-    if lease_cancel.get("outcome") in {"cancelled_immediately", "cancelled_expired_running"}:
-        task = get_task(session, task_id)
-    else:
-        task = cancel_task(session, task_id)
+    owner = get_task_owner(session, task_id)
+    enforce_cancel_permission(request=request, task_owner=owner, task_id=task_id)
+    operator = get_operator(request)
+    task, lease_cancel = cancel_task_with_detail(session, task_id, operator=operator)
     record_audit_log(
         session,
-        operator=get_operator(request),
+        operator=operator,
         action="COMPARE_TASK_CANCELLED",
         target_type="pdf_compare_task",
         target_id=task_id,
-        detail={"leaseOutcome": lease_cancel.get("outcome")},
+        detail={
+            "previousStatus": lease_cancel.get("previousStatus"),
+            "leaseOutcome": lease_cancel.get("outcome"),
+            "revokedBeforeStart": lease_cancel.get("revokedBeforeStart"),
+            "subprocessTerminated": lease_cancel.get("subprocessTerminated"),
+            "tempFilesCleaned": lease_cancel.get("tempFilesCleaned"),
+            "documentAiCancel": lease_cancel.get("documentAiCancel"),
+        },
     )
     return {"data": {"task": task, "leaseCancel": lease_cancel}}

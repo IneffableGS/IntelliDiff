@@ -92,11 +92,14 @@ import {
 } from './types/unifiedCompare';
 import { viewerRegistry } from './utils/viewerRegistry';
 import {
+  type EnginePhase,
   filterSidebarEngineDiffs,
   mapEngineCoreChecksToThreeWay,
   resolveArchiveIdentityPayload,
   resolveCompareVerdictDisplay,
 } from './utils/pdfCompareHelpers';
+import { cancelPdfCompareTask } from './utils/compareApi';
+import { StopCompareButton } from './components/StopCompareButton';
 import { RealPdfDualViewer } from './components/RealPdfDualViewer';
 import { DocumentAiEvidenceDrawer } from './components/DocumentAiEvidenceDrawer';
 import type { DocumentAIOverlayPayload } from './types/documentAi';
@@ -327,14 +330,18 @@ export default function App() {
   const [oldFile, setOldFile] = useState<File | null>(null);
   const [newFile, setNewFile] = useState<File | null>(null);
   const [engineTask, setEngineTask] = useState<PdfCompareTask | null>(null);
-  const [enginePhase, setEnginePhase] = useState<'idle' | 'running' | 'succeeded' | 'failed'>('idle');
+  const [enginePhase, setEnginePhase] = useState<EnginePhase>('idle');
   const [engineError, setEngineError] = useState<string | null>(null);
+  const [cancellingCompare, setCancellingCompare] = useState(false);
+  const [compareRunNonce, setCompareRunNonce] = useState(0);
   const [engineStartedAtIso, setEngineStartedAtIso] = useState<string | null>(null);
   const [engineProgressText, setEngineProgressText] = useState<string>('');
   const [engineProgress, setEngineProgress] = useState<PdfCompareProgress | null>(null);
   const [selectedDocumentType, setSelectedDocumentType] = useState<DocumentTypeOption>('auto');
   const [taskLlmEnabled, setTaskLlmEnabled] = useState<boolean>(true);
   const engineToken = useRef(0);
+  const activePdfTaskIdRef = useRef<string | null>(null);
+  const pdfRunCancelRef = useRef<(() => Promise<void>) | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
   const [oldUpload, setOldUpload] = useState<PdfSlotProgress | null>(null);
   const [newUpload, setNewUpload] = useState<PdfSlotProgress | null>(null);
@@ -781,6 +788,9 @@ export default function App() {
 
   useEffect(() => {
     if (!oldFile || !newFile) {
+      activePdfTaskIdRef.current = null;
+      pdfRunCancelRef.current = null;
+      setCancellingCompare(false);
       setEngineTask(null);
       setEnginePhase('idle');
       setEngineError(null);
@@ -791,8 +801,10 @@ export default function App() {
       return;
     }
     setVerifySettled(false);
+    setCancellingCompare(false);
     const token = engineToken.current + 1;
     engineToken.current = token;
+    activePdfTaskIdRef.current = null;
     setEnginePhase('running');
     setEngineError(null);
     setEngineProgressText('正在提交全量比对任务...');
@@ -884,10 +896,60 @@ export default function App() {
     let active = true;
     let activeTaskId: string | null = null;
     let settled = false;
+    let cancelRequested = false;
     let pollTimer: number | null = null;
+
+    const markCancelledUi = (cancelledTask: PdfCompareTask | null, note: string) => {
+      settled = true;
+      activePdfTaskIdRef.current = null;
+      pdfRunCancelRef.current = null;
+      setCancellingCompare(false);
+      const authoritativeMs =
+        (cancelledTask
+          ? computeTaskElapsedMs({
+              status: 'cancelled',
+              createdAt: cancelledTask.createdAt,
+              finishedAt: cancelledTask.finishedAt,
+              durationMs: cancelledTask.durationMs,
+            })
+          : null) ?? Math.max(1, Math.round(performance.now() - startedAt));
+      setCompareDurationMs(authoritativeMs);
+      if (cancelledTask) {
+        setEngineTask(cancelledTask);
+      }
+      setEnginePhase('cancelled');
+      setEngineError(null);
+      setEngineProgressText('');
+      setEngineProgress((prev) => {
+        const nowIso = cancelledTask?.finishedAt || new Date().toISOString();
+        const prevSteps = [...(prev?.steps || [initialSubmitStep])];
+        if (prevSteps.length > 0) {
+          const last = prevSteps[prevSteps.length - 1];
+          prevSteps[prevSteps.length - 1] = {
+            ...last,
+            status: 'cancelled',
+            message: note,
+            finishedAt: nowIso,
+            updatedAt: nowIso,
+          };
+        }
+        return {
+          ...(prev || { stage: 'cancelled', percent: 0 }),
+          stage: 'cancelled',
+          label: '已停止',
+          message: note,
+          updatedAt: nowIso,
+          steps: prevSteps,
+        };
+      });
+      void fetchLatestAuditLog();
+    };
 
     const finalizeTask = (task: PdfCompareTask) => {
       settled = true;
+      activePdfTaskIdRef.current = null;
+      pdfRunCancelRef.current = null;
+      setCancellingCompare(false);
       const authoritativeMs =
         computeTaskElapsedMs({
           status: task.status,
@@ -897,7 +959,15 @@ export default function App() {
         }) ?? Math.max(1, Math.round(performance.now() - startedAt));
       setCompareDurationMs(authoritativeMs);
       setEngineTask(task);
-      const ok = task.status === 'succeeded';
+      const normSt = String(task.status || '').toLowerCase();
+      if (normSt === 'cancelled') {
+        markCancelledUi(
+          task,
+          task.statement || '任务已由操作人主动停止，后端计算资源已释放，未写入最终比对结论。'
+        );
+        return;
+      }
+      const ok = normSt === 'succeeded';
       setEnginePhase(ok ? 'succeeded' : 'failed');
       if (!ok) {
         const failMsg = task.statement || task.error || '后端比对失败，结论为无法判定';
@@ -925,6 +995,9 @@ export default function App() {
 
     const failRun = (message: string) => {
       settled = true;
+      activePdfTaskIdRef.current = null;
+      pdfRunCancelRef.current = null;
+      setCancellingCompare(false);
       setCompareDurationMs(Math.max(1, Math.round(performance.now() - startedAt)));
       setEnginePhase('failed');
       setEngineTask(null);
@@ -950,7 +1023,7 @@ export default function App() {
     };
 
     const pollTask = async (taskId: string) => {
-      if (!active || token !== engineToken.current || settled) return;
+      if (!active || token !== engineToken.current || settled || cancelRequested) return;
       try {
         const { response, data } = await apiJson<{
           data?: { task?: PdfCompareTask };
@@ -959,7 +1032,7 @@ export default function App() {
           method: 'GET',
           signal: controller.signal,
         });
-        if (!active || token !== engineToken.current || settled) return;
+        if (!active || token !== engineToken.current || settled || cancelRequested) return;
         if (!response.ok || !data.data?.task) {
           failRun(data.error?.message || '获取比对任务状态失败，结论为无法判定');
           return;
@@ -973,9 +1046,52 @@ export default function App() {
         setEngineProgressText('');
         finalizeTask(task);
       } catch (err: unknown) {
-        if (!active || token !== engineToken.current || settled) return;
+        if (!active || token !== engineToken.current || settled || cancelRequested) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
         failRun(err instanceof Error ? err.message : '后端比对失败，结论为无法判定');
+      }
+    };
+
+    // Expose real backend cancellation callback for the "停止对比" buttons
+    pdfRunCancelRef.current = async () => {
+      if (settled || cancelRequested) return;
+      cancelRequested = true;
+      setCancellingCompare(true);
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      const tid = activeTaskId;
+      if (!tid) {
+        controller.abort();
+        markCancelledUi(null, '已停止正在提交的双版 PDF 对比任务。');
+        return;
+      }
+      controller.abort();
+      try {
+        const resp = await cancelPdfCompareTask(tid);
+        if (!active || token !== engineToken.current) return;
+        const cancelledTask = resp.task || null;
+        if (cancelledTask && String(cancelledTask.status || '').toLowerCase() === 'succeeded') {
+          // Task finished just before cancel reached the backend — reflect honest server outcome
+          finalizeTask(cancelledTask);
+          return;
+        }
+        const extNote =
+          typeof resp.leaseCancel?.externalCancelNote === 'string' && resp.leaseCancel.externalCancelNote
+            ? ` ${resp.leaseCancel.externalCancelNote}`
+            : '';
+        markCancelledUi(
+          cancelledTask,
+          `任务 ${tid} 已由操作人主动停止，后端子进程与计算资源已释放，未写入最终比对结论。${extNote}`
+        );
+      } catch (err) {
+        if (!active || token !== engineToken.current) return;
+        cancelRequested = false;
+        setCancellingCompare(false);
+        setEngineError(err instanceof Error ? err.message : '停止对比任务失败，请重试');
+        // Keep polling so UI stays consistent with backend state
+        pollTimer = window.setTimeout(() => void pollTask(tid), 800);
       }
     };
 
@@ -985,12 +1101,20 @@ export default function App() {
     )
       .then(({ response, data }) => {
         if (!active || token !== engineToken.current) return;
+        if (cancelRequested) {
+          const orphanId = data.data?.task?.id;
+          if (orphanId) {
+            void cancelPdfCompareTask(orphanId).catch(() => undefined);
+          }
+          return;
+        }
         if (!response.ok || !data.data?.task) {
           failRun(data.error?.message || '后端比对失败，结论为无法判定');
           return;
         }
         const task = data.data.task;
         activeTaskId = task.id;
+        activePdfTaskIdRef.current = task.id;
         if (task.status === 'queued' || task.status === 'running') {
           syncBackendProgress(task);
           pollTimer = window.setTimeout(() => void pollTask(task.id), 1000);
@@ -1000,26 +1124,81 @@ export default function App() {
         finalizeTask(task);
       })
       .catch((err: unknown) => {
-        if (!active || token !== engineToken.current) return;
+        if (!active || token !== engineToken.current || cancelRequested) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
         failRun(err instanceof Error ? err.message : '后端比对失败，结论为无法判定');
       });
 
     return () => {
       active = false;
+      pdfRunCancelRef.current = null;
       if (pollTimer !== null) {
         window.clearTimeout(pollTimer);
       }
       controller.abort();
-      if (activeTaskId && !settled) {
-        void apiJson(`/api/v1/pdf-compare/tasks/${encodeURIComponent(activeTaskId)}/cancel`, {
-          method: 'POST',
-        }).catch(() => {
+      if (activeTaskId && !settled && !cancelRequested) {
+        void cancelPdfCompareTask(activeTaskId).catch(() => {
           // best-effort cancel to avoid zombie comparison subprocesses
         });
       }
     };
-  }, [oldFile, newFile, selectedDocumentType, taskLlmEnabled]);
+  }, [oldFile, newFile, selectedDocumentType, taskLlmEnabled, compareRunNonce]);
+
+  const handleStopPdfCompare = useCallback(async () => {
+    if (cancellingCompare) return;
+    if (pdfRunCancelRef.current) {
+      await pdfRunCancelRef.current();
+      return;
+    }
+    // Restored running PDF task (via `/compare/pdf?taskId=PC-...`)
+    const restoredId = engineTask?.id || activePdfTaskIdRef.current;
+    if (!restoredId || enginePhase !== 'running') return;
+    setCancellingCompare(true);
+    if (restorePollTimerRef.current !== null) {
+      window.clearTimeout(restorePollTimerRef.current);
+      restorePollTimerRef.current = null;
+    }
+    try {
+      const resp = await cancelPdfCompareTask(restoredId);
+      const updated = resp.task;
+      if (updated) {
+        setEngineTask(updated);
+        const normSt = String(updated.status || '').toLowerCase();
+        if (normSt === 'succeeded') {
+          setEnginePhase('succeeded');
+          setVerifySettled(true);
+        } else {
+          setEnginePhase('cancelled');
+          setVerifySettled(true);
+          setRestoredPdfTaskNotice({
+            kind: 'warning',
+            taskId: updated.id,
+            message: `任务 ${updated.id} 已主动停止（状态：已取消），后端计算资源已释放。`,
+          });
+        }
+        setCompareDurationMs(
+          computeTaskElapsedMs({
+            status: normSt,
+            createdAt: updated.createdAt,
+            finishedAt: updated.finishedAt,
+            durationMs: updated.durationMs,
+          })
+        );
+      } else {
+        setEnginePhase('cancelled');
+      }
+      void fetchLatestAuditLog();
+    } catch (err) {
+      setEngineError(err instanceof Error ? err.message : '停止对比任务失败，请重试');
+    } finally {
+      setCancellingCompare(false);
+    }
+  }, [cancellingCompare, enginePhase, engineTask?.id, fetchLatestAuditLog]);
+
+  const handleRetryPdfCompare = useCallback(() => {
+    if (!oldFile || !newFile) return;
+    setCompareRunNonce((n) => n + 1);
+  }, [oldFile, newFile]);
 
   const ingestPdf = async (side: 'old' | 'new', file: File) => {
     const setFile = side === 'old' ? setOldFile : setNewFile;
@@ -1936,7 +2115,7 @@ export default function App() {
           return;
         }
         const ok = normStatus === 'succeeded' || normStatus === 'completed';
-        setEnginePhase(ok ? 'succeeded' : 'failed');
+        setEnginePhase(ok ? 'succeeded' : normStatus === 'cancelled' ? 'cancelled' : 'failed');
         setEngineProgress(null);
         setEngineProgressText('');
         setVerifySettled(true);
@@ -2102,13 +2281,15 @@ export default function App() {
             statusText:
               enginePhase === 'running'
                 ? engineProgressText || '双版引擎比对中…'
-                : enginePhase === 'failed'
-                  ? '比对异常（Fail-Closed）'
-                  : unifiedEngineProjection
-                    ? `最新裁定：${unifiedEngineProjection.verdictLabel} (${unifiedEngineProjection.verdict})`
-                    : hasUploadedPdf
-                      ? '文档已加载，等待双版比对'
-                      : '就绪 · 等待上传基准与目标文档',
+                : enginePhase === 'cancelled'
+                  ? '比对已停止（已取消）'
+                  : enginePhase === 'failed'
+                    ? '比对异常（Fail-Closed）'
+                    : unifiedEngineProjection
+                      ? `最新裁定：${unifiedEngineProjection.verdictLabel} (${unifiedEngineProjection.verdict})`
+                      : hasUploadedPdf
+                        ? '文档已加载，等待双版比对'
+                        : '就绪 · 等待上传基准与目标文档',
             durationText:
               effectiveCompareDurationMs != null
                 ? formatTaskDuration(effectiveCompareDurationMs, { live: enginePhase === 'running' })
@@ -2460,13 +2641,22 @@ export default function App() {
                       共检出 {effectiveEngineTask.diffs?.length ?? 0} 条差异 · 耗时 {formatTaskDuration(effectiveCompareDurationMs, { live: enginePhase === 'running' })}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleClearRestoredPdfTask}
-                    className="wb-btn-secondary h-8 px-3 text-[12.5px] shrink-0"
-                  >
-                    新建空白对比
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {enginePhase === 'running' && (
+                      <StopCompareButton
+                        onStop={() => void handleStopPdfCompare()}
+                        cancelling={cancellingCompare}
+                        size="sm"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleClearRestoredPdfTask}
+                      className="wb-btn-secondary h-8 px-3 text-[12.5px] shrink-0"
+                    >
+                      新建空白对比
+                    </button>
+                  </div>
                 </div>
 
                 {Array.isArray(effectiveEngineTask.diffs) && effectiveEngineTask.diffs.length > 0 ? (
@@ -2576,6 +2766,9 @@ export default function App() {
                         totalCoreCount={currentSnapshotPreview.stats.totalChecks}
                         exemptedCount={exemptApplied.exemptedCount}
                         verifyDone={verifyDone}
+                        cancellingCompare={cancellingCompare}
+                        onStopCompare={() => void handleStopPdfCompare()}
+                        onRetryCompare={handleRetryPdfCompare}
                         onScrollToMatrix={() => scrollTo('core-field-matrix')}
                         onScrollToWorkbench={() => scrollTo('compare-workbench')}
                         onSaveVerificationRecord={handleQuickSaveRecordClick}
@@ -2640,6 +2833,8 @@ export default function App() {
                   <GenericPdfOverviewStrip
                     verdictLabel={verdictBadge.label}
                     verdictToneText={verdictBadge.toneText}
+                    enginePhase={enginePhase}
+                    cancellingCompare={cancellingCompare}
                     totalDiffs={activeGenericDiffs.length}
                     textDiffCount={genericTextDiffCount}
                     tableDiffCount={genericTableDiffCount}
@@ -2649,6 +2844,8 @@ export default function App() {
                     pageDelta={genericPageDelta}
                     durationLabel={durationLabel}
                     canExport={Boolean(oldPdf && newPdf)}
+                    onStopCompare={() => void handleStopPdfCompare()}
+                    onRetryCompare={handleRetryPdfCompare}
                     onJumpToWorkbench={() => scrollTo('compare-workbench')}
                     onExportHtmlReport={handleExportGenericPdfReport}
                   />
@@ -2669,6 +2866,9 @@ export default function App() {
                   engineTask={effectiveEngineTask}
                   enginePhase={enginePhase}
                   engineError={engineError}
+                  cancellingCompare={cancellingCompare}
+                  onStopCompare={() => void handleStopPdfCompare()}
+                  onRetryCompare={handleRetryPdfCompare}
                   engineElapsedMs={effectiveCompareDurationMs}
                   engineProgressText={engineProgressText}
                   engineProgress={engineProgress}

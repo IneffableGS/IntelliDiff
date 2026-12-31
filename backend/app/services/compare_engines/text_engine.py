@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import difflib
 import time
-from typing import Any
+from typing import Any, Callable
+
+from app.services.compare_platform.cancellation import check_cancelled
 
 from app.services.compare_engines.base_native import (
     NativeCompareEnginePlugin,
@@ -59,8 +61,8 @@ class TextCompareEnginePlugin(NativeCompareEnginePlugin):
             displayName="纯文本专业对比引擎 (TXT / LOG)",
             formatFamilies=("text",),
             resourceProfile=ResourceProfile.LIGHT_INLINE.value,
-            supportsAsync=False,
-            supportsCancel=False,
+            supportsAsync=True,
+            supportsCancel=True,
             supportsReview=True,
             supportsVisualOverlay=False,
             supportsCoreFieldMatrix=False,
@@ -122,8 +124,10 @@ class TextCompareEnginePlugin(NativeCompareEnginePlugin):
         target_bytes: bytes,
         options: dict[str, Any] | None = None,
         task_id: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> ComparisonResult:
         t0 = time.perf_counter()
+        check_cancelled(cancel_check, stage="init")
         opts = self.validate_options(options)
         mode = opts["compareMode"]
 
@@ -136,6 +140,7 @@ class TextCompareEnginePlugin(NativeCompareEnginePlugin):
 
         dec_a = decode_text_bytes(baseline_bytes)
         dec_b = decode_text_bytes(target_bytes)
+        check_cancelled(cancel_check, stage="decode")
 
         uninspected: list[dict[str, Any]] = []
         limitations: list[str] = list(dec_a.warnings) + list(dec_b.warnings)
@@ -170,6 +175,7 @@ class TextCompareEnginePlugin(NativeCompareEnginePlugin):
             inline_granularity=opts["inlineGranularity"],
             detect_moves=opts["detectMoves"],
         )
+        check_cancelled(cancel_check, stage="line_diff")
 
         if line_diff["truncated"]:
             limitations.append(f"文件行数超过单次精算上限（{MAX_DIFF_LINES} 行），超出部分未参与行级对比")

@@ -88,6 +88,7 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=max(2, _MAX_WARM_SLOTS), thread_name_
 _CANCEL_LOCK = threading.Lock()
 _CANCELLED: set[str] = set()
 _ACTIVE_PROCS: dict[str, Any] = {}
+_QUEUED_FUTURES: dict[str, Any] = {}
 
 
 def _current_rss_mb() -> float:
@@ -1210,6 +1211,7 @@ def run_task(
     llm_enabled: bool | None = None,
     is_batch: bool = False,
     org_scope: str = "",
+    operator: str = "",
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1243,7 +1245,7 @@ def run_task(
         old_path=str(old_path),
         new_path=str(new_path),
         error_message="",
-        result_json=None,
+        result_json=({"requestedOperator": operator.strip()[:200]} if operator and operator.strip() else None),
         reviews_json={},
     )
     session.add(row)
@@ -1304,6 +1306,8 @@ def run_task(
     result["reviews"] = row.reviews_json or {}
     if org_scope and org_scope.strip():
         result["requestedOrgScope"] = org_scope.strip()
+    if operator and operator.strip():
+        result["requestedOperator"] = operator.strip()[:200]
     row.status = next_status
     row.error_message = err_msg
     row.finished_at = finished
@@ -1516,13 +1520,43 @@ def set_review(session: Session, task_id: str, diff_id: str, status: str, note: 
 
 
 def _is_cancelled(task_id: str) -> bool:
+    from app.services.compare_platform.cancellation import TASK_CANCELLATION_REGISTRY
+
     with _CANCEL_LOCK:
-        return task_id in _CANCELLED
+        if task_id in _CANCELLED:
+            return True
+    return TASK_CANCELLATION_REGISTRY.is_cancelled(task_id)
 
 
 def _clear_cancelled(task_id: str) -> None:
+    from app.services.compare_platform.cancellation import TASK_CANCELLATION_REGISTRY
+
     with _CANCEL_LOCK:
         _CANCELLED.discard(task_id)
+        _QUEUED_FUTURES.pop(task_id, None)
+    TASK_CANCELLATION_REGISTRY.cleanup(task_id)
+
+
+def _cleanup_task_temp_files(folder: Path | None) -> int:
+    if folder is None or not folder.is_dir():
+        return 0
+    cleaned = 0
+    for name in ("_compare_result.tmp.json", "_compare_error.tmp.txt", "_compare_progress.tmp.json"):
+        p = folder / name
+        try:
+            if p.is_file():
+                p.unlink(missing_ok=True)
+                cleaned += 1
+        except Exception:
+            pass
+    for p in folder.glob("._compare_progress.tmp.json.*.tmp"):
+        try:
+            if p.is_file():
+                p.unlink(missing_ok=True)
+                cleaned += 1
+        except Exception:
+            pass
+    return cleaned
 
 
 def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
@@ -1620,6 +1654,9 @@ def _execute_queued_task(engine: Any, settings: Settings, task_id: str) -> None:
         queued_org_scope = str((row.result_json or {}).get("requestedOrgScope") or "").strip() if isinstance(row.result_json, dict) else ""
         if queued_org_scope:
             result["requestedOrgScope"] = queued_org_scope
+        queued_operator = str((row.result_json or {}).get("requestedOperator") or "").strip() if isinstance(row.result_json, dict) else ""
+        if queued_operator:
+            result["requestedOperator"] = queued_operator
         row.status = next_status
         row.error_message = err_msg
         row.finished_at = finished
@@ -1664,6 +1701,7 @@ def enqueue_task(
     llm_enabled: bool | None = None,
     is_batch: bool = False,
     org_scope: str = "",
+    operator: str = "",
 ) -> dict:
     if len(old_bytes) > MAX_BYTES or len(new_bytes) > MAX_BYTES:
         raise ApiError(413, "payload_too_large", "单个 PDF 不能超过 40MB")
@@ -1690,6 +1728,7 @@ def enqueue_task(
         "requestedLlmEnabled": llm_enabled,
         "requestedIsBatch": bool(is_batch),
         **({"requestedOrgScope": org_scope.strip()} if org_scope and org_scope.strip() else {}),
+        **({"requestedOperator": operator.strip()[:200]} if operator and operator.strip() else {}),
         "verdict": "无法判定",
         "statement": "比对任务排队执行中...",
         "oldFile": {"name": safe_old, "size": len(old_bytes), "sha256": "", "pageCount": 0, "pdfVersion": ""},
@@ -1741,7 +1780,13 @@ def enqueue_task(
     )
     session.add(row)
     session.commit()
-    _EXECUTOR.submit(_execute_queued_task, engine, settings, task_id)
+    from app.services.compare_platform.cancellation import TASK_CANCELLATION_REGISTRY
+
+    TASK_CANCELLATION_REGISTRY.register(task_id)
+    fut = _EXECUTOR.submit(_execute_queued_task, engine, settings, task_id)
+    with _CANCEL_LOCK:
+        _QUEUED_FUTURES[task_id] = fut
+    TASK_CANCELLATION_REGISTRY.attach_future(task_id, fut)
     return _public(row)
 
 
@@ -1771,33 +1816,147 @@ def recover_interrupted_compare_tasks(session: Session) -> int:
     return len(rows)
 
 
-def cancel_task(session: Session, task_id: str) -> dict:
+def get_task_owner(session: Session, task_id: str) -> str:
+    """Return authoritative creator/operator recorded for a PDF compare task (empty string for legacy rows)."""
+    if not TASK_ID.match(task_id):
+        return ""
+    row = session.get(PdfCompareTaskRow, task_id)
+    if row is None:
+        return ""
+    if isinstance(row.result_json, dict):
+        owner = str(row.result_json.get("requestedOperator") or "").strip()
+        if owner:
+            return owner
+    from app.models.compare import CompareTaskRow
+
+    linked = session.execute(
+        select(CompareTaskRow.created_by)
+        .where(CompareTaskRow.source_table == "pdf_compare_tasks")
+        .where(CompareTaskRow.source_task_id == task_id)
+    ).scalar_one_or_none()
+    return str(linked or "").strip()
+
+
+def cancel_task_with_detail(
+    session: Session,
+    task_id: str,
+    *,
+    operator: str = "",
+    reason: str = "user_requested",
+) -> tuple[dict, dict[str, Any]]:
+    """Cancel a PDF compare task cooperatively/preemptively, propagate to Document AI, and sync unified metadata."""
     if not TASK_ID.match(task_id):
         raise ApiError(400, "validation_error", "任务编号格式不正确")
     row = session.get(PdfCompareTaskRow, task_id)
     if row is None:
         raise ApiError(404, "not_found", "未找到比对任务")
+
+    from app.models.compare import CompareTaskRow
+    from app.services.compare_platform.cancellation import TASK_CANCELLATION_REGISTRY
+
+    prev_status = str(row.status or "").strip().lower()
+    now = _now()
+
+    # Always signal local registries, revoke queued future, and kill active subprocess tree
+    reg_detail = TASK_CANCELLATION_REGISTRY.request_cancel(task_id, reason=reason, operator=operator)
+    revoked_before_start = bool(reg_detail.get("revokedBeforeStart", False))
+    subprocess_terminated = bool(reg_detail.get("subprocessTerminated", False))
+
     with _CANCEL_LOCK:
         _CANCELLED.add(task_id)
         active_proc = _ACTIVE_PROCS.get(task_id)
+        queued_fut = _QUEUED_FUTURES.pop(task_id, None)
+
+    if queued_fut is not None and not revoked_before_start:
+        try:
+            revoked_before_start = bool(queued_fut.cancel())
+        except Exception:
+            pass
+
     if active_proc is not None and active_proc.is_alive():
         from app.services.execution_governance import terminate_process_tree
 
         try:
             terminate_process_tree(getattr(active_proc, "pid", None), grace_seconds=0.15)
             active_proc.kill()
+            subprocess_terminated = True
         except Exception:
             pass
-    if row.status in {"queued", "running"}:
-        now = _now()
+
+    # Propagate cancellation to any active companion Document AI job (best-effort)
+    doc_ai_cancel: dict[str, Any] = {"cancelled": False, "status": "not_active"}
+    try:
+        from app.services.document_ai.orchestrator import cancel_task_document_ai
+
+        doc_ai_cancel = cancel_task_document_ai(session, task_id=task_id)
+    except Exception:
+        doc_ai_cancel = {"cancelled": False, "status": "propagation_skipped"}
+
+    temp_cleaned = _cleanup_task_temp_files(Path(row.old_path).parent if row.old_path else None)
+
+    outcome: str
+    if prev_status in {"queued", "running"}:
         row.status = "cancelled"
         row.verdict = "无法判定"
+        row.cancel_requested_at = row.cancel_requested_at or now
         row.finished_at = now
         row.updated_at = now
         payload = dict(row.result_json or {})
         payload["status"] = "cancelled"
         payload["verdict"] = "无法判定"
         payload["statement"] = "任务已取消，不能把未完成的比对当成一致。"
+        payload["cancelInfo"] = {
+            "cancelledAt": _iso_utc(now),
+            "cancelledBy": operator or "",
+            "reason": reason or "user_requested",
+            "previousStatus": prev_status,
+            "revokedBeforeStart": revoked_before_start,
+            "subprocessTerminated": subprocess_terminated,
+            "tempFilesCleaned": temp_cleaned,
+            "documentAiCancel": doc_ai_cancel,
+        }
         row.result_json = payload
+        # Keep any linked unified compare_tasks row strictly consistent
+        linked_rows = list(
+            session.scalars(
+                select(CompareTaskRow)
+                .where(CompareTaskRow.source_table == "pdf_compare_tasks")
+                .where(CompareTaskRow.source_task_id == task_id)
+            ).all()
+        )
+        for linked in linked_rows:
+            if str(linked.status or "").lower() in {"queued", "running"}:
+                linked.status = "cancelled"
+                linked.verdict = "INCOMPLETE"
+                linked.finished_at = now
+                linked.updated_at = now
+                linked.error_message = "任务已由操作人主动停止"
         session.flush()
-    return _public(row)
+        outcome = "cancelled_immediately" if prev_status == "queued" else "cancelled_running"
+    elif prev_status == "cancelled":
+        outcome = "already_cancelled"
+    else:
+        outcome = "already_terminal"
+
+    external_note = (
+        "伴随的远端 Document AI 推理请求正在模型机执行中，已标记取消并隔离迟到结果，避免远端叠加推理"
+        if doc_ai_cancel.get("status") == "CANCEL_REQUESTED"
+        else None
+    )
+    cancel_detail: dict[str, Any] = {
+        "taskId": task_id,
+        "outcome": outcome,
+        "previousStatus": prev_status,
+        "status": row.status,
+        "revokedBeforeStart": revoked_before_start,
+        "subprocessTerminated": subprocess_terminated,
+        "tempFilesCleaned": temp_cleaned,
+        "documentAiCancel": doc_ai_cancel,
+        **({"externalCancelNote": external_note} if external_note else {}),
+    }
+    return _public(row), cancel_detail
+
+
+def cancel_task(session: Session, task_id: str) -> dict:
+    task, _detail = cancel_task_with_detail(session, task_id)
+    return task

@@ -14,17 +14,23 @@ Coordinates:
 
 from __future__ import annotations
 
+import atexit
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
+from sqlalchemy import desc, select, update
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.compare import CompareTaskRow
 from app.models.pdf_compare import PdfCompareTaskRow
 from app.services.compare_engines.pdf_engine import PdfCompareEnginePlugin
+from app.services.compare_platform.cancellation import (
+    TASK_CANCELLATION_REGISTRY,
+    TaskCancelledError,
+)
 from app.services.compare_platform.formats import (
     FormatDetectionError,
     FormatRegistry,
@@ -71,6 +77,156 @@ def _iso(dt: datetime | None) -> str | None:
 
 def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+_NATIVE_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="unified-compare")
+atexit.register(lambda: _NATIVE_EXECUTOR.shutdown(wait=False, cancel_futures=True))
+
+
+def _execute_native_async_task(
+    db_engine: Any,
+    task_id: str,
+    plugin: Any,
+    resource_profile: str,
+    *,
+    baseline_name: str,
+    target_name: str,
+    baseline_bytes: bytes,
+    target_bytes: bytes,
+    validated_options: dict[str, Any],
+) -> None:
+    """Background worker executing a native multi-format comparison with cooperative cancellation."""
+    factory = sessionmaker(bind=db_engine, autoflush=False, autocommit=False)
+    token = TASK_CANCELLATION_REGISTRY.register(task_id)
+    try:
+        if token.is_cancelled():
+            _finalize_native_cancelled(factory, task_id)
+            return
+
+        # Atomically claim queued -> running; abort immediately if already cancelled in DB
+        with factory() as session:
+            now = _now_utc()
+            res = session.execute(
+                update(CompareTaskRow)
+                .where(CompareTaskRow.id == task_id)
+                .where(CompareTaskRow.status == "queued")
+                .values(status="running", updated_at=now)
+            )
+            session.commit()
+            if int(res.rowcount or 0) != 1:
+                return
+
+        if token.is_cancelled():
+            _finalize_native_cancelled(factory, task_id)
+            return
+
+        with acquire_execution_slot(resource_profile):
+            if token.is_cancelled():
+                _finalize_native_cancelled(factory, task_id)
+                return
+            unified_res = plugin.execute_native(
+                baseline_name=baseline_name,
+                target_name=target_name,
+                baseline_bytes=baseline_bytes,
+                target_bytes=target_bytes,
+                options=validated_options,
+                task_id=task_id,
+                cancel_check=token.is_cancelled,
+            )
+
+        if token.is_cancelled():
+            _finalize_native_cancelled(factory, task_id)
+            return
+
+        finished = _now_utc()
+        result_dict = unified_res.to_dict()
+        # Terminal-state guard: NEVER overwrite an already-cancelled or terminal row
+        with factory() as session:
+            row = session.get(CompareTaskRow, task_id)
+            if row is None or is_terminal_status(row.status) or token.is_cancelled():
+                if row is not None and row.status not in {"succeeded", "failed", "cancelled"}:
+                    row.status = "cancelled"
+                    row.verdict = "INCOMPLETE"
+                    row.unified_result_json = None
+                    row.error_message = "任务已由操作人主动停止"
+                    row.updated_at = finished
+                    row.finished_at = row.finished_at or finished
+                    session.commit()
+                return
+            if row.created_at is not None:
+                result_dict["createdAt"] = _iso(row.created_at)
+            result_dict["updatedAt"] = _iso(finished)
+            result_dict["finishedAt"] = _iso(finished)
+            row.status = unified_res.status
+            row.verdict = unified_res.verdict
+            row.unified_result_json = result_dict
+            row.error_message = unified_res.errorMessage
+            row.updated_at = finished
+            row.finished_at = finished
+            session.commit()
+    except TaskCancelledError:
+        _finalize_native_cancelled(factory, task_id)
+    except Exception as exc:
+        if token.is_cancelled():
+            _finalize_native_cancelled(factory, task_id)
+            return
+        finished = _now_utc()
+        err_msg = (
+            exc.message
+            if isinstance(exc, (EngineRouteError, ApiError))
+            else f"{type(exc).__name__}: {str(exc)[:360]}"
+        )
+        with factory() as session:
+            row = session.get(CompareTaskRow, task_id)
+            if row is None or is_terminal_status(row.status) or token.is_cancelled():
+                return
+            row.status = "failed"
+            row.verdict = "INCOMPLETE"
+            row.error_message = err_msg[:500]
+            row.updated_at = finished
+            row.finished_at = finished
+            session.commit()
+    finally:
+        TASK_CANCELLATION_REGISTRY.cleanup(task_id)
+
+
+def _finalize_native_cancelled(factory: Any, task_id: str) -> None:
+    now = _now_utc()
+    with factory() as session:
+        row = session.get(CompareTaskRow, task_id)
+        if row is None:
+            return
+        if row.status in {"succeeded", "failed"}:
+            return
+        row.status = "cancelled"
+        row.verdict = "INCOMPLETE"
+        row.unified_result_json = None
+        row.error_message = row.error_message or "任务已由操作人主动停止"
+        row.updated_at = now
+        row.finished_at = row.finished_at or now
+        session.commit()
+
+
+def recover_interrupted_unified_compare_tasks(session: Session) -> int:
+    """Mark native compare_tasks left queued/running across process restarts as failed."""
+    rows = list(
+        session.scalars(
+            select(CompareTaskRow)
+            .where(CompareTaskRow.source_table == "compare_tasks")
+            .where(CompareTaskRow.status.in_(("queued", "running")))
+        ).all()
+    )
+    if not rows:
+        return 0
+    now = _now_utc()
+    for row in rows:
+        row.status = "failed"
+        row.verdict = "INCOMPLETE"
+        row.error_message = row.error_message or "服务重启时任务尚未完成，已标为中断失败"
+        row.updated_at = now
+        row.finished_at = row.finished_at or now
+    session.commit()
+    return len(rows)
 
 
 class UnifiedCompareService:
@@ -190,6 +346,56 @@ class UnifiedCompareService:
         if isinstance(plugin, NativeCompareEnginePlugin):
             unified_id = f"CMP-{uuid4().hex[:12].upper()}"
             now = _now_utc()
+            if async_mode and db_engine is not None:
+                row = CompareTaskRow(
+                    id=unified_id,
+                    source_table="compare_tasks",
+                    source_task_id=unified_id,
+                    format_family=left.formatFamily,
+                    engine_id=cap.engineId,
+                    engine_version=cap.engineVersion,
+                    compare_mode=str(validated_options.get("compareMode") or "standard"),
+                    status="queued",
+                    verdict="INCOMPLETE",
+                    baseline_file_name=safe_baseline_name[:300],
+                    target_file_name=safe_target_name[:300],
+                    baseline_size=len(baseline_bytes),
+                    target_size=len(target_bytes),
+                    baseline_sha256=_sha256_hex(baseline_bytes),
+                    target_sha256=_sha256_hex(target_bytes),
+                    created_by=operator[:200],
+                    options_json=validated_options,
+                    unified_result_json=None,
+                    reviews_json={},
+                    error_message="",
+                    created_at=now,
+                    updated_at=now,
+                    finished_at=None,
+                )
+                try:
+                    session.add(row)
+                    session.commit()
+                except Exception as exc:
+                    session.rollback()
+                    raise ApiError(500, "compare_task_persist_failed", "统一对比任务落库失败") from exc
+
+                TASK_CANCELLATION_REGISTRY.register(unified_id)
+                future = _NATIVE_EXECUTOR.submit(
+                    _execute_native_async_task,
+                    db_engine,
+                    unified_id,
+                    plugin,
+                    cap.resourceProfile,
+                    baseline_name=safe_baseline_name,
+                    target_name=safe_target_name,
+                    baseline_bytes=baseline_bytes,
+                    target_bytes=target_bytes,
+                    validated_options=validated_options,
+                )
+                TASK_CANCELLATION_REGISTRY.attach_future(unified_id, future)
+                return self._synthesize_non_terminal_native_result(row)
+
+            token = TASK_CANCELLATION_REGISTRY.register(unified_id)
             try:
                 with acquire_execution_slot(cap.resourceProfile):
                     unified_res = plugin.execute_native(
@@ -199,9 +405,41 @@ class UnifiedCompareService:
                         target_bytes=target_bytes,
                         options=validated_options,
                         task_id=unified_id,
+                        cancel_check=token.is_cancelled,
                     )
+            except TaskCancelledError:
+                row = CompareTaskRow(
+                    id=unified_id,
+                    source_table="compare_tasks",
+                    source_task_id=unified_id,
+                    format_family=left.formatFamily,
+                    engine_id=cap.engineId,
+                    engine_version=cap.engineVersion,
+                    compare_mode=str(validated_options.get("compareMode") or "standard"),
+                    status="cancelled",
+                    verdict="INCOMPLETE",
+                    baseline_file_name=safe_baseline_name[:300],
+                    target_file_name=safe_target_name[:300],
+                    baseline_size=len(baseline_bytes),
+                    target_size=len(target_bytes),
+                    baseline_sha256=_sha256_hex(baseline_bytes),
+                    target_sha256=_sha256_hex(target_bytes),
+                    created_by=operator[:200],
+                    options_json=validated_options,
+                    unified_result_json=None,
+                    reviews_json={},
+                    error_message="任务已由操作人主动停止",
+                    created_at=now,
+                    updated_at=now,
+                    finished_at=now,
+                )
+                session.add(row)
+                session.commit()
+                return self._synthesize_non_terminal_native_result(row)
             except EngineRouteError as exc:
                 raise ApiError(exc.status_code, exc.code, exc.message) from exc
+            finally:
+                TASK_CANCELLATION_REGISTRY.cleanup(unified_id)
             result_dict = unified_res.to_dict()
             row = CompareTaskRow(
                 id=unified_id,
@@ -250,6 +488,7 @@ class UnifiedCompareService:
                 baseline_bytes=baseline_bytes,
                 target_bytes=target_bytes,
                 options=validated_options,
+                operator=operator,
             )
         else:
             pdf_task = plugin.execute_sync(
@@ -260,6 +499,7 @@ class UnifiedCompareService:
                 baseline_bytes=baseline_bytes,
                 target_bytes=target_bytes,
                 options=validated_options,
+                operator=operator,
             )
 
         source_task_id = str(pdf_task.get("id") or "")
@@ -666,28 +906,94 @@ class UnifiedCompareService:
         session.commit()
         return self.get_task(session, task_id)
 
-    def cancel_task(self, session: Session, task_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    def get_task_owner(self, session: Session, task_id: str) -> str:
+        """Resolve authoritative task creator for RBAC ownership enforcement."""
+        cmp_row, pdf_source_id = self._resolve_task_ref(session, task_id)
+        if cmp_row is not None and str(cmp_row.created_by or "").strip():
+            return str(cmp_row.created_by).strip()
+        if pdf_source_id is not None:
+            from app.services.pdf_compare_store import get_task_owner as get_pdf_owner
+
+            return get_pdf_owner(session, pdf_source_id)
+        return ""
+
+    def cancel_task(
+        self,
+        session: Session,
+        task_id: str,
+        *,
+        operator: str = "",
+        reason: str = "user_requested",
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         cmp_row, pdf_source_id = self._resolve_task_ref(session, task_id)
         if cmp_row is None and pdf_source_id is None:
             raise ApiError(404, "not_found", "未找到对比任务")
 
         if pdf_source_id is not None:
             plugin = PdfCompareEnginePlugin()
-            _pdf_task, lease_cancel = plugin.cancel_task(session, pdf_source_id)
+            _pdf_task, lease_cancel = plugin.cancel_task(
+                session,
+                pdf_source_id,
+                operator=operator,
+                reason=reason,
+            )
             unified = self.get_task(session, task_id)
             return unified, lease_cancel
 
         assert cmp_row is not None
-        if is_terminal_status(cmp_row.status):
-            return self.get_task(session, task_id), {"outcome": "already_terminal", "status": cmp_row.status}
-        if not validate_transition(cmp_row.status, "cancelled"):
+        prev_status = normalize_task_status(cmp_row.status).value
+        if is_terminal_status(prev_status):
+            outcome = "already_cancelled" if prev_status == "cancelled" else "already_terminal"
+            return self.get_task(session, task_id), {
+                "taskId": cmp_row.id,
+                "outcome": outcome,
+                "previousStatus": prev_status,
+                "status": prev_status,
+            }
+        if not validate_transition(prev_status, "cancelled"):
             raise ApiError(409, "invalid_state_transition", f"任务当前状态 {cmp_row.status} 不允许取消")
-        cmp_row.status = "cancelled"
-        cmp_row.verdict = "INCOMPLETE"
-        cmp_row.updated_at = _now_utc()
-        cmp_row.finished_at = _now_utc()
+
+        # Real backend cancellation: revoke queued Future or trigger cooperative token immediately
+        reg_detail = TASK_CANCELLATION_REGISTRY.request_cancel(
+            cmp_row.id,
+            reason=reason,
+            operator=operator,
+        )
+        now = _now_utc()
+        # Atomic guard: only transition if still queued/running so a concurrent completion is respected
+        res = session.execute(
+            update(CompareTaskRow)
+            .where(CompareTaskRow.id == cmp_row.id)
+            .where(CompareTaskRow.status.in_(("queued", "running")))
+            .values(
+                status="cancelled",
+                verdict="INCOMPLETE",
+                unified_result_json=None,
+                error_message="任务已由操作人主动停止",
+                updated_at=now,
+                finished_at=now,
+            )
+        )
         session.commit()
-        return self.get_task(session, task_id), {"outcome": "cancelled_native"}
+        session.expire(cmp_row)
+        refreshed = session.get(CompareTaskRow, cmp_row.id)
+        final_status = normalize_task_status(refreshed.status if refreshed is not None else "cancelled").value
+        if int(res.rowcount or 0) != 1 and final_status != "cancelled":
+            return self.get_task(session, task_id), {
+                "taskId": cmp_row.id,
+                "outcome": "already_terminal",
+                "previousStatus": prev_status,
+                "status": final_status,
+            }
+        outcome = "cancelled_immediately" if prev_status == "queued" else "cancelled_native"
+        return self.get_task(session, task_id), {
+            "taskId": cmp_row.id,
+            "outcome": outcome,
+            "previousStatus": prev_status,
+            "status": "cancelled",
+            "revokedBeforeStart": bool(reg_detail.get("revokedBeforeStart", False)),
+            "tempFilesCleaned": int(reg_detail.get("tempFilesCleaned", 0)),
+        }
 
 
 _DEFAULT_SERVICE: UnifiedCompareService | None = None

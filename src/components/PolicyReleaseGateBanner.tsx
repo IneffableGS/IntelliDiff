@@ -2,18 +2,22 @@ import React from 'react';
 import {
   AlertTriangle,
   Archive,
+  Ban,
   CheckCircle2,
   ClipboardCheck,
   Layers,
   Loader2,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import type { EnginePhase } from '../utils/pdfCompareHelpers';
 import { PdfWorkspaceMode } from '../utils/pdfWorkspaceHelpers';
+import { StopCompareButton } from './StopCompareButton';
 
 export interface PolicyReleaseGateBannerProps {
   workspaceMode: Extract<PdfWorkspaceMode, 'policy-verify' | 'manual-verify'>;
-  enginePhase: 'idle' | 'running' | 'succeeded' | 'failed';
+  enginePhase: EnginePhase;
   verdictLabel: string;
   blockerTotal: number;
   majorAndSealCount: number;
@@ -21,6 +25,9 @@ export interface PolicyReleaseGateBannerProps {
   totalCoreCount: number;
   exemptedCount: number;
   verifyDone: boolean;
+  cancellingCompare?: boolean;
+  onStopCompare?: () => void;
+  onRetryCompare?: () => void;
   onScrollToMatrix: () => void;
   onScrollToWorkbench: () => void;
   onSaveVerificationRecord: () => void;
@@ -38,6 +45,9 @@ export const PolicyReleaseGateBanner: React.FC<PolicyReleaseGateBannerProps> = (
   totalCoreCount,
   exemptedCount,
   verifyDone,
+  cancellingCompare = false,
+  onStopCompare,
+  onRetryCompare,
   onScrollToMatrix,
   onScrollToWorkbench,
   onSaveVerificationRecord,
@@ -46,22 +56,25 @@ export const PolicyReleaseGateBanner: React.FC<PolicyReleaseGateBannerProps> = (
 }) => {
   const isPolicy = workspaceMode === 'policy-verify';
   const isRunning = enginePhase === 'running';
+  const isCancelled = enginePhase === 'cancelled';
   const isFailed = enginePhase === 'failed';
-  const isBlocked = !isRunning && (isFailed || blockerTotal > 0);
-  const isReview = !isRunning && !isBlocked && majorAndSealCount > 0;
-  const isPass = !isRunning && !isBlocked && !isReview && verifyDone;
+  const isBlocked = !isRunning && !isCancelled && (isFailed || blockerTotal > 0);
+  const isReview = !isRunning && !isCancelled && !isBlocked && majorAndSealCount > 0;
+  const isPass = !isRunning && !isCancelled && !isBlocked && !isReview && verifyDone;
 
   const gateTitle = isRunning
     ? '合规终验引擎执行中'
-    : isBlocked
-      ? isFailed
-        ? '核验异常 · 暂缓放行（Fail-Closed）'
-        : `阻断退回 · 存在 ${blockerTotal} 项致命差异`
-      : isReview
-        ? `待人工复核 · 存在 ${majorAndSealCount} 项严重/签章关注点`
-        : isPass
-          ? '准予放行 · 合规终验通过'
-          : `当前状态 · ${verdictLabel}`;
+    : isCancelled
+      ? '比对已主动停止 · 未产生终验结论'
+      : isBlocked
+        ? isFailed
+          ? '核验异常 · 暂缓放行（Fail-Closed）'
+          : `阻断退回 · 存在 ${blockerTotal} 项致命差异`
+        : isReview
+          ? `待人工复核 · 存在 ${majorAndSealCount} 项严重/签章关注点`
+          : isPass
+            ? '准予放行 · 合规终验通过'
+            : `当前状态 · ${verdictLabel}`;
 
   const bannerTone = isBlocked
     ? 'border-danger-line bg-danger-soft/55'
@@ -73,6 +86,8 @@ export const PolicyReleaseGateBanner: React.FC<PolicyReleaseGateBannerProps> = (
 
   const icon = isRunning ? (
     <Loader2 className="w-5 h-5 text-brand-600 animate-spin shrink-0" />
+  ) : isCancelled ? (
+    <Ban className="w-5 h-5 text-ink-500 shrink-0" />
   ) : isBlocked ? (
     <ShieldAlert className="w-5 h-5 text-danger shrink-0" />
   ) : isReview ? (
@@ -107,6 +122,23 @@ export const PolicyReleaseGateBanner: React.FC<PolicyReleaseGateBannerProps> = (
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isRunning && onStopCompare && (
+            <StopCompareButton
+              onStop={onStopCompare}
+              cancelling={cancellingCompare}
+              size="md"
+            />
+          )}
+          {isCancelled && onRetryCompare && (
+            <button
+              type="button"
+              onClick={onRetryCompare}
+              className="wb-btn-primary"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>重新比对</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onSaveVerificationRecord}
